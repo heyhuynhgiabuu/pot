@@ -1,0 +1,108 @@
+/* The switch: a track and a knob, plus the state in words (never colour alone: the words are one more sign, the knob's side
+   and the track are the others). */
+.switch {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	flex: none;
+	/* As big a target as the other small controls (icon buttons are 32px) */
+	min-width: 32px;
+	min-height: 32px;
+	padding: 6px 8px;
+	border-radius: 999px;
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.switch-track {
+	display: inline-flex;
+	align-items: center;
+	width: 32px;
+	height: 18px;
+	padding: 2px;
+	background: var(--line);
+	border-radius: 999px;
+	transition: background 120ms var(--ease);
+}
+
+.switch-knob {
+	width: 14px;
+	height: 14px;
+	background: var(--raised);
+	border-radius: 999px;
+	transition: transform 120ms var(--ease);
+}
+
+.switch.on .switch-track {
+	background: var(--ok);
+}
+
+.switch.on .switch-knob {
+	transform: translateX(14px);
+}
+
+.switch.on {
+	color: var(--ink);
+}
+
+/* A switch without its words (`Switch` `words={false}`, the app page's per-tool rows): the OFF state must still be told
+   from the card and from its own track without text (WCAG 1.4.11, 3:1). A 1px --ink-3 outline on the track — 5.9:1 against
+   the --raised card in light, 5.8:1 in dark — and an --ink-3 knob — 4.4:1 and 4.7:1 against the --line fill. The padding
+   gives the outline its pixel, so the track stays 32×18 and the knob does not move between states; ON is unchanged (the
+   filled --ok track and its raised knob are 6.1:1 and 7.1:1). The 44px target below is the same for both states. */
+.switch.bare:not(.on) .switch-track {
+	padding: 1px;
+	border: 1px solid var(--ink-3);
+}
+
+.switch.bare:not(.on) .switch-knob {
+	background: var(--ink-3);
+}
+
+@media (forced-colors: active) {
+	.setting-group[aria-labelledby="appearance-title"] .switch .switch-track {
+		padding: 1px;
+		border: 1px solid ButtonText;
+	}
+
+	.setting-group[aria-labelledby="appearance-title"] .switch .switch-knob {
+		border: 2px solid ButtonText;
+	}
+}
+
+.switch:focus-visible {
+	outline: 2px solid var(--ink-3);
+	outline-offset: 2px;
+}
+
+/* Busy, not disabled: the button keeps focus while its change is saved (clicks are ignored in the code). */
+.switch[aria-busy="true"],
+button[aria-busy="true"] {
+	opacity: 0.6;
+	cursor: progress;
+}
+
+.runs ul {
+	list-style: none;
+	margin: 4px 0 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.runs li {
+	display: flex;
+	flex-direction: column;
+	font-size: 13px;
+	line-height: 20px;
+	overflow-wrap: anywhere;
+}
+
+.timezone {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-top: 8px;
+}

@@ -1,0 +1,50 @@
+{
+	"name": "pi-bot",
+	"version": "0.1.0",
+	"description": "Pot — a self-hosted team of personal AI bots, each in its own Linux micro-VM",
+	"license": "MIT",
+	"private": true,
+	"type": "module",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/heyhuynhgiabuu/pot.git"
+	},
+	"homepage": "https://github.com/heyhuynhgiabuu/pot#readme",
+	"engines": {
+		"node": ">=24"
+	},
+	"scripts": {
+		"start": "node src/cli.ts",
+		"build:ui": "node scripts/build-ui.ts",
+		"dev": "node scripts/dev.ts",
+		"serve": "npm run build:ui && node src/server.ts",
+		"pot": "sh scripts/pot.sh",
+		"check": "biome check . && node scripts/check-imports.ts && tsc --noEmit && tsc --noEmit -p test && tsc --noEmit -p web",
+		"format": "biome check --write .",
+		"test": "node scripts/test.ts",
+		"test:vm": "node scripts/test.ts \"test/sandbox/*.test.ts\"",
+		"test:install": "node scripts/install-test.ts"
+	},
+	"dependencies": {
+		"@earendil-works/chord": "1.8.0",
+		"@earendil-works/gondolin": "0.14.0",
+		"@earendil-works/pi-ai": "1.8.0",
+		"@earendil-works/pi-codemode": "1.8.0",
+		"@earendil-works/pi-durable": "1.8.0",
+		"@earendil-works/pi-env": "1.8.0",
+		"@earendil-works/pi-mcp": "1.8.0",
+		"@earendil-works/pi-schema": "1.8.0",
+		"lowlight": "3.3.0",
+		"marked": "18.3.0",
+		"react": "19.3.1",
+		"react-dom": "19.3.1"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.9",
+		"@types/node": "24.19.4",
+		"@types/react": "19.3.3",
+		"@types/react-dom": "19.3.0",
+		"esbuild": "0.28.2",
+		"typescript": "5.9.3"
+	}
+}

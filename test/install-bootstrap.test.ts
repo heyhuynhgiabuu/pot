@@ -1,0 +1,161 @@
+// Integration tests for M11 one-command bootstrap installer (scripts/bootstrap.sh) and everyday launcher (scripts/pot.sh):
+// offline local git clone (no network, PI_BOT_SKIP_INSTALL=1), shim installation, idempotent re-run, dirty/non-git refusal.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function run(cmd: string, args: string[], env: NodeJS.ProcessEnv = process.env) {
+	const res = spawnSync(cmd, args, { cwd: REPO_ROOT, env, encoding: "utf8", timeout: 60_000 });
+	return {
+		code: res.status ?? 1,
+		stdout: res.stdout ?? "",
+		stderr: res.stderr ?? "",
+	};
+}
+
+test("all shell scripts pass POSIX sh syntax check (sh -n)", () => {
+	const res = run("sh", [
+		"-n",
+		"scripts/bootstrap.sh",
+		"scripts/pot.sh",
+		"scripts/install.sh",
+		"scripts/update.sh",
+	]);
+	assert.equal(res.code, 0, res.stderr);
+});
+
+test("bootstrap.sh --help prints Pot (pi-bot) copy, pot CLI, and PI_BOT_* env vars", () => {
+	const res = run("sh", ["scripts/bootstrap.sh", "--help"]);
+	assert.equal(res.code, 0, res.stderr);
+	assert.match(res.stdout, /Pot \(pi-bot\) one-command installer/);
+	assert.doesNotMatch(res.stdout, /stoa/i);
+	assert.match(res.stdout, /pot/);
+	assert.match(res.stdout, /PI_BOT_HOME/);
+});
+
+test("bootstrap.sh clones from local repo, installs executable pot shim, supports idempotent re-run, and refuses dirty or non-git dirs", () => {
+	const temp = mkdtempSync(path.join(os.tmpdir(), "pibot-bootstrap-"));
+	try {
+		// Seed a local git repo from HEAD plus the working-tree launcher/service files so this test runs offline and
+		// exercises uncommitted changes as well as committed ones.
+		const seed = path.join(temp, "origin");
+		const cloned = run("git", ["clone", "--quiet", REPO_ROOT, seed]);
+		assert.equal(cloned.code, 0, cloned.stderr);
+		// CI PR checkouts run on a detached HEAD (`refs/pull/N/merge`); ensure the local seed repo sits on `main`
+		// so bootstrap's idempotent `git pull --ff-only` re-run behaves like a real remote.
+		const branched = run("git", ["-C", seed, "checkout", "-B", "main"]);
+		assert.equal(branched.code, 0, branched.stderr);
+		for (const rel of [
+			"scripts/pot.sh",
+			"scripts/login-cli.ts",
+			"scripts/service-cli.ts",
+			"src/core/service-files.ts",
+			"src/web/signin-store.ts",
+		]) {
+			mkdirSync(path.dirname(path.join(seed, rel)), { recursive: true });
+			copyFileSync(path.join(REPO_ROOT, rel), path.join(seed, rel));
+		}
+		if (run("git", ["-C", seed, "status", "--porcelain"]).stdout.trim() !== "") {
+			const staged = run("git", [
+				"-C",
+				seed,
+				"add",
+				"scripts/pot.sh",
+				"scripts/login-cli.ts",
+				"scripts/service-cli.ts",
+				"src/core/service-files.ts",
+				"src/web/signin-store.ts",
+			]);
+			assert.equal(staged.code, 0, staged.stderr);
+			const committed = run("git", [
+				"-C",
+				seed,
+				"-c",
+				"user.name=test",
+				"-c",
+				"user.email=test@example.com",
+				"commit",
+				"-m",
+				"seed working tree",
+			]);
+			assert.equal(committed.code, 0, committed.stderr);
+		}
+
+		const installHome = path.join(temp, "pot home");
+		const binDir = path.join(temp, "bin");
+		const dataDir = path.join(temp, "data");
+		const env: NodeJS.ProcessEnv = {
+			...process.env,
+			PI_BOT_REPO: `file://${seed}`,
+			PI_BOT_HOME: installHome,
+			PI_BOT_BIN_DIR: binDir,
+			PI_BOT_DATA: dataDir,
+			PI_BOT_SKIP_INSTALL: "1",
+		};
+
+		// 1. Fresh install into a path with spaces.
+		const first = run("sh", ["scripts/bootstrap.sh"], env);
+		assert.equal(first.code, 0, `${first.stdout}\n${first.stderr}`);
+		assert.match(first.stdout, /Pot is ready\./);
+		const shim = path.join(binDir, "pot");
+		assert.equal(existsSync(shim), true);
+		assert.equal(statSync(shim).mode & 0o111, 0o111, "pot shim is executable");
+
+		// 2. Installed shim runs version, help, and service install --dry-run cleanly.
+		const help = run(shim, ["help"], env);
+		assert.equal(help.code, 0, help.stderr);
+		assert.match(help.stdout, /pot \[start\]/);
+
+		const version = run(shim, ["version"], env);
+		assert.equal(version.code, 0, version.stderr);
+		assert.match(version.stdout.trim(), /^\d+\.\d+\.\d+/);
+
+		const loginHelp = run(shim, ["login", "--help"], env);
+		assert.equal(loginHelp.code, 0, loginHelp.stderr);
+		assert.match(loginHelp.stdout, /Usage: pot login/);
+
+		const dryService = run(shim, ["service", "install", "--dry-run"], env);
+		assert.equal(dryService.code, 0, dryService.stderr);
+		assert.match(dryService.stdout, /Service file:/);
+		assert.match(dryService.stdout, /server\.log/);
+
+		// 3. Re-running bootstrap.sh on a clean checkout succeeds idempotently.
+		const second = run("sh", ["scripts/bootstrap.sh"], env);
+		assert.equal(second.code, 0, `${second.stdout}\n${second.stderr}`);
+		assert.match(second.stdout, /Updating existing Pot checkout/);
+
+		// 4. Dirty checkout is refused without deleting or stashing the untracked file.
+		const dirtyFile = path.join(installHome, "local-note.txt");
+		writeFileSync(dirtyFile, "keep me");
+		const dirty = run("sh", ["scripts/bootstrap.sh"], env);
+		assert.notEqual(dirty.code, 0);
+		assert.match(dirty.stderr, /uncommitted or untracked changes/);
+		assert.equal(readFileSync(dirtyFile, "utf8"), "keep me");
+
+		// 5. Existing non-empty non-git directory is refused without touching its files.
+		const occupied = path.join(temp, "occupied");
+		mkdirSync(occupied, { recursive: true });
+		writeFileSync(path.join(occupied, "important.txt"), "do not touch");
+		const badDir = run("sh", ["scripts/bootstrap.sh"], { ...env, PI_BOT_HOME: occupied });
+		assert.notEqual(badDir.code, 0);
+		assert.match(badDir.stderr, /not an empty directory or a Pot git checkout/);
+		assert.equal(readFileSync(path.join(occupied, "important.txt"), "utf8"), "do not touch");
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
+	}
+});

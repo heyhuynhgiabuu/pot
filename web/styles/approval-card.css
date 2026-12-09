@@ -1,0 +1,146 @@
+/* M3b approval card (web/src/ApprovalCard.tsx; docs/design.md "Approval card"): a raised card in the thread while a bot waits to
+   send data out, then one quiet line. The strip is the small version above the composer for a card the thread does not hold.
+   The words carry the state; --attention only agrees with them. */
+.approval {
+	margin: 8px 0;
+	max-width: 420px;
+}
+
+.approval-card {
+	padding: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--raised);
+}
+
+.approval-card :is(p, summary) {
+	margin: 0;
+}
+
+.approval-title {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+/* A full command or skill body stays readable in a wrapping, scrollable preview. */
+pre.approval-plain,
+.approval-skill-body {
+	font-size: var(--text-body);
+	line-height: var(--leading-body);
+	margin: var(--space-xs) 0 0;
+	padding: var(--space-sm);
+	border-radius: var(--radius-field);
+	background: var(--sunken);
+	font-family: var(--mono);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	max-height: var(--code-preview-max-height);
+	overflow: auto;
+}
+
+p.approval-plain {
+	font-size: var(--text-body);
+	line-height: var(--leading-body);
+	color: var(--ink-2);
+}
+
+/* A `web_fetch` card's full address: visible on the card itself, wrapping rather than clipped. */
+.approval-url {
+	font-size: 13px;
+	line-height: 20px;
+	margin: 6px 0 0;
+	padding: 8px 10px;
+	border-radius: 8px;
+	background: var(--sunken);
+	font-family: var(--mono);
+	overflow-wrap: anywhere;
+}
+
+.approval-safe {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-3);
+}
+
+.approval-waiting {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
+	color: var(--attention);
+}
+
+.approval-meta {
+	margin: 4px 0 0;
+	padding: 8px 10px;
+	border-radius: 8px;
+	background: var(--sunken);
+	display: grid;
+	grid-template-columns: max-content 1fr;
+	gap: 4px 12px;
+	font-size: 12px;
+	line-height: 18px;
+}
+
+.approval-meta dt {
+	color: var(--ink-3);
+}
+
+.approval-meta dd {
+	margin: 0;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	font-family: var(--mono);
+	color: var(--ink);
+}
+
+.approval-expiry {
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.approval-details summary {
+	cursor: pointer;
+	font-size: 13px;
+	color: var(--ink-2);
+}
+
+.approval-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.approval-problem {
+	font-size: 13px;
+	line-height: 20px;
+	color: var(--bad);
+}
+
+.approval-done {
+	margin: 0;
+	font-size: 13px;
+	line-height: 20px;
+	color: var(--ink-2);
+	overflow-wrap: anywhere;
+}
+
+.approval-done:focus-visible {
+	outline-offset: 0;
+}
+
+.approval-strip {
+	width: 100%;
+	max-width: 760px;
+	margin: 0 auto 8px;
+}
+
+.attention-dot {
+	width: 8px;
+	height: 8px;
+	margin-top: 4px;
+	border-radius: 999px;
+	background: var(--attention);
+}

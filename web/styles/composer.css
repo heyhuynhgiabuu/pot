@@ -1,0 +1,796 @@
+/* ───────────────────────────── 7 · composer ───────────────────────────── */
+
+.dock {
+	flex: none;
+	padding: 0 24px 16px;
+	display: flex;
+	flex-direction: column;
+}
+
+.composer-area {
+	width: 100%;
+	max-width: 760px;
+	margin: 0 auto;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+/* A reply's quote chip (P3a): above the field, in the ink-2 meta line; × cancels, Esc cancels too. */
+.quote-chip {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px 6px 10px;
+	border-radius: 8px;
+	background: var(--sunken);
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.quote-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+button.quote-x {
+	margin-left: auto;
+	color: var(--ink-3);
+	min-width: 24px;
+	min-height: 24px;
+	padding: 2px;
+}
+
+/* The composer's "+" (a bot's chat only): left of the field, opens the one-item menu. */
+button.composer-plus {
+	flex: none;
+	align-self: flex-end;
+	width: 32px;
+	height: 32px;
+	color: var(--ink-3);
+}
+
+button.composer-plus:hover:not(:disabled),
+button.composer-plus.open {
+	color: var(--ink);
+}
+
+/* The picked files, above the field: name, size, ×; a failed one keeps its place with "!" and the reason as its tooltip. */
+.attach-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.attach-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+	min-height: 28px;
+	padding: 2px 4px 2px 10px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--sunken);
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+}
+
+.attach-chip .attach-name {
+	min-width: 0;
+	max-width: 220px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.attach-size {
+	color: var(--ink-3);
+	font-variant-numeric: tabular-nums;
+}
+
+.attach-chip.uploading .attach-size {
+	color: var(--ink-3);
+}
+
+.attach-chip.failed {
+	border-color: var(--bad);
+	color: var(--ink);
+}
+
+.attach-bang {
+	width: 14px;
+	text-align: center;
+	font-weight: 600;
+	color: var(--bad);
+}
+
+button.attach-x {
+	min-width: 24px;
+	min-height: 24px;
+	padding: 2px;
+	color: var(--ink-3);
+}
+
+.attach-chip.thumb {
+	position: relative;
+	width: 56px;
+	height: 56px;
+	min-height: 56px;
+	padding: 0;
+	border-radius: var(--radius-field);
+	overflow: hidden;
+}
+
+.attach-thumb {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.attach-chip.thumb button.attach-x {
+	position: absolute;
+	top: 3px;
+	right: 3px;
+	width: 18px;
+	height: 18px;
+	min-width: 18px;
+	min-height: 18px;
+	padding: 0;
+	border-radius: 999px;
+	background: var(--scrim);
+	color: var(--lightbox-ink);
+}
+
+.composer {
+	display: flex;
+	align-items: flex-end;
+	gap: 8px;
+	padding: 8px 8px 8px 16px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 22px;
+	box-shadow: var(--shadow);
+	transition: border-color 120ms var(--ease);
+}
+
+.composer.wrapped {
+	border-radius: 16px;
+}
+
+.composer:focus-within {
+	border-color: var(--ink-3);
+	box-shadow:
+		0 0 0 1px var(--ink-3),
+		var(--shadow);
+}
+
+.composer textarea {
+	flex: 1;
+	min-width: 0;
+	min-height: 32px;
+	max-height: 200px;
+	padding: 4px 0;
+	background: none;
+	border: 0;
+	border-radius: 0;
+	font-size: 15px;
+	line-height: 24px;
+	resize: none;
+}
+
+button.round {
+	flex: none;
+	width: 32px;
+	height: 32px;
+	padding: 0;
+	border-radius: 999px;
+	background: var(--ink);
+	color: var(--sheet);
+}
+
+/* A round button is never :disabled and :not(:disabled) at once, so these two never compete and their order is free. */
+button.round:disabled {
+	opacity: 0.25;
+}
+
+button.round:hover:not(:disabled) {
+	opacity: 0.88;
+}
+
+.busy-hint,
+.stop-note {
+	color: var(--ink-3);
+	font-size: 12px;
+	line-height: 16px;
+	padding: 0 16px;
+}
+
+/* The working-text shimmer (Grok Bot): a narrow bright band (--ink) sweeps left → right over dimmer text (--ink-3), one pass
+   in 1.6s. Under reduced motion the global switch stops the sweep and the text turns plain --ink-2 (never transparent).
+   Moved home from motion.css (the busy hint is the composer's); it must stay after `.busy-hint` so its transparent
+   colour wins the tie, exactly as it did when it lived later in the cascade. */
+.text-shimmer {
+	background: linear-gradient(
+		90deg,
+		var(--ink-3) 0%,
+		var(--ink-3) 40%,
+		var(--ink) 50%,
+		var(--ink-3) 60%,
+		var(--ink-3) 100%
+	);
+	background-size: 250% 100%;
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+	animation: text-shimmer 1.6s linear infinite;
+}
+
+/* Touch (moved home from touch.css, cascade-checked): on a touch screen the composer's 32px send and add buttons are
+   finger-sized too (44px). The field is 32px and the buttons beside it 44px, and the row aligns to the bottom, so the
+   text sat 6px below their centres — lifting the field by half the difference centres a one-line text; more lines
+   still grow upwards. */
+@media (hover: none), (max-width: 767px) {
+	button.round,
+	.composer button.icon-btn {
+		min-width: 44px;
+		min-height: 44px;
+	}
+
+	.composer textarea {
+		margin-bottom: 6px;
+	}
+}
+
+/* Queued Messages tray above the composer (Antigravity-style): collapsible card with Send now, Edit, Delete actions. */
+.queued-tray {
+	width: 100%;
+	max-width: 760px;
+	margin: 0 auto 8px;
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	background: var(--raised);
+	overflow: hidden;
+}
+
+.queued-head {
+	width: 100%;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	color: var(--ink);
+	font-size: 12px;
+	line-height: 16px;
+	text-align: left;
+	cursor: pointer;
+}
+
+.queued-head:hover {
+	background: var(--hover);
+}
+
+.queued-title {
+	font-weight: 600;
+}
+
+.queued-count {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 18px;
+	height: 18px;
+	padding: 0 5px;
+	border-radius: 999px;
+	background: var(--sunken);
+	color: var(--ink-2);
+	font-size: 11px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.queued-wait {
+	color: var(--ink-3);
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.queued-chev {
+	margin-left: auto;
+	display: inline-flex;
+	color: var(--ink-3);
+}
+
+.queued-list {
+	list-style: none;
+	margin: 0;
+	padding: 0 8px 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.queued-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 6px;
+	border-radius: 8px;
+	background: var(--sunken);
+	min-width: 0;
+}
+
+.queued-thumb {
+	flex: none;
+	width: 22px;
+	height: 22px;
+	border-radius: 4px;
+	object-fit: cover;
+	border: 1px solid var(--line);
+}
+
+.queued-file-ico {
+	flex: none;
+	display: inline-flex;
+	color: var(--ink-3);
+}
+
+.queued-text {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 13px;
+	line-height: 18px;
+	color: var(--ink);
+}
+
+.queued-extra,
+.queued-next {
+	flex: none;
+	font-size: 11px;
+	line-height: 16px;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: var(--raised);
+	color: var(--ink-2);
+}
+
+.queued-actions {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+}
+
+button.queued-btn {
+	width: 26px;
+	height: 26px;
+	min-width: 26px;
+	min-height: 26px;
+	padding: 0;
+	color: var(--ink-3);
+}
+
+button.queued-btn:hover:not(:disabled) {
+	color: var(--ink);
+}
+
+.queued-error {
+	margin: 0;
+	padding: 0 12px 8px;
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--bad);
+}
+
+/* ── Voice input button (M8, docs/m8-design.md: Antigravity-style inline recording) ── */
+
+button.voice-btn {
+	flex: none;
+	color: var(--ink-3);
+	border-radius: 999px;
+}
+
+button.voice-btn:hover:not(:disabled) {
+	color: var(--ink);
+	background: var(--hover);
+}
+
+button.round.voice-btn.recording {
+	background: var(--bad);
+	color: var(--sheet);
+}
+
+button.round.voice-btn.recording:hover:not(:disabled) {
+	background: var(--bad);
+	color: var(--sheet);
+	opacity: 0.9;
+}
+
+button.round.voice-btn.busy {
+	background: var(--sunken);
+	color: var(--ink-2);
+}
+
+.voice-waves {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 2.5px;
+	height: 14px;
+}
+
+.voice-waves i {
+	display: block;
+	width: 2.5px;
+	height: 6px;
+	border-radius: 999px;
+	background: currentColor;
+	animation: voice-wave 0.9s var(--ease) infinite;
+}
+
+.voice-waves i:nth-child(2) {
+	height: 12px;
+	animation-delay: 0.15s;
+}
+
+.voice-waves i:nth-child(3) {
+	animation-delay: 0.3s;
+}
+
+@keyframes voice-wave {
+	0%,
+	100% {
+		transform: scaleY(0.55);
+	}
+	50% {
+		transform: scaleY(1.15);
+	}
+}
+
+@media (hover: none), (max-width: 767px) {
+	button.voice-btn,
+	button.live-voice-btn {
+		min-width: 40px;
+		min-height: 40px;
+	}
+}
+
+/* ── Live Two-Way Voice (M8 Slice 4, docs/m8-design.md §6: Antigravity-style orb picker & Live Dock) ── */
+
+button.live-voice-btn {
+	flex: none;
+	color: var(--ink-3);
+	border-radius: 999px;
+}
+
+button.live-voice-btn:hover:not(:disabled) {
+	color: var(--ink);
+	background: var(--hover);
+}
+
+button.round.live-voice-btn.active {
+	background: var(--accent);
+	color: var(--sheet);
+}
+
+.voice-live-dock {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 0 0 8px;
+	padding: 8px 12px;
+	border-radius: var(--r-card);
+	border: 1px solid var(--line);
+	background: var(--raised);
+	box-shadow: var(--shadow);
+	min-width: 0;
+}
+
+.voice-live-dock.unavailable {
+	justify-content: space-between;
+	font-size: 13px;
+	color: var(--ink-2);
+}
+
+.voice-live-meta {
+	flex: 1;
+	min-width: 0;
+}
+
+.voice-live-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 13px;
+	font-weight: 500;
+	color: var(--ink);
+}
+
+.voice-live-timer {
+	font-variant-numeric: tabular-nums;
+	font-size: 12px;
+	font-weight: 400;
+	color: var(--ink-3);
+}
+
+.voice-live-caption {
+	margin: 2px 0 0;
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.voice-live-error {
+	margin: 2px 0 0;
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--bad);
+}
+
+.voice-live-actions {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+button.voice-live-chip {
+	font-size: 12px;
+	padding: 4px 10px;
+	border-radius: 999px;
+	border: 1px solid var(--line);
+	color: var(--ink-2);
+}
+
+button.voice-live-chip:hover {
+	color: var(--ink);
+	background: var(--hover);
+}
+
+button.voice-live-mute.muted {
+	background: var(--sunken);
+	color: var(--bad);
+}
+
+button.round.voice-live-end {
+	background: var(--bad);
+	color: var(--sheet);
+}
+
+button.round.voice-live-end:hover {
+	opacity: 0.9;
+}
+
+.voice-picker-backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 60;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 16px;
+}
+
+button.voice-picker-scrim {
+	position: fixed;
+	inset: 0;
+	border: 0;
+	padding: 0;
+	background: var(--scrim);
+	backdrop-filter: blur(4px);
+	cursor: default;
+}
+
+dialog.voice-picker-modal {
+	position: relative;
+	z-index: 1;
+	margin: 0;
+	width: 100%;
+	max-width: 380px;
+	padding: 28px 24px 24px;
+	border-radius: 20px;
+	border: 1px solid var(--line);
+	background: var(--sheet);
+	box-shadow: var(--shadow);
+	text-align: center;
+	color: var(--ink);
+}
+
+button.voice-picker-close {
+	position: absolute;
+	top: 12px;
+	right: 12px;
+	color: var(--ink-3);
+}
+
+.voice-picker-title {
+	margin: 0;
+	font-size: 18px;
+	font-weight: 600;
+	line-height: 24px;
+}
+
+.voice-picker-sub {
+	margin: 6px 0 0;
+	font-size: 13px;
+	line-height: 18px;
+	color: var(--ink-3);
+}
+
+.voice-picker-providers {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin: 12px 0 0;
+	padding: 3px;
+	border-radius: 999px;
+	border: 1px solid var(--line);
+	background: var(--sunken);
+}
+
+button.voice-picker-provider {
+	border: 0;
+	border-radius: 999px;
+	padding: 4px 10px;
+	font-size: 12px;
+	font-weight: 500;
+	background: transparent;
+	color: var(--ink-2);
+	cursor: pointer;
+}
+
+button.voice-picker-provider.active {
+	background: var(--accent);
+	color: var(--sheet);
+}
+
+.voice-picker-stage {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	margin: 8px 8px 6px;
+}
+
+button.voice-picker-nav {
+	flex: none;
+	width: 36px;
+	height: 36px;
+	background: var(--raised);
+	color: var(--ink-2);
+	border: 1px solid var(--line);
+}
+
+button.voice-picker-nav:hover {
+	color: var(--ink);
+	background: var(--hover);
+}
+
+.voice-orb {
+	--orb-color: var(--pal-3);
+	position: relative;
+	display: block;
+	width: 168px;
+	height: 168px;
+	padding: 0;
+	border: 0;
+	border-radius: 999px;
+	background: transparent;
+	cursor: pointer;
+	overflow: visible;
+}
+
+.voice-orb-canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+}
+
+.voice-orb.mini {
+	flex: none;
+	width: 40px;
+	height: 40px;
+	cursor: default;
+}
+
+.voice-orb.tone-coral {
+	--orb-color: var(--pal-2);
+}
+
+.voice-orb.tone-indigo {
+	--orb-color: var(--pal-7);
+}
+
+.voice-orb.tone-amber {
+	--orb-color: var(--pal-4);
+}
+
+.voice-orb.tone-crimson {
+	--orb-color: var(--bad);
+}
+
+.voice-orb.tone-rose {
+	--orb-color: var(--pal-9);
+}
+
+.voice-orb.tone-teal {
+	--orb-color: var(--pal-6);
+}
+
+.voice-orb.tone-violet {
+	--orb-color: var(--pal-8);
+}
+
+.voice-picker-name {
+	font-size: 20px;
+	font-weight: 600;
+	line-height: 26px;
+}
+
+.voice-picker-trait {
+	margin-top: 2px;
+	font-size: 13px;
+	color: var(--ink-3);
+}
+
+.voice-picker-dots {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	margin: 14px 0 18px;
+}
+
+button.voice-picker-dot {
+	width: 6px;
+	height: 6px;
+	padding: 0;
+	border: 0;
+	border-radius: 999px;
+	background: var(--line);
+	cursor: pointer;
+}
+
+button.voice-picker-dot.active {
+	width: 18px;
+	background: var(--accent);
+}
+
+.voice-picker-error {
+	margin: 0 0 12px;
+	font-size: 12px;
+	color: var(--bad);
+}
+
+button.voice-picker-cta {
+	width: 100%;
+	padding: 10px 16px;
+	border: 0;
+	border-radius: 10px;
+	background: var(--accent);
+	color: var(--sheet);
+	font-size: 14px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+button.voice-picker-cta:hover:not(:disabled) {
+	opacity: 0.92;
+}

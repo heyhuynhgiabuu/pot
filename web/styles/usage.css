@@ -1,0 +1,207 @@
+/* Settings › Usage (Grok Bot "Usage & Billing"): the week's total, its day bars, the subscriptions and the limit form. */
+.usage-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.usage-total {
+	display: flex;
+	align-items: baseline;
+	gap: 12px;
+	margin: 0;
+}
+
+.usage-amount {
+	font-size: 28px;
+	line-height: 36px;
+	font-weight: 600;
+}
+
+.usage-weeks {
+	display: flex;
+	gap: 4px;
+}
+
+.usage-chart {
+	display: block;
+	width: 100%;
+	height: auto;
+	margin: 8px 0;
+}
+
+.usage-toggle {
+	display: flex;
+	gap: 4px;
+	margin: 12px 0;
+}
+.usage-toggle [aria-pressed="true"] {
+	background: var(--sunken);
+	color: var(--link);
+}
+.usage-stack {
+	width: 100%;
+	height: 16px;
+	display: block;
+	border-radius: 4px;
+}
+.usage-empty {
+	fill: var(--sunken);
+}
+.usage-s0 {
+	fill: var(--link);
+	background: var(--link);
+}
+.usage-s1 {
+	fill: var(--ok);
+	background: var(--ok);
+}
+.usage-s2 {
+	fill: var(--warn);
+	background: var(--warn);
+}
+.usage-s3 {
+	fill: var(--attention);
+	background: var(--attention);
+}
+.usage-s4 {
+	fill: var(--hl-title);
+	background: var(--hl-title);
+}
+.usage-s5 {
+	fill: var(--hl-number);
+	background: var(--hl-number);
+}
+.usage-legend {
+	list-style: none;
+	padding: 0;
+}
+.usage-legend li {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin: 6px 0;
+}
+.usage-swatch {
+	width: 10px;
+	height: 10px;
+	border-radius: 2px;
+	flex-shrink: 0;
+}
+.usage-chart-wrap:focus-visible {
+	outline: 2px solid var(--link);
+	outline-offset: 4px;
+	border-radius: 4px;
+}
+.usage-day {
+	fill: var(--ink-2);
+	font-size: 10px;
+}
+.usage-day.today {
+	fill: var(--link);
+	font-weight: 600;
+}
+.usage-hit {
+	fill: transparent;
+}
+.usage-tooltip,
+.usage-guide {
+	pointer-events: none;
+}
+.usage-bot-sources {
+	list-style: none;
+	padding: 0;
+	display: grid;
+	gap: 6px;
+}
+.usage-tooltip rect {
+	fill: var(--raised);
+	stroke: var(--line);
+}
+.usage-tooltip text {
+	fill: var(--ink);
+	font-size: 10px;
+}
+.usage-guide {
+	stroke: var(--ink-3);
+	stroke-dasharray: 3 3;
+}
+
+/* The detail tables fold under the limit and chart; the two cards inside keep the page's gap. */
+.usage-details-body {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 8px 0 4px;
+}
+
+.usage-plans {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.usage-plans li {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.limit-reached {
+	margin: 8px 0 0;
+	padding: 8px 10px;
+	border: 1px solid var(--bad-edge);
+	border-radius: 8px;
+	background: var(--bad-wash);
+	color: var(--bad);
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.limit-warning {
+	margin: 8px 0 0;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--sunken);
+	color: var(--warn);
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.usage-bot-limit {
+	margin-top: 16px;
+}
+
+.limit-form fieldset {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 12px;
+	margin: 12px 0 0;
+	padding: 0;
+	border: 0;
+}
+
+.limit-form label {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 14px;
+	line-height: 20px;
+}
+
+.limit-amount {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.limit-amount input {
+	width: 96px;
+}

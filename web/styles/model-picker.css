@@ -1,0 +1,114 @@
+/* Model pickers (M2/M3): "Default model" at the top of Settings › Models, "Model for <bot>" in a bot's Model card. A native
+   select, drawn like the timezone button so both themes and the focus ring come from the tokens. */
+.default-model {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-xs);
+	padding: var(--space-md) 14px;
+	background: var(--raised);
+	border: var(--border-width) solid var(--line);
+	border-radius: var(--radius-card);
+}
+
+.model-select {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-sm) var(--space-md);
+	font-size: 14px;
+	line-height: var(--leading-body);
+	font-weight: 500;
+}
+
+.model-select select {
+	min-height: 36px;
+	max-width: 100%;
+	padding: 6px 10px;
+	color: var(--ink);
+	background: var(--sunken);
+	border: var(--border-width) solid var(--line);
+	border-radius: var(--radius-field);
+	font: inherit;
+	font-size: var(--text-body);
+	font-weight: 400;
+}
+
+/* A select is never :disabled and :not(:disabled) at once, so these two never compete and their order is free. */
+.model-select select:disabled {
+	color: var(--ink-3);
+	cursor: not-allowed;
+}
+
+.model-select select:hover:not(:disabled) {
+	background: var(--hover);
+}
+
+.card details {
+	margin-top: 8px;
+}
+
+.card summary {
+	cursor: pointer;
+	color: var(--ink-2);
+}
+
+.table-wrap {
+	overflow-x: auto;
+}
+
+table {
+	border-collapse: collapse;
+	width: 100%;
+	font-size: 12px;
+	line-height: 16px;
+	font-variant-numeric: tabular-nums;
+}
+
+caption {
+	text-align: left;
+	color: var(--ink-3);
+	padding: 4px 0;
+}
+
+th,
+td {
+	text-align: left;
+	padding: 4px 8px 4px 0;
+	border-bottom: 1px solid var(--sunken);
+	overflow-wrap: anywhere;
+}
+
+th {
+	font-weight: 600;
+	color: var(--ink-2);
+}
+
+.confirm {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px;
+	background: var(--bad-wash);
+	border-radius: 8px;
+}
+
+.danger-block {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.danger-block h4 {
+	margin-top: 0;
+}
+
+.danger-block + .danger-block {
+	margin-top: 8px;
+}
+
+.danger-block .delete-bot {
+	margin-top: 0;
+	padding-top: 0;
+	border-top: 0;
+}

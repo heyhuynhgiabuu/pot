@@ -1,0 +1,324 @@
+/* ───────────────────────────── 5 · header ───────────────────────────── */
+
+/* The bot pill sits in the middle of the header (Grok Bot S6); a bot's own chat carries Share inside the right-hand cell (M6,
+   docs/share-plan.md slice S6); a group chat's header has no Share. */
+.chat-head {
+	position: relative;
+	z-index: 2;
+	flex: none;
+	min-height: 60px;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
+	align-items: center;
+	gap: 12px;
+	padding: 14px 16px 12px;
+	margin-bottom: -12px;
+	background: linear-gradient(to bottom, var(--sheet) 70%, transparent);
+}
+
+/* With Share (a bot's own chat) the right-hand cell holds the status words and the button side by side, so the grid
+   keeps its two equal side columns and the pill stays centred (a fourth column took its width from the 1fr ones and
+   pushed the pill left by half the button's width).
+   The side columns keep room for the Share button (the word on wide screens; on phones the 44px icon, so the floor
+   drops to 56px), and the pill column gives way, so a long bot name is cut with an ellipsis and never pushes Share
+   off a phone's edge. */
+.chat-head.with-share {
+	grid-template-columns: minmax(96px, 1fr) minmax(0, auto) minmax(96px, 1fr);
+}
+
+.head-end {
+	grid-column: 3;
+	justify-self: stretch;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+.head-end > :not(.status-words) {
+	flex: none;
+}
+
+/* The Share button: a quiet pill: the word on wide screens, the icon alone on phones, as Grok draws it (docs/share-plan.md slice S6). */
+.share-btn {
+	padding: 6px 12px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--raised);
+	font-weight: 500;
+}
+
+.share-btn .share-icon {
+	display: none;
+}
+
+/* Phones: the icon alone, the word kept for screen readers; the bar then has room for a long bot name. */
+@media (max-width: 767px) {
+	.share-btn {
+		min-width: 44px;
+		min-height: 44px;
+		justify-content: center;
+		padding: 0;
+	}
+
+	.chat-head.with-share {
+		grid-template-columns: minmax(56px, 1fr) minmax(0, auto) minmax(56px, 1fr);
+	}
+
+	.share-btn .share-icon {
+		display: inline-flex;
+	}
+
+	.share-btn .share-word {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+	}
+}
+
+.share-btn.open {
+	border-color: var(--ink-3);
+	color: var(--ink);
+}
+
+.chat-head .nav-toggle {
+	grid-column: 1;
+	justify-self: start;
+}
+
+/* The pill is the info pane's toggle (docs/info-pane-plan.md): a button inside the h1, one line — avatar, name, chevron. */
+.chat-head h1 {
+	grid-column: 2;
+	min-width: 0;
+	font-size: 15px;
+	line-height: 20px;
+	font-weight: 600;
+}
+
+.bot-pill {
+	--ring: var(--raised);
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	max-width: 100%;
+	padding: 4px 12px 4px 6px;
+	overflow: visible;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	box-shadow: var(--shadow);
+	font-weight: inherit;
+	text-align: left;
+}
+
+.bot-pill > .avatar,
+.bot-pill > .group-badge {
+	align-self: flex-start;
+	margin-top: -10px;
+}
+
+.bot-pill > .avatar.s32 {
+	width: 36px;
+	height: 36px;
+	font-size: 15px;
+}
+
+.bot-pill > .avatar.s32 > .blob,
+.bot-pill > .avatar.s32 > img {
+	width: 36px;
+	height: 36px;
+}
+
+.bot-pill:hover {
+	border-color: var(--ink-3);
+}
+
+/* The "›" stays hidden at rest so the centered pill stays balanced; revealed on hover, focus, or while open. */
+.pill-chevron {
+	display: inline-flex;
+	flex: none;
+	width: 0;
+	margin-left: -8px;
+	overflow: hidden;
+	opacity: 0;
+	color: var(--ink-2);
+	transition:
+		width 0.15s ease,
+		margin-left 0.15s ease,
+		opacity 0.15s ease;
+}
+
+.bot-pill:hover .pill-chevron,
+.bot-pill:focus-visible .pill-chevron,
+.bot-pill[aria-expanded="true"] .pill-chevron {
+	width: 14px;
+	margin-left: 0;
+	opacity: 1;
+}
+
+@media (hover: none) {
+	.pill-chevron {
+		width: 14px;
+		margin-left: 0;
+		opacity: 1;
+	}
+}
+
+.pill-text {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-inline-size: 0;
+}
+
+.pill-line1 {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-inline-size: 0;
+}
+
+.pill-name {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 14px;
+	line-height: 18px;
+	font-weight: 600;
+	color: var(--ink);
+}
+
+.pill-dot {
+	flex: none;
+	width: 6px;
+	height: 6px;
+	border-radius: 999px;
+	background: var(--ink-3);
+}
+
+.pill-dot.ok {
+	background: var(--ok);
+}
+
+.pill-dot.warn {
+	background: var(--warn);
+}
+
+.pill-dot.attention {
+	background: var(--attention);
+}
+
+.pill-dot.bad {
+	background: var(--bad);
+}
+
+.pill-state {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
+	color: var(--ink-2);
+}
+
+.pill-sub {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 400;
+	color: var(--ink-3);
+}
+
+/* What is going on, beside the pill and outside it (empty while all is well). */
+.status-words {
+	grid-column: 3;
+	justify-self: start;
+	min-width: 0;
+	max-inline-size: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+	font-variant-numeric: tabular-nums;
+}
+
+/* In the Share cell the words take the room the button leaves. */
+.head-end .status-words {
+	flex: 1;
+}
+
+.head-end .status-words:empty {
+	display: none;
+}
+
+@media (max-width: 767px) {
+	.chat-head {
+		padding: 14px 12px 12px;
+		gap: 8px;
+		grid-template-columns: minmax(44px, 1fr) minmax(0, auto) minmax(44px, 1fr);
+	}
+}
+
+@media (max-width: 480px) {
+	.pill-name {
+		min-inline-size: 48px;
+	}
+
+	.pill-state,
+	.status-words {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+}
+
+/* Touch (moved home from touch.css, cascade-checked): on a touch screen the chat head's icon buttons are
+   finger-sized too (44px), so a tap lands on the one it aimed at. */
+@media (hover: none), (max-width: 767px) {
+	.chat-head button.icon-btn {
+		min-width: 44px;
+		min-height: 44px;
+	}
+}
+
+/* Narrow chat column (e.g. split beside #browser-pane or #info-pane): drop the symmetric empty left track so
+   bot pill, browser pill, and Share all fit without clipping. */
+@container chat (max-width: 680px) {
+	.chat-head.with-share {
+		display: flex;
+		gap: 8px;
+		padding: 14px 12px 12px;
+	}
+
+	.chat-head.with-share .nav-toggle {
+		flex: none;
+	}
+
+	.chat-head.with-share h1 {
+		flex: 0 1 auto;
+		min-width: 0;
+		margin-inline: auto;
+	}
+
+	.chat-head.with-share .head-end {
+		flex: 0 1 auto;
+		min-width: 0;
+	}
+}

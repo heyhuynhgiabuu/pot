@@ -1,0 +1,129 @@
+/* ───────────────────────────── 11 · motion ─────────────────────────────
+   The shared `@keyframes` of every area, and the OS-level reduced-motion switch. Both are cross-cutting by design:
+   keyframes are global names whatever file they sit in, and the reduce block below is the OS-media half of the
+   app-wide reduced-motion pair (its `[data-motion="reduced"]` twin is reduce-motion.css, the last file) — the two
+   mirror each other rule for rule, a parity test/web/design.test.ts pins, so they stay centralised instead of
+   scattering one fallback per area. The area rules that animate a component live with it now: `.text-shimmer` in
+   composer.css, `.icon.spin` in base.css, the avatar states in avatar-states.css. */
+
+@keyframes shimmer {
+	from {
+		background-position: 100% 0;
+	}
+
+	to {
+		background-position: 0% 0;
+	}
+}
+
+/* The working-text shimmer's keyframes; the `.text-shimmer` rule itself lives with the busy hint in composer.css. */
+@keyframes text-shimmer {
+	from {
+		background-position: 100% 0;
+	}
+
+	to {
+		background-position: 0% 0;
+	}
+}
+
+@keyframes spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@keyframes ping {
+	from {
+		transform: scale(1);
+		opacity: 0.45;
+	}
+
+	to {
+		transform: scale(2.2);
+		opacity: 0;
+	}
+}
+
+@keyframes breathe {
+	50% {
+		opacity: 0.55;
+	}
+}
+
+@keyframes open-modal {
+	from {
+		opacity: 0;
+		transform: scale(0.96);
+	}
+}
+
+/* Something that appears in place (the sidebar's Needs you section, the rail's bell): a plain fade, no movement. */
+@keyframes fade-in {
+	from {
+		opacity: 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		/* biome-ignore lint/complexity/noImportantStyles: a global switch-off must beat every component rule */
+		animation: none !important;
+		/* biome-ignore lint/complexity/noImportantStyles: same */
+		transition: none !important;
+	}
+
+	.shimmer,
+	.text-shimmer {
+		color: var(--ink-2);
+		background: none;
+	}
+
+	.step.running:not([data-primary="true"]) .step-title {
+		color: var(--ink-2);
+		background: none;
+	}
+
+	.step.running[data-primary="true"] .step-ico::before {
+		border-color: var(--ink-2);
+		border-style: dashed;
+	}
+
+	/* P1b: no avatar tilt (docs/design.md §11). */
+	.dock-slot:hover .avatar,
+	.dock-slot:focus-visible .avatar,
+	.row:hover .avatar,
+	.row:focus-visible .avatar,
+	.rail-bot:hover .avatar,
+	.rail-bot:focus-visible .avatar,
+	.bot-pill:hover > .avatar,
+	.bot-pill:focus-visible > .avatar {
+		transform: none;
+	}
+
+	/* No Connect apps pill icon fan under reduced motion. */
+	.connect-pill:is(:hover, :focus-visible) .icon-stack .connector-icon:nth-child(n) {
+		transform: none;
+	}
+
+	/* The sidebar and header blobs: no glance (the pointer may still write --eye-x/--eye-y, the eyes do not take it), no
+	   blink, no breathing. The global switch above stops the animations; these also hold the properties at rest. */
+	:is(.dock-slot, .row, .rail-bot, .bot-pill) > .blob-avatar .blob-eye {
+		translate: none;
+		scale: none;
+	}
+
+	:is(.dock-slot, .row, .rail-bot, .bot-pill) > .blob-avatar .blob {
+		translate: none;
+	}
+
+	:is(.dock-slot, .row, .rail-bot, .bot-pill) > .avatar.working > .blob {
+		scale: none;
+	}
+
+	.connect-row {
+		transition: none;
+	}
+}

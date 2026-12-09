@@ -1,0 +1,92 @@
+/* ───────────────────────────── 2 · base (element resets, @layer base) ───────────────────────────── */
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+	height: 100%;
+	margin: 0;
+}
+
+body {
+	background: var(--canvas);
+	color: var(--ink);
+	font: 400 13px / 20px var(--font);
+	-webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+	margin: 0;
+}
+
+h4 {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--ink-2);
+	margin-top: 12px;
+}
+
+pre {
+	margin: 0;
+}
+
+button,
+input,
+textarea {
+	font: inherit;
+	color: inherit;
+}
+
+button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	background: none;
+	border: 0;
+	border-radius: 8px;
+	padding: 6px 12px;
+	cursor: pointer;
+	-webkit-tap-highlight-color: transparent;
+	transition:
+		background-color 120ms var(--ease),
+		color 120ms var(--ease),
+		opacity 120ms var(--ease);
+}
+
+input,
+textarea {
+	width: 100%;
+	background: var(--sunken);
+	border: 1px solid transparent;
+	border-radius: 8px;
+	padding: 8px 12px;
+	transition: border-color 120ms var(--ease);
+}
+
+/* resize sits before the focus rules: it never touches outline or border-color, so the order is free. */
+textarea {
+	resize: vertical;
+}
+
+input::placeholder,
+textarea::placeholder {
+	color: var(--ink-3);
+}
+
+a {
+	color: var(--link);
+	text-decoration: none;
+}
+
+code {
+	font-family: var(--mono);
+}

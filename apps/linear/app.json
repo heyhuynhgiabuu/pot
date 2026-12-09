@@ -1,0 +1,18 @@
+{
+	"schemaVersion": 1,
+	"id": "linear",
+	"version": "1.0.0",
+	"label": "Linear",
+	"description": "Find issues and check project progress.",
+	"developer": "Linear",
+	"category": "Productivity",
+	"website": "linear.app",
+	"icon": "linear",
+	"driver": "mcp",
+	"url": "https://mcp.linear.app/mcp/readonly",
+	"scope": "read",
+	"auth": { "kind": "mcp-oauth" },
+	"origins": ["https://mcp.linear.app"],
+	"oauthOrigins": ["https://mcp.linear.app"],
+	"allowWrite": false
+}

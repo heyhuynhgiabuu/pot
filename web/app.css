@@ -1,0 +1,54 @@
+/* pi-bot UI styles: the entry esbuild bundles into the one served app.css (scripts/build-ui.ts).
+   Spec: docs/design.md; layout of the files: docs/css-structure.md. Rules: semantic tokens only outside tokens.css;
+   no divider lines between areas (surfaces separate them); borders only on controls and raised cards; every colour
+   pair is checked by test/web/design.test.ts.
+   The order below is the cascade: a later file wins a tie of specificity, so a file moves only with a check that no
+   rule it jumps over styles the same element (docs/css-structure.md). */
+
+@layer tokens, base, components;
+
+@import "./styles/tokens.css" layer(tokens);
+@import "./styles/base.css" layer(base);
+@import "./styles/controls.css" layer(components);
+@import "./styles/avatars.css" layer(components);
+@import "./styles/skeletons.css" layer(components);
+@import "./styles/alerts.css" layer(components);
+@import "./styles/layout.css" layer(components);
+@import "./styles/sidebar.css" layer(components);
+@import "./styles/header.css" layer(components);
+@import "./styles/info-pane.css" layer(components);
+@import "./styles/chat.css" layer(components);
+@import "./styles/composer.css" layer(components);
+@import "./styles/settings.css" layer(components);
+@import "./styles/routines.css" layer(components);
+@import "./styles/switch.css" layer(components);
+@import "./styles/model-picker.css" layer(components);
+@import "./styles/modal.css" layer(components);
+@import "./styles/connect-apps.css" layer(components);
+@import "./styles/bot-connectors.css" layer(components);
+@import "./styles/template-details.css" layer(components);
+@import "./styles/share-card.css" layer(components);
+@import "./styles/command-palette.css" layer(components);
+@import "./styles/lightbox.css" layer(components);
+@import "./styles/markup.css" layer(components);
+@import "./styles/markdown.css" layer(components);
+@import "./styles/motion.css" layer(components);
+@import "./styles/group-chat.css" layer(components);
+@import "./styles/blob-avatars.css" layer(components);
+@import "./styles/avatar-states.css" layer(components);
+@import "./styles/new-bot.css" layer(components);
+@import "./styles/question-card.css" layer(components);
+@import "./styles/approval-card.css" layer(components);
+@import "./styles/shortcuts.css" layer(components);
+@import "./styles/permissions.css" layer(components);
+@import "./styles/replace-primary.css" layer(components);
+@import "./styles/touch.css" layer(components);
+@import "./styles/models.css" layer(components);
+@import "./styles/vault.css" layer(components);
+@import "./styles/usage.css" layer(components);
+@import "./styles/spend-limit.css" layer(components);
+@import "./styles/needs-you.css" layer(components);
+@import "./styles/desk.css" layer(components);
+@import "./styles/browser-pane.css" layer(components);
+@import "./styles/context-quota.css" layer(components);
+@import "./styles/reduce-motion.css" layer(components);

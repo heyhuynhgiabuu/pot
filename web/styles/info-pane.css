@@ -1,0 +1,460 @@
+/* ───────── the info pane (docs/info-pane-plan.md): Grok Bot's right column ───────── */
+
+/* From 1024px it is a column of its own beside the chat (the chat narrows); below that it is a dialog over everything. */
+.info-pane {
+	flex: none;
+	width: 330px;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	padding: 8px 16px 24px;
+	overflow-y: auto;
+	background: var(--sheet);
+	border-radius: 16px;
+}
+
+.info-top {
+	display: flex;
+	justify-content: flex-end;
+}
+
+.info-hero {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 12px;
+	padding: 0 0 20px;
+}
+
+.info-hero h2 {
+	max-width: 100%;
+	font-size: 20px;
+	line-height: 28px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	text-align: center;
+	overflow-wrap: anywhere;
+}
+
+.info-hero h2:focus {
+	outline: none;
+}
+
+.info-rename-btn {
+	margin-top: -4px;
+	color: var(--ink-2);
+}
+
+/* The avatar is the editor's button: hovering (or focusing) it shows the pencil; on touch the pencil is always there. */
+.info-avatar-btn {
+	position: relative;
+	padding: 0;
+	border-radius: 999px;
+}
+
+.info-avatar-edit {
+	position: absolute;
+	right: -2px;
+	bottom: -2px;
+	display: grid;
+	place-items: center;
+	width: 24px;
+	height: 24px;
+	border-radius: 999px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	color: var(--ink);
+	opacity: 0;
+	transition: opacity 120ms var(--ease);
+}
+
+.info-avatar-btn:hover .info-avatar-edit,
+.info-avatar-btn:focus-visible .info-avatar-edit,
+.info-avatar-btn[aria-expanded="true"] .info-avatar-edit {
+	opacity: 1;
+}
+
+@media (hover: none) {
+	.info-avatar-edit {
+		opacity: 1;
+	}
+}
+
+.info-editor {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 12px;
+	padding: 0 0 20px;
+}
+
+.info-editor .alert {
+	align-self: stretch;
+}
+
+.info-editor-actions {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+/* Waiting for the upload: looks disabled but keeps the focus (aria-disabled, not disabled). */
+.info-editor-actions button[aria-disabled="true"] {
+	opacity: 0.45;
+	cursor: default;
+}
+
+/* The two pills under a bot's name: Activity | Library. */
+.info-tabs {
+	display: flex;
+	gap: 6px;
+}
+
+.info-tab {
+	padding: 4px 12px;
+	border-radius: 999px;
+	border: 1px solid var(--line);
+	background: transparent;
+	color: var(--ink-2);
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.info-tab:hover:not([aria-pressed="true"]) {
+	background: var(--hover);
+}
+
+.info-tab[aria-pressed="true"] {
+	background: var(--raised);
+	color: var(--ink);
+	font-weight: 500;
+}
+
+/* The Library tab (slice 8, from the user's Grok screenshot): the Pinned | All pills under the tabs, then one row per file —
+   a thumbnail for a picture (the kind's glyph otherwise) and the display name; the age and the "…" show on hover or focus
+   only (pure CSS), the "…" laid over the row's right end (a button of its own, so it never opens the file). */
+.info-library {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 0 0 20px;
+}
+
+.library-filters {
+	display: flex;
+	gap: 6px;
+}
+
+.library-filter {
+	padding: 2px 10px;
+	border-radius: 999px;
+	border: 1px solid var(--line);
+	background: transparent;
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 18px;
+}
+
+.library-filter:hover:not([aria-pressed="true"]) {
+	background: var(--hover);
+}
+
+.library-filter[aria-pressed="true"] {
+	background: var(--raised);
+	color: var(--ink);
+	font-weight: 500;
+}
+
+/* The "Pinned" heading over the pinned block (the rest of the list keeps no heading). */
+.library-group-head {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
+	color: var(--ink-2);
+}
+
+.library-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.library-item {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	border-radius: 10px;
+}
+
+.library-item:hover {
+	background: var(--hover);
+}
+
+.library-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex: 1;
+	min-width: 0;
+	padding: 6px 4px 6px 8px;
+	border-radius: 10px;
+	color: var(--ink);
+	text-align: left;
+}
+
+/* The picture's thumbnail: a fixed rounded box the image covers; the other kinds keep their bare glyph in it. */
+.library-thumb {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 28px;
+	height: 28px;
+	border-radius: 6px;
+	overflow: hidden;
+	color: var(--ink-2);
+}
+
+.library-thumb img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	background: var(--sunken);
+}
+
+/* Shown on hover, on keyboard focus within the row, and while its menu is open — pure CSS, no state of the page's own. */
+button.library-delete {
+	flex: none;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	display: inline-grid;
+	place-items: center;
+	border-radius: 8px;
+	color: var(--ink-3);
+	opacity: 0;
+	transition: opacity 120ms var(--ease);
+}
+
+.library-more {
+	flex: none;
+	opacity: 0;
+	transition: opacity 120ms var(--ease);
+}
+
+.library-item:hover button.library-delete,
+.library-item:focus-within button.library-delete {
+	opacity: 1;
+}
+
+button.library-delete:hover:not(:disabled) {
+	color: var(--bad);
+	background: var(--bad-wash);
+}
+
+.library-item:hover .library-more,
+.library-item:focus-within .library-more,
+.library-more.open {
+	opacity: 1;
+	background: var(--canvas-hover);
+}
+
+/* The age follows the same rule: hover or focus-within only, and it keeps its place so nothing reflows. */
+.library-age {
+	flex: none;
+	margin-left: auto;
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+	opacity: 0;
+	transition: opacity 120ms var(--ease);
+}
+
+.library-item:hover .library-age,
+.library-item:focus-within .library-age {
+	opacity: 1;
+}
+
+/* Touch screens and narrow windows have no hover: the age and the buttons are always there. */
+@media (hover: none), (max-width: 767px) {
+	button.library-delete {
+		opacity: 1;
+		min-width: 32px;
+		min-height: 32px;
+	}
+
+	.library-more {
+		opacity: 1;
+		background: none;
+	}
+
+	.library-age {
+		opacity: 1;
+	}
+}
+
+/* The panel's float card: drawn inside the pane, placed by --card-x / --card-y (the JS measures, the CSS only paints). */
+.library-card {
+	position: absolute;
+	top: var(--card-y, 0);
+	left: var(--card-x, 0);
+	z-index: 20;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	width: 220px;
+	padding: 8px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	box-shadow: var(--shadow);
+	pointer-events: none;
+}
+
+.library-card-img {
+	width: 100%;
+	height: 160px;
+	margin-bottom: 4px;
+	object-fit: cover;
+	border-radius: 8px;
+	background: var(--sunken);
+}
+
+.library-card-kind {
+	color: var(--ink-3);
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.library-card-name {
+	font-size: 13px;
+	line-height: 20px;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.library-card-line {
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+	overflow-wrap: anywhere;
+}
+
+.library-text {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+}
+
+.library-name {
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+
+.library-truncated {
+	font-size: 12px;
+	text-align: center;
+}
+
+/* A group of the pane: a small grey heading (an action such as Hide at its right), then full-width cards. */
+.info-group {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 0 0 20px;
+}
+
+.info-group-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 20px;
+}
+
+.info-group-head h3 {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
+	color: var(--ink-2);
+}
+
+.info-group-head button.link {
+	color: var(--ink-2);
+	font-size: 12px;
+}
+
+/* A raised, rounded, full-width row: an icon, the words, and (a button) a › at the right. */
+.info-card {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	padding: 12px 14px;
+	border-radius: 12px;
+	border: 1px solid var(--line);
+	background: var(--raised);
+	color: var(--ink);
+	text-align: left;
+}
+
+.info-card-button:hover:not(:disabled) {
+	background: var(--hover);
+}
+
+.info-card-button > .icon:last-child {
+	margin-left: auto;
+	color: var(--ink-3);
+}
+
+.info-card-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.info-card-title {
+	font-weight: 500;
+}
+
+.info-card-sub {
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 1023px) {
+	.info-pane {
+		position: fixed;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 30;
+		width: min(360px, 100%);
+		padding-top: calc(8px + env(safe-area-inset-top));
+		padding-right: calc(16px + env(safe-area-inset-right));
+		padding-bottom: calc(24px + env(safe-area-inset-bottom));
+		border-radius: 16px 0 0 16px;
+		box-shadow: var(--shadow);
+	}
+
+	.info-scrim {
+		display: block;
+		z-index: 29;
+	}
+}
+
+@media (max-width: 767px) {
+	.info-pane {
+		left: 0;
+		width: 100%;
+		padding-left: calc(16px + env(safe-area-inset-left));
+		border-radius: 0;
+	}
+}

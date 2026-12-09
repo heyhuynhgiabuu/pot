@@ -1,0 +1,26 @@
+{
+	"schemaVersion": 1,
+	"id": "gmail",
+	"version": "1.0.0",
+	"label": "Gmail",
+	"description": "Find and read your mail.",
+	"developer": "Google",
+	"category": "Productivity",
+	"website": "google.com",
+	"icon": "gmail",
+	"driver": "mcp",
+	"url": "https://gmailmcp.googleapis.com/mcp/v1",
+	"scope": "https://www.googleapis.com/auth/gmail.readonly",
+	"auth": { "kind": "static-oauth", "issuer": "https://accounts.google.com" },
+	"origins": ["https://accounts.google.com", "https://oauth2.googleapis.com"],
+	"oauthOrigins": ["https://accounts.google.com", "https://oauth2.googleapis.com"],
+	"allowWrite": true,
+	"readTools": [
+		"search_threads",
+		"get_thread",
+		"get_message",
+		"list_labels",
+		"list_drafts",
+		"get_draft"
+	]
+}

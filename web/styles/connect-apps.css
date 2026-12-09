@@ -1,0 +1,1133 @@
+/* Connect apps (docs/connectors-design.md slice 5a; ConnectApps.tsx): the dialog is taller than the others, because it
+   holds a search, a list and a form; its sections are raised cards on the sheet. */
+.connect-apps {
+	width: min(1100px, 92vw);
+	max-height: min(86vh, 800px);
+	min-height: min(520px, 86vh);
+	overflow-y: auto;
+	scroll-padding-top: 84px;
+	padding: 32px 40px 40px;
+}
+
+.connect-head {
+	gap: 8px;
+	margin-bottom: 8px;
+}
+
+/* The top bar stays pinned while the list or a sub-screen scrolls beneath it; the sheet's top padding is absorbed
+   so scrolling rows never peek above the opaque bar in light or dark mode. */
+.connect-apps .connect-head {
+	position: sticky;
+	top: -32px;
+	z-index: 2;
+	margin-top: -32px;
+	padding-top: 32px;
+	padding-bottom: 8px;
+	background: var(--raised);
+}
+
+.connect-head h2 {
+	flex: 1;
+	min-width: 0;
+	font-size: 24px;
+	line-height: 32px;
+}
+
+/* The title and the "N connected ›" button share one line below the sticky bar and scroll off with the list. */
+.connect-top {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+
+.connect-top h2 {
+	margin: 0;
+	font-size: 24px;
+	line-height: 32px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+.connect-search-field {
+	flex: 1 1 200px;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	padding: 0 8px;
+	border-radius: 8px;
+	background: var(--sunken);
+	color: var(--ink-3);
+}
+
+.connect-search-field input {
+	flex: 1;
+	min-width: 0;
+	background: transparent;
+	border: 0;
+	padding: 8px 0;
+}
+
+/* No ring on the search box, as in Grok Bot (owner, 2026-11-24): the blinking caret in the box shows where focus is. */
+.connect-search-field input:focus-visible {
+	outline: none;
+}
+
+/* In the list sticky bar, cap the search field width and leave open room on the right before Close.
+   In the search sub-view, it stretches between the back arrow and Clear. */
+.connect-head .connect-search-field {
+	flex: 1 1 auto;
+}
+
+.connect-apps:not(.sub) .connect-head .connect-search-field {
+	flex: 0 1 320px;
+	margin-right: auto;
+}
+
+/* "N connected ›": the icons of the connected apps in a stack, then the count and the chevron. */
+.connected-summary {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 32px;
+	padding: 4px 10px;
+	border-radius: 999px;
+	background: var(--sunken);
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.connected-summary:hover {
+	background: color-mix(in srgb, var(--sunken) 94%, var(--ink));
+	color: var(--ink);
+}
+
+.icon-stack {
+	display: inline-flex;
+	flex: none;
+}
+
+/* The mark beside an app's name: a tinted square with the app's own logo (web/src/app-logos.ts, inline SVG) or, for a custom
+   server, the globe. Nothing is fetched from anywhere. */
+.connector-icon {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: 48px;
+	height: 48px;
+	border-radius: 14px;
+	background: var(--canvas);
+	color: var(--ink-2);
+}
+
+.connector-icon > * {
+	width: 26px;
+	height: 26px;
+}
+
+.icon-stack .connector-icon {
+	width: 20px;
+	height: 20px;
+	box-shadow: 0 0 0 2px var(--sunken);
+}
+
+.icon-stack .connector-icon > * {
+	width: 14px;
+	height: 14px;
+}
+
+.icon-stack .connector-icon + .connector-icon {
+	margin-left: -6px;
+}
+
+/* The sidebar pill: tighter overlap, so "Connect apps" is never cut at the narrowest sidebar. */
+.connect-pill .icon-stack .connector-icon {
+	transition: transform 200ms var(--ease);
+}
+
+.connect-pill .icon-stack .connector-icon + .connector-icon {
+	margin-left: -9px;
+}
+
+.connect-pill:hover .icon-stack .connector-icon {
+	box-shadow: 0 0 0 2px var(--canvas-hover);
+}
+
+.connected-summary:hover .icon-stack .connector-icon {
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--sunken) 94%, var(--ink));
+}
+
+/* Only where a pointer can hover: on a touch screen a tap would leave the icons fanned after the dialog closes. */
+@media (hover: hover) {
+	.connect-pill:is(:hover, :focus-visible) .icon-stack .connector-icon:nth-child(1) {
+		transform: translate(-1px, -1px) rotate(-8deg);
+	}
+
+	.connect-pill:is(:hover, :focus-visible) .icon-stack .connector-icon:nth-child(2) {
+		transform: translate(1px, -2px);
+	}
+
+	.connect-pill:is(:hover, :focus-visible) .icon-stack .connector-icon:nth-child(3) {
+		transform: translate(3px, -1px) rotate(8deg);
+	}
+
+	.connect-pill:is(:hover, :focus-visible)
+		.icon-stack
+		.connector-icon:nth-child(2):where(:last-child) {
+		transform: translate(2px, -1px) rotate(8deg);
+	}
+
+	.connect-pill:is(:hover, :focus-visible) .icon-stack .connector-icon:only-child {
+		transform: translateY(-2px);
+	}
+}
+
+.connector-icon.big {
+	width: 80px;
+	height: 80px;
+	border-radius: 22px;
+}
+
+.connector-icon.big > * {
+	width: 40px;
+	height: 40px;
+}
+
+/* One app a row: the name and address, then the state and its one button. */
+.connect-rows {
+	list-style: none;
+	margin: 8px 0 12px;
+	padding: 0;
+	display: grid;
+	/* A cell is never narrower than the widest row (name, "Key not accepted" and its button need ~380px): min(100%, ...) keeps
+	   a narrow dialog to one column instead of overlapping the next cell. */
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+	gap: 12px;
+}
+
+/* The search view's results: the same grid as the list; a sub-screen makes it one full-width column. */
+.connect-rows.results {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+}
+
+.connect-row {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+	gap: 12px;
+	padding: 8px;
+	border-radius: 10px;
+	background: transparent;
+	transition: background-color 120ms var(--ease);
+}
+
+/* The dialog is --raised; --sunken is too close to it in dark mode to read as a hover, so the tint mixes in ink. */
+@media (hover: hover) {
+	.connect-row:hover {
+		background: color-mix(in srgb, var(--raised) 92%, var(--ink));
+	}
+}
+
+.connect-row:focus-within {
+	background: color-mix(in srgb, var(--raised) 92%, var(--ink));
+}
+
+.connect-row-text {
+	flex: 1 1 0;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.connect-row-name {
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.connect-row-origin {
+	color: var(--ink-3);
+	font-size: 12px;
+	line-height: 16px;
+	overflow-wrap: anywhere;
+}
+
+/* One line, cut with an ellipsis (Grok Bot): the row keeps its height whatever the app's sentence. */
+.connect-row .connect-row-origin {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.connect-row-end {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	flex: none;
+}
+
+/* The list's buttons are a soft quiet pill: a filled neutral, no accent colour. */
+.connect-row-end .ghost {
+	border-radius: 999px;
+	padding: 6px 16px;
+	background: var(--hover);
+	color: var(--ink);
+	border: 0;
+}
+
+/* button.ghost:hover:not(:disabled) would win over a plain .ghost:hover here, so the selector matches its weight.
+   --selected is a see-through layer, so the hovered button stays a step above the hovered row's tint in both themes. */
+.connect-row-end button.ghost:hover:not(:disabled) {
+	background: var(--selected);
+}
+
+/* The state: green when the app answers, amber while it waits for a key, quiet when it could not be reached. */
+/* Only a phone wraps a row's state and button onto a second line (the phone block at the end of the file); on a wide
+   dialog, a sub-screen's rows run the full width and the action stays at the far right. */
+.connect-state {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-3);
+	white-space: nowrap;
+}
+
+.connect-state.connected {
+	color: var(--ok);
+}
+
+.connect-state.needs-credential {
+	color: var(--warn);
+}
+
+/* A catalog app's state can be a whole sentence ("Notion needs you to sign in again."): it wraps, and on a phone it takes the row's second line. */
+.app-head .connect-state,
+.detail-block .connect-state {
+	white-space: normal;
+}
+
+/* The text-align rule never wraps the text and the wrap rules never align it, so their order is free; the preset row's
+   own wrap sits last so the file's specificity never descends. */
+.connect-row.preset .connect-state {
+	text-align: right;
+}
+
+.connect-row.preset .connect-state:not(.sr-only) {
+	white-space: normal;
+}
+
+.connect-row.preset .connect-row-end {
+	flex: 0 1 auto;
+	max-width: 50%;
+	min-width: 0;
+}
+
+/* The blocks of the detail and of the add form: raised cards on the sheet, one subject each. */
+.connect-card {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 0 0 12px;
+	padding: 12px;
+	border-radius: 12px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+}
+
+.connect-card h4 {
+	margin: 0;
+}
+
+.detail-block {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin-bottom: 12px;
+}
+
+.connect-app-name {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.connect-subtitle {
+	margin: 0 0 4px;
+	color: var(--ink-2);
+}
+
+/* Screen-reader landing headings inside Connect apps: focused programmatically, no visible focus box. */
+.connect-apps .connect-subtitle[tabindex="-1"]:focus,
+.connect-apps .connect-app-name[tabindex="-1"]:focus {
+	outline: none;
+}
+
+.connect-section {
+	margin: 8px 0 0;
+}
+
+/* An app's page: logo, name and state, the one pill at the right; a line about it; then cards (Tools, Information). */
+.app-head {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	margin-bottom: 8px;
+}
+
+.app-head-text {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.app-head-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 6px;
+}
+
+.app-head-sep {
+	color: var(--ink-3);
+}
+
+.app-head-action {
+	flex: none;
+	border-radius: 999px;
+	padding: 10px 24px;
+}
+
+button.app-head-action.ghost {
+	background: var(--hover);
+	color: var(--ink);
+	border: 0;
+}
+
+.app-about {
+	margin: 0 0 16px;
+	color: var(--ink-2);
+}
+
+.card-title {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+}
+
+.card-count {
+	color: var(--ink-3);
+	font-size: 12px;
+}
+
+.tool-kind {
+	flex: none;
+	color: var(--ink-3);
+	font-size: 12px;
+}
+
+.info-rows {
+	margin: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.info-row {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 16px;
+	padding: 6px 0;
+}
+
+.info-row dt {
+	color: var(--ink-2);
+	flex: none;
+}
+
+.info-row dd {
+	margin: 0;
+	text-align: right;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+/* The top bar of a sub-screen stays while the page scrolls; an app's name appears in its middle once its title is gone. */
+.connect-apps.sub .connect-head {
+	position: sticky;
+	/* The sheet's padding is outside the sticky area: -32px pins the bar to the very top edge. */
+	top: -32px;
+	z-index: 2;
+	margin-top: -32px;
+	padding-top: 32px;
+	padding-bottom: 8px;
+	background: var(--raised);
+}
+
+.connect-bar-title {
+	position: absolute;
+	left: 50%;
+	max-width: 50%;
+	transform: translateX(-50%);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 600;
+}
+
+.connect-bar-title[hidden] {
+	display: none;
+}
+
+.connect-stored {
+	margin: 0;
+	color: var(--ok);
+}
+
+/* Google setup (docs/google-design.md D2/D5/D6, §4; M10 Google slice C, web/src/connect-apps/GoogleSetup.tsx): the same
+   raised cards as every other Connect apps screen, and three small lists — the progress ticks, the four sign-in addresses
+   with their Copy buttons, and the check's steps. Nothing here is a new colour: the marks take --ok and --warn, the text
+   --ink-2 and the addresses --sunken like every code block in the app. */
+.google-address-bad {
+	margin: 0;
+	color: var(--bad);
+}
+
+.google-address-ok {
+	margin: 0;
+	color: var(--ok);
+}
+
+.google-steps,
+.google-check,
+.google-redirects {
+	list-style: none;
+	margin: 0 0 12px;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.google-step,
+.google-check-step,
+.google-redirect {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	min-width: 0;
+}
+
+.google-step-mark {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: 18px;
+	height: 18px;
+	color: var(--ink-3);
+}
+
+.google-step.done .google-step-mark,
+.google-check-step.ok .google-step-mark {
+	color: var(--ok);
+}
+
+.google-check-step.needs-fix .google-step-mark {
+	color: var(--warn);
+}
+
+.google-step-text,
+.google-check-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.google-step-title,
+.google-check-title {
+	font-weight: 500;
+}
+
+.google-redirects {
+	gap: 4px;
+}
+
+.google-redirect {
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 6px 8px;
+	border-radius: 8px;
+	background: var(--sunken);
+}
+
+.google-redirect-app {
+	flex: none;
+	font-weight: 500;
+}
+
+/* A long address wraps instead of scrolling the dialog sideways, and it stays selectable: a browser without clipboard
+   access (an insecure page) loses the shortcut, not the address. */
+.google-redirect-address {
+	flex: 1 1 240px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	font-size: 12px;
+	line-height: 16px;
+	user-select: all;
+}
+
+.google-redirect .google-copy {
+	flex: none;
+}
+
+.google-copy-said {
+	flex: 1 1 100%;
+	color: var(--ok);
+	font-size: 12px;
+	line-height: 16px;
+}
+
+/* The clipboard refused (an insecure page) or the browser has none: the sentence is a way out, not a success. */
+.google-copy-said.google-copy-unsaid {
+	color: var(--ink-2);
+}
+
+/* "Open Google setup" is a link, not a button (it leaves for Google's own page), so it wears the primary button's look
+   itself: without this an anchor would be a 20px line of text, which is not a control a thumb can hit. */
+a.google-open {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 8px 12px;
+	border-radius: 8px;
+	background: var(--ink);
+	color: var(--sheet);
+	font-weight: 500;
+	text-decoration: none;
+	-webkit-tap-highlight-color: transparent;
+}
+
+a.google-open:hover {
+	opacity: 0.88;
+	text-decoration: none;
+}
+
+/* The drop target: a dashed quiet box that says what belongs in it. It is a section (not a div with a role): the drop is
+   an addition to the file picker beside it, never the only way in. */
+.google-drop {
+	border: 1px dashed var(--line);
+	border-radius: 12px;
+	padding: 12px;
+	margin-bottom: 12px;
+}
+
+.google-drop p {
+	margin: 0 0 8px;
+}
+
+/* An app page's Google extras (D2/D4/§5/§9): the "last worked" line under the state, the service-off notice with Google's
+   own link, and the Sheets hint. Each is a quiet line, never a second state colour. */
+.google-activation {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 12px;
+	margin: 0 0 16px;
+	padding: 12px;
+	border-radius: 12px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+}
+
+.google-activation p {
+	margin: 0;
+}
+
+.google-activation a.ghost {
+	display: inline-flex;
+	align-items: center;
+	padding: 4px 10px;
+	border-radius: 999px;
+	background: var(--hover);
+	color: var(--ink);
+	font-size: 12px;
+	line-height: 16px;
+	text-decoration: none;
+}
+
+.google-activation a.ghost:hover {
+	background: var(--selected);
+	text-decoration: none;
+}
+
+.google-suggest-drive {
+	margin: 0 0 16px;
+}
+
+/* The list's Google setup row: the way into the one client the four Google apps share (D3, §4). It is a list of its own
+   (not `.connect-rows`) so every selector that counts the owner's rows — `:not(.presets)` in the browser checks included —
+   still counts only them. */
+ul.google-entry {
+	list-style: none;
+	margin: 8px 0 12px;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+/* A tick, not a field: the base rule gives every input the full width, which stretches a checkbox across the row (only
+   radio buttons were reset). The label around it is the touch target. */
+.connect-private input[type="checkbox"] {
+	width: auto;
+	min-width: 16px;
+	min-height: 16px;
+	margin: 0;
+	accent-color: var(--ink);
+}
+
+.connect-private .field-error {
+	color: var(--warn);
+}
+
+.connect-add {
+	margin-top: 4px;
+}
+
+.connect-add button {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	justify-content: center;
+}
+
+/* A sub-screen (an app's page, Manage, a search): the back chevron and the close X frame a large title, and the rows run
+   the full width in one column with their action at the far right. The dialog's name stays for a screen reader. */
+.connect-apps.sub .connect-head h2 {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.connect-apps.sub .connect-head .back-arrow {
+	margin-right: auto;
+}
+
+.connect-apps.sub .connect-app-name,
+.connect-apps.sub .connect-subtitle {
+	font-size: 32px;
+	line-height: 40px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	color: var(--ink);
+}
+
+.connect-apps.sub .connect-rows {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.connect-apps.sub .connect-row {
+	min-height: 96px;
+	padding: 16px 20px;
+	gap: 20px;
+}
+
+/* Manage ("Installed"): two columns on desktop (like Grok Bot), falling back to one column in a narrow dialog or on a phone. */
+.connect-apps.sub .connect-rows.manage {
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+}
+
+.connect-apps.sub .connect-rows.manage .connect-row {
+	position: relative;
+}
+
+.connect-row-card {
+	display: block;
+	width: 100%;
+	min-width: 0;
+	padding: 0;
+	border-radius: 0;
+	background: none;
+	text-align: left;
+	font: inherit;
+	color: inherit;
+	cursor: pointer;
+}
+
+.connect-row-card .connect-row-name {
+	display: block;
+}
+
+.connect-row-card:focus-visible {
+	outline: none;
+}
+
+.connect-row-card::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: 10px;
+	cursor: pointer;
+}
+
+.connect-row-card:focus-visible::after {
+	outline: 2px solid var(--ink-3);
+	outline-offset: 2px;
+}
+
+.connect-apps.sub .connect-rows.manage .connect-row.preset .connect-state:not(.sr-only) {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+/* The Accounts block: one row an account id, the current one marked. */
+.account-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.account-row {
+	display: flex;
+	width: 100%;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px;
+	border-radius: 8px;
+	color: var(--ink);
+	text-align: left;
+}
+
+.account-row:hover {
+	background: var(--hover);
+}
+
+.account-row.active {
+	background: var(--selected);
+	font-weight: 500;
+}
+
+/* A server's tools, grouped Reads / Writes: a name and the server's own description, as text. */
+.tool-group h4,
+.tool-group h5 {
+	margin: 4px 0;
+	color: var(--ink-2);
+	font-weight: 500;
+}
+
+.tool-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.tool-row {
+	display: flex;
+	flex-direction: column;
+	/* The server's words are long: they wrap anywhere rather than pushing the dialog sideways. */
+	overflow-wrap: anywhere;
+}
+
+.tool-name {
+	font-weight: 500;
+}
+
+.tool-text {
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.tool-level-hint {
+	margin: 4px 0 0;
+}
+
+.app-tool {
+	flex-direction: row;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 6px 0;
+	border-top: 1px solid var(--line);
+}
+
+.app-tool:first-child {
+	border-top: 0;
+}
+
+/* Slice 5b on the app page: the collapsible row "n of total enabled" is a real button that takes the row's width (its
+   chevron turns down when it is open); the rows it opens are the Settings page's own (bot-tool-row, bot-tool-text). */
+.tool-disclosure {
+	justify-content: flex-start;
+	flex: 1;
+	min-width: 0;
+	color: var(--ink);
+	font-weight: 500;
+}
+
+/* The group head's padding rule never paints a background and the hover never pads, so their order is free. */
+.tool-group-head .tool-disclosure {
+	padding: 6px 8px 6px 2px;
+}
+
+.tool-disclosure:hover:not(:disabled) {
+	background: var(--hover);
+}
+
+.tool-group-head {
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.app-use-row {
+	padding: 2px 0;
+}
+
+/* App packs section in Manage & AppPackDetail (docs/app-packs-and-extensions-design.md Slice 4). */
+.connect-app-packs {
+	margin-top: 24px;
+	padding-top: 20px;
+	border-top: 1px solid var(--line);
+}
+
+.connect-apps.sub .connect-app-packs .connect-rows.manage {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.connect-app-packs .connect-add button {
+	width: auto;
+	justify-content: flex-start;
+}
+
+.connect-stored:empty {
+	display: none;
+}
+
+.connect-section-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 4px;
+}
+
+.connect-section-head .connect-section {
+	margin: 0;
+}
+
+.connect-section-head .ghost {
+	border-radius: 999px;
+	padding: 4px 12px;
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.connect-row-sub {
+	color: var(--ink-3);
+	font-size: 12px;
+	line-height: 16px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.connect-import-form textarea {
+	font-family: var(--mono);
+	font-size: 12px;
+	line-height: 1.5;
+	resize: vertical;
+	background: var(--sunken);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	padding: 10px 12px;
+	color: var(--ink);
+	width: 100%;
+	box-sizing: border-box;
+}
+
+.connect-pack-check input[type="checkbox"] {
+	width: auto;
+	min-width: 16px;
+	min-height: 16px;
+	margin: 0;
+	accent-color: var(--ink);
+}
+
+.pack-source-details summary {
+	cursor: pointer;
+	font-weight: 500;
+	color: var(--ink-2);
+	padding: 2px 0;
+}
+
+.pack-source-pre {
+	margin: 8px 0 0;
+	padding: 10px 12px;
+	border-radius: 8px;
+	background: var(--sunken);
+	font-family: var(--mono);
+	font-size: 12px;
+	line-height: 1.5;
+	max-height: 260px;
+	overflow: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	color: var(--ink);
+}
+
+.pack-meta-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+/* Touch (moved home from touch.css, cascade-checked): the dialog's disclosure button and the Google setup controls are
+   finger-sized (44px) where the pointer is a thumb. */
+@media (hover: none), (max-width: 767px) {
+	.tool-disclosure {
+		min-width: 44px;
+		min-height: 44px;
+	}
+
+	/* M10 Google slice C: Google setup's controls are finger-sized too — its own link to Google, a Copy button per
+	   sign-in address, and the guide's own actions. */
+	a.google-open,
+	.google-activation a.ghost,
+	.google-copy,
+	.google-drop button,
+	.google-fields button,
+	.google-remove button,
+	.google-address button {
+		min-width: 44px;
+		min-height: 44px;
+	}
+}
+
+/* Slice 5a: the Connect apps dialog is a finger's dialog too — every control in it (a row's Connect, the accounts, the
+   search, the key form's buttons, the add form's fields) is 44px tall where the pointer is a thumb, and the dialog takes
+   the whole screen width so the rows never have to scroll sideways at 375px. */
+@media (hover: none), (max-width: 767px) {
+	.connect-apps {
+		width: 100%;
+		max-width: 100%;
+		min-height: 0;
+		scroll-padding-top: 80px;
+		padding: 20px 20px 36px;
+	}
+
+	.connect-head h2,
+	.connect-top h2 {
+		font-size: 20px;
+		line-height: 28px;
+	}
+
+	.connect-apps:not(.sub) .connect-head .connect-search-field {
+		flex: 1 1 auto;
+		margin-right: 0;
+	}
+
+	.connect-apps button,
+	.connect-apps input {
+		min-height: 44px;
+	}
+
+	.connect-apps select {
+		min-height: 44px;
+	}
+
+	/* The tick keeps its own size; its label (which toggles it) is the finger-sized control. */
+	.connect-apps input[type="checkbox"],
+	.connect-apps input[type="radio"] {
+		min-height: 0;
+	}
+
+	.connect-apps button.connect-row-card {
+		min-height: 0;
+	}
+
+	.connect-apps .connect-private .radio,
+	.connect-apps .connect-pack-check .radio {
+		min-height: 44px;
+	}
+
+	.connect-apps .connect-row.has-state {
+		flex-wrap: wrap;
+	}
+
+	.connect-apps .connect-rows,
+	.connect-apps .connect-rows.results,
+	.connect-apps.sub .connect-rows.manage {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 2px;
+	}
+
+	.connect-apps.sub .connect-app-name,
+	.connect-apps.sub .connect-subtitle {
+		font-size: 24px;
+		line-height: 32px;
+	}
+
+	.connect-apps .connect-head,
+	.connect-apps.sub .connect-head {
+		top: -20px;
+		margin-top: -20px;
+		padding-top: 20px;
+	}
+
+	.connector-icon.big {
+		width: 56px;
+		height: 56px;
+		border-radius: 16px;
+	}
+
+	.connector-icon.big > * {
+		width: 30px;
+		height: 30px;
+	}
+
+	.connect-apps.sub .connect-row {
+		min-height: 0;
+		padding: 8px;
+		gap: 12px;
+	}
+
+	.connect-apps .connect-row.has-state .connect-row-end {
+		flex: 1 1 100%;
+		max-width: none;
+		width: 100%;
+		justify-content: space-between;
+	}
+
+	.connect-apps .connect-row.preset.has-state .connect-state {
+		text-align: left;
+	}
+}
+
+@media (max-width: 767px) {
+	.connect-apps {
+		height: 100dvh;
+		max-height: 100dvh;
+		border-radius: 0;
+		border: 0;
+	}
+}

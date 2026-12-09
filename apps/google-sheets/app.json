@@ -1,0 +1,19 @@
+{
+	"schemaVersion": 1,
+	"id": "google-sheets",
+	"version": "1.0.0",
+	"label": "Google Sheets",
+	"description": "Read your spreadsheets.",
+	"developer": "Google",
+	"category": "Productivity",
+	"website": "google.com",
+	"icon": "google-sheets",
+	"driver": "mcp",
+	"url": "https://sheetsmcp.googleapis.com/mcp/v1",
+	"scope": "https://www.googleapis.com/auth/spreadsheets.readonly",
+	"auth": { "kind": "static-oauth", "issuer": "https://accounts.google.com" },
+	"origins": ["https://accounts.google.com", "https://oauth2.googleapis.com"],
+	"oauthOrigins": ["https://accounts.google.com", "https://oauth2.googleapis.com"],
+	"allowWrite": true,
+	"readTools": ["get_spreadsheet", "get_values"]
+}

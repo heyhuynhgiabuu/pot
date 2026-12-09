@@ -1,0 +1,86 @@
+# Dependabot: proposal-only update PRs for the npm pins and the CI actions. Never auto-merged: every PR is read by a
+# person (AGENTS.md "Install only with exact pins and --ignore-scripts; dependency changes need the user's approval").
+# Grouped so one weekly PR covers a family instead of a dozen: the @earendil-works/* pins move together (pi-durable,
+# pi-env, chord and the rest are released as one version), and gondolin is separate because a bump changes the guest
+# VM image and needs `npm run test:vm` before it merges (PLAN.md "Security notes").
+#
+# Majors never hide inside a mixed weekly group: react/dev-tools groups take minor+patch only, and an actions major
+# arrives as its own PR (owner decision 2026-12-04). Two exceptions on purpose: the @earendil-works/* family releases
+# as ONE version — split into individual PRs its members would fail CI on their exact cross-pins — so its group takes
+# majors too, and gondolin is a group of one where nothing can hide. typescript majors are ignored outright because
+# scripts/check-imports.ts uses the compiler's JS API, which the native TypeScript does not ship — a bump is a
+# migration project, not a version bump. @types/node majors are ignored because the types must stay on the runtime
+# line (engines >=24). The cooldown keeps a release off the menu for its first days: most supply-chain
+# attacks are caught within them; security updates are exempt by dependabot's own rule.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    ignore:
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
+    groups:
+      earendil:
+        patterns:
+          - "@earendil-works/*"
+        # gondolin is also @earendil-works/*: keep it out of the family group, it needs its own review.
+        exclude-patterns:
+          - "@earendil-works/gondolin"
+      gondolin:
+        patterns:
+          - "@earendil-works/gondolin"
+      react:
+        # The renderer and its types move together: @types/react alone would lie about what react itself does.
+        patterns:
+          - react
+          - react-dom
+          - "@types/react"
+          - "@types/react-dom"
+        update-types:
+          - minor
+          - patch
+      dev-tools:
+        patterns:
+          - "@biomejs/biome"
+          - esbuild
+          - typescript
+          - "@types/node"
+        update-types:
+          - minor
+          - patch
+    # marked and lowlight stay ungrouped, one PR each: marked parses untrusted model output, so its bumps are read
+    # alone (web/src/markdown.tsx consumes tokens only, never HTML).
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
+    cooldown:
+      # semver-major-days is not valid for the github-actions ecosystem (dependabot's schema check says so);
+      # actions are not semver-published like npm packages anyway — the default buffer is the useful part.
+      default-days: 7
+    groups:
+      # One PR for both pinned actions: they are usually released together. The version comment rides at the end of
+      # the `uses:` line because dependabot rewrites SHA and comment together only there. minor+patch only: an actions
+      # major arrives as its own PR.
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch

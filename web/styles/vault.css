@@ -1,0 +1,289 @@
+/* Settings › Vault (docs/design.md "Vault"): menus, filters, masked items and editors. */
+.vault-new {
+	position: relative;
+}
+
+.vault-new > button {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.vault-menu {
+	position: absolute;
+	top: calc(100% + 4px);
+	right: 0;
+	z-index: 20;
+	display: flex;
+	flex-direction: column;
+	min-width: 160px;
+	padding: 4px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	box-shadow: 0 8px 24px rgb(20 19 18 / 12%);
+}
+
+.vault-menu button {
+	display: flex;
+	gap: 10px;
+	justify-content: flex-start;
+	padding: 8px 10px;
+	text-align: left;
+	border-radius: 6px;
+}
+
+.vault-menu button:hover,
+.vault-menu button:focus-visible,
+.vault-menu [aria-current="true"] {
+	background: var(--hover);
+}
+
+.vault-tools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.vault-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.vault-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 10px;
+	font-size: 13px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	white-space: nowrap;
+}
+
+.vault-chip[aria-pressed="true"] {
+	background: var(--selected);
+	border-color: var(--ink-3);
+	font-weight: 500;
+}
+
+.vault-count {
+	color: var(--ink-2);
+}
+
+.vault-menu .vault-count {
+	margin-left: auto;
+}
+
+.vault-search {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: 1 1 200px;
+	max-width: 100%;
+	padding-left: 10px;
+	color: var(--ink-2);
+	background: var(--sunken);
+	border-radius: 8px;
+}
+
+.vault-search input {
+	padding-left: 0;
+	background: transparent;
+}
+
+.vault-list {
+	display: flex;
+	flex-direction: column;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.vault-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 0;
+	border-top: 1px solid var(--line);
+}
+
+.vault-item-icon {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	flex: none;
+	color: var(--ink-2);
+	background: var(--sunken);
+	border-radius: 8px;
+}
+
+.vault-item-text {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+}
+
+.vault-item-name {
+	font-size: 14px;
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+
+.vault-item-detail {
+	font-size: 13px;
+	color: var(--ink-2);
+	overflow-wrap: anywhere;
+}
+
+.vault-form {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+}
+
+.vault-form h3 {
+	margin: 0;
+	font-size: 14px;
+	font-weight: 600;
+}
+
+.vault-field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.vault-field-label {
+	font-size: 13px;
+	font-weight: 500;
+}
+
+.vault-website {
+	display: flex;
+	gap: 8px;
+}
+
+.vault-add-website {
+	display: inline-flex;
+	align-items: center;
+	align-self: flex-start;
+	gap: 6px;
+	color: var(--ink-2);
+}
+
+.vault-note {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	margin: 0;
+	font-size: 13px;
+	color: var(--ink-2);
+}
+
+.vault-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+.vault-fields-pair {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px 12px;
+}
+
+.vault-repeat {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.vault-entry {
+	display: flex;
+	align-items: flex-end;
+	gap: 8px;
+}
+
+.vault-entry .vault-field {
+	flex: 1;
+	min-width: 0;
+}
+
+.vault-import-list {
+	max-height: 260px;
+	overflow: auto;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+}
+
+.vault-import-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 10px;
+}
+
+.vault-import-row input[type="checkbox"] {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	margin: 0;
+	accent-color: var(--link);
+}
+
+.vault-import-row input[type="checkbox"]:focus-visible {
+	outline: 2px solid var(--ink-3);
+	outline-offset: 2px;
+}
+
+.vault-import-list li + :where(li) {
+	border-top: 1px solid var(--line);
+}
+
+.vault-import-result {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 0;
+	padding: 8px 10px;
+	border-radius: 8px;
+	background: var(--sunken);
+	font-size: 13px;
+}
+
+fieldset.vault-chips {
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-width: 0;
+}
+
+/* On a phone the More menu opens from the chip row's left edge: anchored to its own chip (at the right of the row) it
+   ran 25px past the screen. */
+@media (max-width: 767px) {
+	.vault-chips {
+		position: relative;
+	}
+
+	.vault-chips .vault-new {
+		position: static;
+	}
+
+	.vault-chips .vault-menu {
+		left: 0;
+		right: auto;
+		min-width: 160px;
+	}
+}

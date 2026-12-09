@@ -1,0 +1,394 @@
+// The "needs you" decision (M7b1): fake clock, no server. Plus the seen store's forward-only marker and its file.
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+	createNotifyPolicy,
+	DEFAULT_NOTIFY_DELAY_MS,
+	DEFAULT_REPLY_COOLDOWN_MS,
+	type NotifyEvent,
+	parseNotifyDelayMs,
+} from "../src/core/notify-policy.ts";
+import { openNotifyStore } from "../src/core/notify-store.ts";
+import { openSeenStore } from "../src/core/seen-store.ts";
+import { FakeTimers } from "./helpers/fake-timers.ts";
+
+const DELAY = 3 * 60_000;
+
+function setup(state: { seen?: number; enabled?: boolean } = {}) {
+	const timers = new FakeTimers();
+	const events: NotifyEvent[] = [];
+	const world = { seen: state.seen, enabled: state.enabled ?? true };
+	const policy = createNotifyPolicy({
+		delayMs: DELAY,
+		notifier: { notify: (event) => events.push(event) },
+		seen: () => world.seen,
+		enabled: () => world.enabled,
+		now: () => timers.now,
+		setTimer: timers.setTimer,
+	});
+	return { timers, events, world, policy };
+}
+
+test("notifies after the delay when the entry is unseen, with no message text", async () => {
+	const { timers, events, policy } = setup();
+	policy.schedule({ kind: "reply", target: "scout", entryId: "7" });
+	await timers.advance(DELAY - 1);
+	assert.deepEqual(events, [], "not before the delay");
+	await timers.advance(1);
+	assert.deepEqual(events, [{ kind: "reply", target: "scout", entryId: "7" }]);
+});
+
+test("a timer that fires while arming finds the wait and sends once", async () => {
+	const events: NotifyEvent[] = [];
+	const policy = createNotifyPolicy({
+		delayMs: 0,
+		notifier: { notify: (event) => events.push(event) },
+		seen: () => undefined,
+		enabled: () => true,
+		setTimer: (fire) => {
+			fire();
+			return () => {};
+		},
+	});
+	const event = { kind: "reply", target: "scout", entryId: "7" } as const;
+	policy.schedule(event);
+	policy.schedule(event);
+	await Promise.resolve();
+	assert.deepEqual(events, [event]);
+});
+
+test("not when the owner saw it before the timer fired (also exactly up to it)", async () => {
+	for (const seen of [7, 9]) {
+		const { timers, events, world, policy } = setup();
+		policy.schedule({ kind: "reply", target: "scout", entryId: "7" });
+		await timers.advance(60_000);
+		world.seen = seen;
+		await timers.advance(DELAY);
+		assert.deepEqual(events, [], `seen ${seen}`);
+	}
+});
+
+test("not when the bot's switch is off, also when it is turned off while waiting", async () => {
+	const off = setup({ enabled: false });
+	off.policy.schedule({ kind: "reply", target: "scout", entryId: "7" });
+	await off.timers.advance(DELAY);
+	assert.deepEqual(off.events, []);
+
+	const later = setup();
+	later.policy.schedule({ kind: "reply", target: "scout", entryId: "7" });
+	later.world.enabled = false;
+	await later.timers.advance(DELAY);
+	assert.deepEqual(later.events, []);
+});
+
+test("not twice for the same entry; a newer entry notifies on its own", async () => {
+	const { timers, events, policy } = setup();
+	policy.schedule({ kind: "reply", target: "scout", entryId: "7" });
+	policy.schedule({ kind: "reply", target: "scout", entryId: "7" }); // a replayed hook while waiting
+	assert.equal(timers.pending, 1);
+	await timers.advance(DELAY);
+	policy.schedule({ kind: "reply", target: "scout", entryId: "7" }); // a replay after it fired
+	await timers.advance(DELAY);
+	assert.equal(events.length, 1);
+	policy.schedule({ kind: "reply", target: "scout", entryId: "8" });
+	await timers.advance(DELAY);
+	assert.deepEqual(
+		events.map((event) => event.entryId),
+		["7", "8"],
+	);
+});
+
+test("an approval card resolved before the timer: no notification; still pending: one", async () => {
+	const { timers, events, policy } = setup();
+	let pending = true;
+	policy.schedule({ kind: "approval", target: "scout", entryId: "5", stillPending: () => pending });
+	policy.schedule({
+		kind: "approval",
+		target: "scout",
+		entryId: "6",
+		stillPending: async () => true,
+	});
+	pending = false;
+	await timers.advance(DELAY);
+	assert.deepEqual(events, [{ kind: "approval", target: "scout", entryId: "6" }]);
+});
+
+test("a failing check never escapes the timer", async () => {
+	const { timers, events, policy } = setup();
+	policy.schedule({
+		kind: "approval",
+		target: "scout",
+		entryId: "5",
+		stillPending: () => {
+			throw new Error("boom");
+		},
+	});
+	await timers.advance(DELAY);
+	assert.deepEqual(events, []);
+});
+
+test("close cancels the waits", async () => {
+	const { timers, events, policy } = setup();
+	policy.schedule({ kind: "reply", target: "scout", entryId: "7" });
+	policy.close();
+	await timers.advance(DELAY);
+	assert.deepEqual(events, []);
+});
+
+test("PI_BOT_NOTIFY_DELAY_MS: default 3 minutes, whole milliseconds up to a day, else an error", () => {
+	assert.equal(parseNotifyDelayMs(undefined), DEFAULT_NOTIFY_DELAY_MS);
+	assert.equal(parseNotifyDelayMs("  "), DEFAULT_NOTIFY_DELAY_MS);
+	assert.equal(parseNotifyDelayMs("0"), 0);
+	assert.equal(parseNotifyDelayMs("5000"), 5000);
+	for (const bad of ["-1", "1.5", "abc", "86400001"]) assert.throws(() => parseNotifyDelayMs(bad));
+});
+
+test("the seen marker never moves backwards, and survives a reopen as a 0600 file", () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-seen-"));
+	const store = openSeenStore(dir);
+	assert.equal(store.get("scout"), undefined);
+	assert.equal(store.advance("scout", 10), true);
+	assert.equal(store.advance("scout", 4), false);
+	assert.equal(store.advance("scout", 10), false);
+	assert.equal(store.get("scout"), 10);
+	assert.equal(store.advance("room:r1", 3), true);
+	const file = path.join(dir, "seen.json");
+	assert.equal(statSync(file).mode & 0o777, 0o600);
+	const again = openSeenStore(dir);
+	assert.equal(again.get("scout"), 10);
+	assert.equal(again.get("room:r1"), 3);
+	again.drop("room:r1");
+	assert.equal(openSeenStore(dir).get("room:r1"), undefined);
+	writeFileSync(file, "{ not json");
+	assert.equal(openSeenStore(dir).get("scout"), undefined, "a garbled file is an empty store");
+	assert.match(readFileSync(file, "utf8"), /not json/, "and is left alone until the next write");
+});
+
+test("forget (a deleted bot) cancels its waits; an entry scheduled again after it notifies afresh", async () => {
+	const { timers, events, policy } = setup();
+	policy.schedule({ kind: "reply", target: "scout", entryId: "7" });
+	policy.schedule({ kind: "reply", target: "other", entryId: "3" });
+	policy.forget("scout");
+	await timers.advance(DELAY);
+	assert.deepEqual(events, [{ kind: "reply", target: "other", entryId: "3" }]);
+	policy.schedule({ kind: "reply", target: "scout", entryId: "7" }); // a new bot with the same slug
+	await timers.advance(DELAY);
+	assert.equal(events.length, 2);
+});
+
+test("a decision in flight when the target is forgotten, or the policy closed, does not notify", async () => {
+	for (const how of ["forget", "close"] as const) {
+		const timers = new FakeTimers();
+		const events: NotifyEvent[] = [];
+		let release: (value: boolean) => void = () => {};
+		const policy = createNotifyPolicy({
+			delayMs: DELAY,
+			notifier: { notify: (event) => events.push(event) },
+			seen: () => undefined,
+			enabled: () => new Promise<boolean>((resolve) => (release = resolve)),
+			setTimer: timers.setTimer,
+		});
+		policy.schedule({ kind: "reply", target: "scout", entryId: "7" });
+		await timers.advance(DELAY); // the decision is now awaiting `enabled`
+		if (how === "forget") policy.forget("scout");
+		else policy.close();
+		release(true);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.deepEqual(events, [], how);
+		policy.schedule({ kind: "reply", target: "scout", entryId: "8" });
+		if (how === "close") {
+			await timers.advance(DELAY);
+			assert.deepEqual(events, [], "nothing schedules after close");
+		}
+	}
+});
+
+test("error events and blockedKind persist in notify-store and forward on restore", async () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-notify-store-"));
+	try {
+		const timers1 = new FakeTimers();
+		const store1 = openNotifyStore(dir);
+		const policy1 = createNotifyPolicy({
+			delayMs: DELAY,
+			notifier: { notify: () => {} },
+			seen: () => undefined,
+			enabled: () => true,
+			approvalPending: async () => true,
+			store: store1,
+			now: () => timers1.now,
+			setTimer: timers1.setTimer,
+		});
+		policy1.schedule({ kind: "error", target: "scout", entryId: "9" });
+		policy1.schedule({
+			kind: "approval",
+			target: "pi",
+			entryId: "10",
+			approval: { conversation: 1, id: "a1" },
+			blockedKind: "auth",
+		});
+		policy1.close();
+
+		// Inject a corrupted row (bad blockedKind) to verify validation on load.
+		const file = path.join(dir, "pending-notify.json");
+		const saved = JSON.parse(readFileSync(file, "utf8")) as unknown[];
+		saved.push({
+			kind: "approval",
+			target: "pi",
+			entryId: "11",
+			approval: { conversation: 1, id: "a2" },
+			blockedKind: "bogus",
+			deadline: timers1.now + DELAY,
+		});
+		writeFileSync(file, JSON.stringify(saved));
+
+		const timers2 = new FakeTimers();
+		timers2.now = timers1.now;
+		const events: NotifyEvent[] = [];
+		const policy2 = createNotifyPolicy({
+			delayMs: DELAY,
+			notifier: { notify: (event) => events.push(event) },
+			seen: () => undefined,
+			enabled: () => true,
+			approvalPending: async () => true,
+			store: openNotifyStore(dir),
+			now: () => timers2.now,
+			setTimer: timers2.setTimer,
+		});
+		policy2.restore();
+		await timers2.advance(DELAY);
+		assert.deepEqual(events, [
+			{ kind: "error", target: "scout", entryId: "9" },
+			{ kind: "approval", target: "pi", entryId: "10", blockedKind: "auth" },
+		]);
+		policy2.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("quiet-hours wakeup coalesces multiple deferred replies per target to the newest entry without touching approvals or errors", async () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-notify-coalesce-"));
+	try {
+		const timers = new FakeTimers();
+		timers.now = 1_000_000;
+		const wakeAt = timers.now + 60 * 60_000;
+		const events: NotifyEvent[] = [];
+		const policy = createNotifyPolicy({
+			delayMs: DELAY,
+			notifier: { notify: (event) => events.push(event) },
+			seen: () => undefined,
+			enabled: () => true,
+			approvalPending: async () => true,
+			quietUntil: (at) => (at < wakeAt ? wakeAt : undefined),
+			store: openNotifyStore(dir),
+			now: () => timers.now,
+			setTimer: timers.setTimer,
+		});
+
+		// Schedule 3 overnight replies for scout, 1 for other, plus 1 approval and 1 error for scout.
+		policy.schedule({ kind: "reply", target: "scout", entryId: "10" });
+		policy.schedule({ kind: "reply", target: "scout", entryId: "11" });
+		policy.schedule({ kind: "reply", target: "scout", entryId: "12" });
+		policy.schedule({ kind: "reply", target: "other", entryId: "5" });
+		policy.schedule({
+			kind: "approval",
+			target: "scout",
+			entryId: "13",
+			approval: { conversation: 1, id: "a1" },
+		});
+		policy.schedule({ kind: "error", target: "scout", entryId: "14" });
+
+		// Advance past initial delay into quiet hours: all defer, zero emitted.
+		await timers.advance(DELAY);
+		assert.equal(events.length, 0);
+
+		// Simulate restart while deferred: store should persist only coalesced reply + other + approval + error.
+		policy.close();
+		const policy2 = createNotifyPolicy({
+			delayMs: DELAY,
+			notifier: { notify: (event) => events.push(event) },
+			seen: () => undefined,
+			enabled: () => true,
+			approvalPending: async () => true,
+			quietUntil: (at) => (at < wakeAt ? wakeAt : undefined),
+			store: openNotifyStore(dir),
+			now: () => timers.now,
+			setTimer: timers.setTimer,
+		});
+		policy2.restore();
+
+		// Advance to quiet-hours end: scout gets ONE reply (newest #12), plus approval #13 & error #14; other gets #5.
+		await timers.advance(wakeAt - timers.now);
+		assert.deepEqual(events, [
+			{ kind: "reply", target: "scout", entryId: "12" },
+			{ kind: "reply", target: "other", entryId: "5" },
+			{ kind: "error", target: "scout", entryId: "14" },
+			{ kind: "approval", target: "scout", entryId: "13" },
+		]);
+		policy2.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("replyCooldownMs suppresses repeat replies while seen is unchanged, resumes on seen advance or cooldown expiry, and never blocks approvals or errors", async () => {
+	const timers = new FakeTimers();
+	const events: NotifyEvent[] = [];
+	const world = { seen: 0 };
+	const policy = createNotifyPolicy({
+		delayMs: DELAY,
+		replyCooldownMs: DEFAULT_REPLY_COOLDOWN_MS,
+		notifier: { notify: (event) => events.push(event) },
+		seen: () => world.seen,
+		enabled: () => true,
+		approvalPending: async () => true,
+		now: () => timers.now,
+		setTimer: timers.setTimer,
+	});
+
+	// 1. First reply emits normally.
+	policy.schedule({ kind: "reply", target: "scout", entryId: "10" });
+	await timers.advance(DELAY);
+	assert.deepEqual(events, [{ kind: "reply", target: "scout", entryId: "10" }]);
+
+	// 2. Second reply 3m later while seen has NOT moved -> suppressed by 15m cooldown.
+	policy.schedule({ kind: "reply", target: "scout", entryId: "11" });
+	await timers.advance(DELAY);
+	assert.equal(events.length, 1, "repeat reply suppressed during cooldown");
+
+	// 3. Approval and error during the reply cooldown MUST still emit!
+	policy.schedule({
+		kind: "approval",
+		target: "scout",
+		entryId: "12",
+		approval: { conversation: 1, id: "a1" },
+	});
+	policy.schedule({ kind: "error", target: "scout", entryId: "13" });
+	await timers.advance(DELAY);
+	assert.deepEqual(
+		events.map((e) => `${e.kind}:${e.entryId}`),
+		["reply:10", "error:13", "approval:12"],
+	);
+
+	// 4. Owner views chat (seen advances past 0) -> next reply emits immediately after delay!
+	world.seen = 13;
+	policy.schedule({ kind: "reply", target: "scout", entryId: "14" });
+	await timers.advance(DELAY);
+	assert.equal(events.at(-1)?.entryId, "14");
+
+	// 5. After full cooldown elapses without seen advancing -> next reply emits again.
+	await timers.advance(DEFAULT_REPLY_COOLDOWN_MS);
+	policy.schedule({ kind: "reply", target: "scout", entryId: "15" });
+	await timers.advance(DELAY);
+	assert.equal(events.at(-1)?.entryId, "15");
+
+	// 6. forget(target) clears cooldown so a recreated bot notifies immediately.
+	policy.forget("scout");
+	policy.schedule({ kind: "reply", target: "scout", entryId: "16" });
+	await timers.advance(DELAY);
+	assert.equal(events.at(-1)?.entryId, "16");
+	policy.close();
+});

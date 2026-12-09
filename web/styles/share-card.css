@@ -1,0 +1,166 @@
+/* ───────── the share card and View Details (docs/share-plan.md D7, D10, D14; slice S3) ───────── */
+
+/* The cards of a turn's `stage_template` steps: under the steps and never inside the "Show steps" fold, so a staged
+   draft is always in sight (D7). */
+.share-cards {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 4px 0 8px;
+}
+
+/* The card a `stage_template` step leaves in the timeline (ShareCard.tsx): the bot's look and the template's name with
+   its status badge, the description, then the actions. Raised, like the choice cards, and never wider than the column. */
+.share-card {
+	margin: 0;
+	padding: 12px;
+	max-width: 420px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	border: 1px solid var(--line);
+	border-radius: 16px;
+	background: var(--raised);
+}
+
+.share-card.loading {
+	min-height: 88px;
+	background: var(--sunken);
+	border-color: transparent;
+	animation: breathe 1.6s ease-in-out infinite;
+}
+
+/* A draft a newer one replaced: still readable, clearly not the one a click would publish. */
+.share-card.replaced {
+	opacity: 0.7;
+}
+
+.share-head {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.share-heading {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.share-name {
+	margin: 0;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.share-badge {
+	align-self: flex-start;
+	padding: 1px 8px;
+	border-radius: 999px;
+	background: var(--sunken);
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
+}
+
+.share-badge.published {
+	background: var(--sunken);
+	color: var(--ok);
+}
+
+.share-badge.replaced {
+	color: var(--ink-3);
+}
+
+.share-description {
+	margin: 0;
+	font-size: 14px;
+	line-height: 20px;
+	overflow-wrap: anywhere;
+}
+
+.share-status-note,
+.share-hint {
+	margin: 0;
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.share-hint {
+	color: var(--warn);
+}
+
+.share-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.share-actions .primary {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.share-download {
+	font-size: 13px;
+}
+
+/* View Details: a lint note about a memory or one of the draft's fields (D10) — amber, small, never blocking. */
+.share-note {
+	margin: 0;
+	color: var(--warn);
+	font-size: 12px;
+	line-height: 16px;
+	overflow-wrap: anywhere;
+}
+
+.share-count {
+	margin: 0 0 6px;
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+}
+
+/* One memory row of a draft: the text, its lint note, and Remove/Restore. A removed row is struck through. */
+.template-memories .memory-row {
+	display: flex;
+	align-items: flex-start;
+	flex-wrap: wrap;
+	gap: 4px 8px;
+}
+
+.template-memories .memory-text {
+	min-width: 0;
+	flex: 1 1 60%;
+	overflow-wrap: anywhere;
+}
+
+.memory-row.removed .memory-text {
+	color: var(--ink-3);
+	text-decoration: line-through;
+}
+
+.memory-row .memory-toggle {
+	margin-left: auto;
+}
+
+.share-author {
+	margin: 12px 0 0;
+}
+
+.share-copied {
+	margin: 8px 0 0;
+	color: var(--ok);
+}
+
+.modal-foot {
+	display: flex;
+	align-items: center;
+	margin-top: 16px;
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+}

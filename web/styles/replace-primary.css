@@ -1,0 +1,10 @@
+/* "Choose a primary Bot" (ReplacePrimary.tsx): the palette's rows in a short scrolling list; the picked row keeps a tick. */
+.swap-list {
+	max-height: 280px;
+	overflow-y: auto;
+	margin-bottom: 16px;
+}
+
+.swap-list .palette-option.picked {
+	font-weight: 600;
+}

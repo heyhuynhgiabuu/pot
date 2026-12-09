@@ -1,0 +1,29 @@
+{
+	"schemaVersion": 1,
+	"id": "google-drive",
+	"version": "1.0.0",
+	"label": "Google Drive",
+	"description": "Find and read your files.",
+	"developer": "Google",
+	"category": "Productivity",
+	"website": "google.com",
+	"icon": "google-drive",
+	"driver": "mcp",
+	"url": "https://drivemcp.googleapis.com/mcp/v1",
+	"scope": "https://www.googleapis.com/auth/drive.readonly",
+	"auth": { "kind": "static-oauth", "issuer": "https://accounts.google.com" },
+	"origins": ["https://accounts.google.com", "https://oauth2.googleapis.com"],
+	"oauthOrigins": ["https://accounts.google.com", "https://oauth2.googleapis.com"],
+	"allowWrite": true,
+	"readTools": [
+		"search_files",
+		"list_recent_files",
+		"get_file_metadata",
+		"read_file_content",
+		"download_file_content",
+		"get_file_permissions",
+		"list_file_revisions",
+		"list_shared_drives",
+		"get_shared_drive_metadata"
+	]
+}

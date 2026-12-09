@@ -1,0 +1,79 @@
+/* The name is typed centred, like Grok's "Name your Bot". */
+#new-bot-name {
+	text-align: center;
+}
+
+/* The avatar picker layout (the New bot dialog and the info pane's avatar editor share AvatarPick.tsx; moved home from
+   avatar-states.css, cascade-checked). */
+.avatar-pick {
+	align-items: center;
+	gap: 14px;
+}
+
+.pick-group {
+	display: grid;
+	justify-content: center;
+	gap: 6px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-width: 0;
+}
+
+.pick-group.shapes {
+	grid-template-columns: repeat(4, 48px);
+}
+
+.pick-group.swatches {
+	grid-template-columns: repeat(6, 32px);
+}
+
+/* One choice: the radio is hidden, its picture is the button — ringed when chosen, outlined while it has the focus. */
+.pick {
+	position: relative;
+	display: grid;
+	cursor: pointer;
+}
+
+.pick-face {
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	border-radius: 999px;
+}
+
+.shapes .pick-face {
+	width: 48px;
+	height: 48px;
+	border-radius: 14px;
+}
+
+.pick:hover .pick-face {
+	background: var(--hover);
+}
+
+.pick input:checked + .pick-face {
+	box-shadow: 0 0 0 2px var(--ink);
+}
+
+@keyframes pick-pop {
+	from {
+		transform: scale(1.15);
+	}
+
+	to {
+		transform: scale(1);
+	}
+}
+
+/* A shape that has just been picked pops: 1.15 → 1 in 200ms (a keyframe, because a transition cannot start above its end).
+   The picker's `.blob` is never `.working` — it never competes with the breathing rule in blob-avatars.css. */
+.shapes .pick input:checked + .pick-face .blob {
+	animation: pick-pop 200ms var(--ease);
+}
+
+.pick input:focus-visible + .pick-face {
+	outline: 2px solid var(--ink-3);
+	outline-offset: 3px;
+}

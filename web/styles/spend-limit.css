@@ -1,0 +1,6 @@
+/* The chat card "Monthly spend limit reached" (SpendLimitCard.tsx): one plain sentence under the title. */
+.spend-limit-text {
+	color: var(--ink-2);
+	font-size: 14px;
+	line-height: 20px;
+}

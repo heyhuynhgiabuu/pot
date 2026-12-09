@@ -1,0 +1,24 @@
+/* ───────── skeletons (docs/design.md §8) ───────── */
+
+.skeleton {
+	background: var(--sunken);
+	border-radius: 6px;
+	animation: breathe 1.6s ease-in-out infinite;
+}
+
+.skeleton.line {
+	display: block;
+	height: 12px;
+	width: 100%;
+}
+
+.skeleton.short {
+	width: 60%;
+}
+
+.skeleton.circle {
+	width: 32px;
+	height: 32px;
+	border-radius: 999px;
+	flex: none;
+}

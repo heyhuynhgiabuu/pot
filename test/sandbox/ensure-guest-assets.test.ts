@@ -1,0 +1,84 @@
+// Unit tests for the install-time Gondolin guest image fetcher (M11): injected fakes only, no network.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ensureGuestAssetsCli } from "../../src/sandbox/ensure-guest-assets.ts";
+
+test("ensureGuestAssetsCli skips when PI_BOT_SANDBOX=off", async () => {
+	const lines: string[] = [];
+	let ensured = false;
+	const code = await ensureGuestAssetsCli(
+		{
+			sandboxEnv: "off",
+			hasGuestAssets: () => false,
+			ensureGuestAssets: async () => {
+				ensured = true;
+				throw new Error("should not download");
+			},
+			getAssetDirectory: () => "/tmp/gondolin",
+		},
+		(line) => lines.push(line),
+	);
+	assert.equal(code, 0);
+	assert.equal(ensured, false);
+	assert.match(lines[0] ?? "", /PI_BOT_SANDBOX=off/);
+});
+
+test("ensureGuestAssetsCli skips download when guest assets are already present", async () => {
+	const lines: string[] = [];
+	let ensured = false;
+	const code = await ensureGuestAssetsCli(
+		{
+			hasGuestAssets: () => true,
+			ensureGuestAssets: async () => {
+				ensured = true;
+				throw new Error("should not download");
+			},
+			getAssetDirectory: () => "/tmp/gondolin/cache",
+		},
+		(line) => lines.push(line),
+	);
+	assert.equal(code, 0);
+	assert.equal(ensured, false);
+	assert.match(lines[0] ?? "", /already present at \/tmp\/gondolin\/cache/);
+});
+
+test("ensureGuestAssetsCli downloads guest assets when absent and prints destination", async () => {
+	const lines: string[] = [];
+	let ensured = false;
+	const code = await ensureGuestAssetsCli(
+		{
+			hasGuestAssets: () => false,
+			ensureGuestAssets: async () => {
+				ensured = true;
+				return {
+					kernelPath: "/tmp/gondolin/objects/id/vmlinuz-virt",
+					initrdPath: "/tmp/gondolin/objects/id/initramfs.cpio.lz4",
+					rootfsPath: "/tmp/gondolin/objects/id/rootfs.ext4",
+				};
+			},
+			getAssetDirectory: () => "/tmp/gondolin",
+		},
+		(line) => lines.push(line),
+	);
+	assert.equal(code, 0);
+	assert.equal(ensured, true);
+	assert.match(lines[0] ?? "", /Downloading Gondolin guest VM image.*\/tmp\/gondolin/);
+	assert.match(lines[1] ?? "", /ready at \/tmp\/gondolin\/objects\/id/);
+});
+
+test("an incomplete GONDOLIN_GUEST_DIR fails without claiming a download", async () => {
+	const lines: string[] = [];
+	await assert.rejects(
+		ensureGuestAssetsCli(
+			{
+				guestDir: "/tmp/empty-guest",
+				hasGuestAssets: () => false,
+				ensureGuestAssets: async () => assert.fail("must not try to download"),
+				getAssetDirectory: () => "/tmp/empty-guest",
+			},
+			(line) => lines.push(line),
+		),
+		/GONDOLIN_GUEST_DIR \(\/tmp\/empty-guest\) does not hold a complete guest image/,
+	);
+	assert.deepEqual(lines, []);
+});

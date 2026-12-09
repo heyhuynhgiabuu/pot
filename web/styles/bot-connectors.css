@@ -1,0 +1,117 @@
+/* Slice 5b: per-bot connector and tool toggles on a bot's Settings page. */
+.bot-connectors-list {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.bot-connector {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.bot-connector + .bot-connector {
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+}
+
+.bot-connector-info {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.bot-connector-info h3.setting-label {
+	margin: 0;
+	font-size: inherit;
+	font-weight: 500;
+}
+
+.bot-connector .hint {
+	overflow-wrap: anywhere;
+}
+
+.bot-connector-origin {
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+	overflow-wrap: anywhere;
+}
+
+.bot-connector-actions {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-shrink: 0;
+}
+
+.bot-connector-status {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+}
+
+.bot-connector-status.ready {
+	color: var(--ok);
+}
+
+.bot-connector-status.needs-credential,
+.bot-connector-status.reconnect {
+	color: var(--warn);
+}
+
+.bot-connector-status.unavailable {
+	color: var(--bad);
+}
+
+.bot-connector-tools {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding-left: 12px;
+}
+
+.bot-connector-error {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 10px;
+	padding-left: 12px;
+}
+
+.bot-connector-error p {
+	margin: 0;
+}
+
+.bot-tool-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.bot-tool-text {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.modal-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 8px;
+}
+
+/* Touch (moved home from touch.css, cascade-checked): the error row's button is finger-sized (44px) where the
+   pointer is a thumb. */
+@media (hover: none), (max-width: 767px) {
+	.bot-connector-error button {
+		min-width: 44px;
+		min-height: 44px;
+	}
+}

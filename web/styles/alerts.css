@@ -1,0 +1,98 @@
+/* ───────── inline alerts and notes (docs/design.md §8) ───────── */
+
+.alert,
+.note {
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+	padding: 12px;
+	border-radius: 12px;
+	font-size: 13px;
+	line-height: 20px;
+	overflow-wrap: anywhere;
+}
+
+.alert {
+	background: var(--bad-wash);
+	border: 1px solid var(--bad-edge);
+}
+
+.alert-icon {
+	color: var(--bad);
+	display: inline-flex;
+	padding-top: 2px;
+}
+
+/* The informational tone (a rename, a deletion): quiet and raised, a check instead of the warning mark. */
+.alert.note-tone {
+	background: var(--raised);
+	border-color: var(--line);
+}
+
+.alert.note-tone .alert-icon {
+	color: var(--ok);
+}
+
+.alert.warn-tone {
+	background: var(--raised);
+	border-color: var(--line);
+}
+
+.alert.warn-tone .alert-icon {
+	color: var(--warn);
+}
+
+.alert-body {
+	flex: 1;
+	min-width: 0;
+}
+
+.alert-actions,
+.note-actions,
+.card-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.alert-actions {
+	margin-top: 4px;
+}
+
+.alert-detail {
+	margin-top: 8px;
+	padding: 8px 12px;
+	background: var(--sunken);
+	border-radius: 8px;
+	font: 12px / 16px var(--mono);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.note {
+	background: var(--raised);
+	border: 1px solid var(--line);
+	align-items: center;
+	flex-wrap: wrap;
+	box-shadow: var(--shadow);
+}
+
+.note p {
+	flex: 1 1 14rem;
+	min-width: 0;
+	margin: 0;
+}
+
+.note-actions {
+	margin-left: auto;
+}
+
+.note-actions a {
+	white-space: nowrap;
+}
+
+.note-icon {
+	color: var(--ink-2);
+	display: inline-flex;
+}

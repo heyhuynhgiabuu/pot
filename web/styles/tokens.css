@@ -1,0 +1,170 @@
+/* ───────────────────────────── 1 · tokens ───────────────────────────── */
+
+:root {
+	color-scheme: light dark;
+
+	/* surfaces */
+	--canvas: #f5f4f2;
+	--sheet: #fcfbf9;
+	--raised: #fffffe;
+	--sunken: #eeece8;
+	--user-bubble: #ebe7dd;
+	/* text */
+	--ink: #1c1a17;
+	--ink-2: #5c5852;
+	--ink-3: #69645d;
+	/* controls and links */
+	--line: #e2dfda;
+	--link: #2f4f7f;
+	/* status (only for status) */
+	--ok: #17703f;
+	--warn: #8f5200;
+	--bad: #b92b27;
+	--attention: #b83a0a;
+	--bad-wash: rgb(185 43 39 / 8%);
+	--bad-edge: rgb(185 43 39 / 30%);
+	/* states: ink at 4% / 7% (and the same blended onto the canvas, for the status-dot ring) */
+	--hover: rgb(28 26 23 / 4%);
+	--selected: rgb(28 26 23 / 7%);
+	--canvas-hover: #ecebe9;
+	--canvas-selected: #e6e5e3;
+	--scrim: rgb(20 19 18 / 35%);
+	/* the image lightbox's own scrim: dark enough that a picture reads on it (docs/info-pane-plan.md, slice 9) */
+	--lightbox-scrim: rgb(20 19 18 / 92%);
+	/* the lightbox's own text (the scrim is dark in both themes, so this is one colour for both) */
+	--lightbox-ink: #f7f6f3;
+	/* the markup pens (docs/info-pane-plan.md, slice 10): the ink a stroke is painted with, and the bot's own is --accent */
+	--markup-black: #141312;
+	--markup-white: #ffffff;
+	--markup-red: #d92d20;
+	/* sign-in QR code: always black on white in both light and dark themes */
+	--qr-bg: #ffffff;
+	--qr-fg: #000000;
+	--shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 8px 24px -12px rgb(0 0 0 / 18%);
+	/* avatars: 8 fixed colours, white text (same in both themes) */
+	--av-0: #a6471f;
+	--av-1: #6b7a1c;
+	--av-2: #1f7a5a;
+	--av-3: #1f6f8f;
+	--av-4: #3f5fa8;
+	--av-5: #7a4fb0;
+	--av-6: #a83e78;
+	--av-7: #8a5a12;
+	/* the 12 palette colours of a stored avatar (= AVATAR_PALETTE in web/src/avatar.ts, test-checked): the user bubble's tint */
+	--blob-eyes: #1c1a17;
+	--pal-0: #f4f2ee;
+	--pal-1: #b88458;
+	--pal-2: #e8665e;
+	--pal-3: #f2903f;
+	--pal-4: #f3b83c;
+	--pal-5: #52bb86;
+	--pal-6: #3fb8b3;
+	--pal-7: #5b95ea;
+	--pal-8: #a183e3;
+	--pal-9: #ef88b6;
+	--pal-10: #a8a5a0;
+	--pal-11: #aacb45;
+	/* how much of the bot's colour the user bubble takes: a wash over the sheet, ink on it stays ≥ 4.5:1 (test-checked) */
+	--tint-amount: 22%;
+	/* code (on --sunken) */
+	--hl-comment: #5f6872;
+	--hl-keyword: #c22b3a;
+	--hl-string: #0a7a3d;
+	--hl-number: #005cc5;
+	--hl-title: #6f42c1;
+	--hl-attr: #9a4a07;
+
+	--font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+	--mono: ui-monospace, "SF Mono", Menlo, monospace;
+	--ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+	/* Shared dimensions from the type, spacing, row, menu and wide dialog scales in docs/design.md. */
+	--text-meta: 12px;
+	--text-body: 13px;
+	--leading-body: 20px;
+	--space-xs: 4px;
+	--space-sm: 8px;
+	--space-md: 12px;
+	--radius-menu-item: 6px;
+	--radius-field: 8px;
+	--radius-card: 12px;
+	--border-width: 1px;
+	--focus-inset: -2px;
+	--menu-min-width: 200px;
+	--dialog-wide: 560px;
+	--code-preview-max-height: 320px;
+}
+
+:root[data-theme="light"] {
+	color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+	--canvas: #141312;
+	--sheet: #1a1917;
+	--raised: #242321;
+	--sunken: #272624;
+	--user-bubble: #2a2a30;
+	--tint-amount: 24%;
+	--ink: #f2f0ec;
+	--ink-2: #b8b4ad;
+	--ink-3: #a09c95;
+	--line: #33312e;
+	--link: #7c9ccb;
+	--ok: #4cc38a;
+	--warn: #e5a03a;
+	--bad: #ff7b7b;
+	--attention: #f47a3f;
+	--bad-wash: rgb(255 123 123 / 8%);
+	--bad-edge: rgb(255 123 123 / 30%);
+	--hover: rgb(255 255 255 / 5%);
+	--selected: rgb(255 255 255 / 8%);
+	--canvas-hover: #201f1e;
+	--canvas-selected: #272625;
+	--scrim: rgb(0 0 0 / 55%);
+	--lightbox-scrim: rgb(0 0 0 / 92%);
+	--shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 24px -12px rgb(0 0 0 / 60%);
+	--hl-comment: #8b949e;
+	--hl-keyword: #ff7b72;
+	--hl-string: #7ee787;
+	--hl-number: #79c0ff;
+	--hl-title: #d2a8ff;
+	--hl-attr: #ffa657;
+	color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme]) {
+		--canvas: #141312;
+		--sheet: #1a1917;
+		--raised: #242321;
+		--sunken: #272624;
+		--user-bubble: #2a2a30;
+		--tint-amount: 24%;
+		--ink: #f2f0ec;
+		--ink-2: #b8b4ad;
+		--ink-3: #a09c95;
+		--line: #33312e;
+		--link: #7c9ccb;
+		--ok: #4cc38a;
+		--warn: #e5a03a;
+		--bad: #ff7b7b;
+		--attention: #f47a3f;
+		--bad-wash: rgb(255 123 123 / 8%);
+		--bad-edge: rgb(255 123 123 / 30%);
+		--hover: rgb(255 255 255 / 5%);
+		--selected: rgb(255 255 255 / 8%);
+		--canvas-hover: #201f1e;
+		--canvas-selected: #272625;
+		--scrim: rgb(0 0 0 / 55%);
+		--lightbox-scrim: rgb(0 0 0 / 92%);
+		--shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 24px -12px rgb(0 0 0 / 60%);
+		--hl-comment: #8b949e;
+		--hl-keyword: #ff7b72;
+		--hl-string: #7ee787;
+		--hl-number: #79c0ff;
+		--hl-title: #d2a8ff;
+		--hl-attr: #ffa657;
+		color-scheme: dark;
+	}
+}

@@ -1,0 +1,145 @@
+/* ───────────────────────────── 3 · layout ───────────────────────────── */
+
+.app {
+	display: grid;
+	/* The sidebar's width (P1b, docs/design.md §3): set on this element from web/src/App.tsx with
+	   `style.setProperty("--sidebar-width", …)`; 272px until the browser has a stored choice. */
+	grid-template-columns: var(--sidebar-width, 272px) minmax(0, 1fr);
+	height: 100dvh;
+	background: var(--canvas);
+	/* M7a: index.html sets viewport-fit=cover, so the page runs under the notch and the home indicator; the insets are 0
+	   everywhere else (desktop, non-notched phones). Fixed layers below (drawer, info pane) add their own. */
+	padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+		env(safe-area-inset-left);
+}
+
+/* The compact rail (⌘B, Grok Bot S5): avatars only, one narrow column. */
+.app.rail {
+	grid-template-columns: 64px minmax(0, 1fr);
+}
+
+/* The sheets (chat, settings) sit on the canvas: the surfaces separate the areas, no lines. */
+.main {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+	min-height: 0;
+	padding: 8px 8px 8px 0;
+}
+
+.main > .alert {
+	flex: none;
+}
+
+.main-empty {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 12px;
+	background: var(--sheet);
+	border-radius: 16px;
+}
+
+.workspace {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	gap: 8px;
+}
+
+.scrim {
+	display: none;
+	position: fixed;
+	inset: 0;
+	z-index: 20;
+	padding: 0;
+	border-radius: 0;
+	background: var(--scrim);
+	backdrop-filter: blur(2px);
+}
+
+.signed-out {
+	max-width: 40em;
+	margin: 10vh auto;
+	padding: 0 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.signed-out h1 {
+	font-size: 20px;
+	line-height: 28px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+.nav-toggle {
+	display: none;
+	position: relative;
+}
+
+/* Something waits in the drawer (Needs you or unseen finished work); the words are in the button's hidden text. */
+.nav-dot {
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	width: 8px;
+	height: 8px;
+	border-radius: 999px;
+	background: var(--link);
+	box-shadow: 0 0 0 2px var(--canvas);
+}
+/* These two buttons are 32px, smaller than the chat headers' 44px target: keep the dot at the corner, off the icon. */
+.inbox-head .nav-dot,
+.main-empty .nav-dot {
+	top: 2px;
+	right: 2px;
+}
+@media (forced-colors: active) {
+	.nav-dot {
+		forced-color-adjust: none;
+		background: Highlight;
+		box-shadow: none;
+	}
+}
+
+@media (max-width: 767px) {
+	.app,
+	.app.rail {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	/* The drawer is the full list: no resize handle, no preview card (no hover on touch). */
+	.sidebar-edge,
+	.sidebar-resize,
+	.preview-slot {
+		display: none;
+	}
+
+	.main {
+		padding: 0;
+	}
+
+	.workspace,
+	.main-empty,
+	.chat {
+		border-radius: 0;
+	}
+
+	.nav-toggle {
+		display: inline-flex;
+	}
+
+	.nav-scrim {
+		display: block;
+	}
+}
+
+/* In the empty screen's column the button would stretch to the full width and carry its dot to the far edge. */
+.main-empty .nav-toggle {
+	align-self: flex-start;
+}

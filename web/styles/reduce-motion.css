@@ -1,0 +1,84 @@
+/* App-wide "Reduce Animations" switch in Settings > General (WCAG 2.2.2): placed last so overrides never descend in specificity. */
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+	/* biome-ignore lint/complexity/noImportantStyles: app-wide reduced-motion toggle must beat every component rule */
+	animation: none !important;
+	/* biome-ignore lint/complexity/noImportantStyles: same */
+	transition: none !important;
+}
+
+:root[data-motion="reduced"] .shimmer,
+:root[data-motion="reduced"] .text-shimmer {
+	color: var(--ink-2);
+	background: none;
+}
+
+:root[data-motion="reduced"] .step.running:not([data-primary="true"]) .step-title {
+	color: var(--ink-2);
+	background: none;
+}
+
+:root[data-motion="reduced"] .step.running[data-primary="true"] .step-ico::before {
+	border-color: var(--ink-2);
+	border-style: dashed;
+}
+
+:root[data-motion="reduced"] .dock-slot:hover .avatar,
+:root[data-motion="reduced"] .dock-slot:focus-visible .avatar,
+:root[data-motion="reduced"] .row:hover .avatar,
+:root[data-motion="reduced"] .row:focus-visible .avatar,
+:root[data-motion="reduced"] .rail-bot:hover .avatar,
+:root[data-motion="reduced"] .rail-bot:focus-visible .avatar,
+:root[data-motion="reduced"] .bot-pill:hover > .avatar,
+:root[data-motion="reduced"] .bot-pill:focus-visible > .avatar {
+	transform: none;
+}
+
+:root[data-motion="reduced"] .avatar.blob-avatar[data-state="thinking"]::after {
+	content: "";
+	position: absolute;
+	left: calc(18 / 48 * 100%);
+	top: calc(var(--dot-y, 24) / 48 * 100%);
+	translate: -50% -50%;
+	width: calc(5.6 / 48 * 100%);
+	aspect-ratio: 1;
+	border-radius: 999px;
+	background: var(--blob-dot);
+}
+
+:root[data-motion="reduced"] .avatar.blob-avatar[data-state="thinking"] .blob-eye {
+	cx: 24px;
+	cy: calc(var(--dot-y, 24) * 1px);
+	r: 2.8px;
+}
+
+:root[data-motion="reduced"]
+	:is(.dock-slot, .row, .rail-bot, .bot-pill)
+	> .avatar.blob-avatar
+	.blob-eye {
+	translate: none;
+	scale: none;
+}
+
+:root[data-motion="reduced"]
+	:is(.dock-slot, .row, .rail-bot, .bot-pill)
+	> .avatar.blob-avatar
+	.blob {
+	translate: none;
+}
+
+:root[data-motion="reduced"] :is(.dock-slot, .row, .rail-bot, .bot-pill) > .avatar.working > .blob {
+	scale: none;
+}
+
+:root[data-motion="reduced"]
+	.connect-pill:is(:hover, :focus-visible)
+	.icon-stack
+	.connector-icon:nth-child(n) {
+	transform: none;
+}
+
+:root[data-motion="reduced"] .avatar.blob-avatar[data-state="thinking"] .blob-eye + .blob-eye {
+	cx: 30px;
+}

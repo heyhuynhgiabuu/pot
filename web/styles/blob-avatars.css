@@ -1,0 +1,293 @@
+/* ───────── blob avatars and the New bot picker (docs/design.md §11, §12) ───────── */
+
+/* A bot with a stored avatar: the blob replaces the disc (no background), same box, status dot and tilt as a disc. */
+.avatar.blob-avatar {
+	border-radius: 0;
+	background: none;
+}
+
+.blob-avatar[data-shape="pi-walker"] {
+	--dot-y: 15;
+	--blob-dot: var(--blob-eyes);
+}
+
+.blob-avatar[data-shape="cloud"] {
+	--dot-y: 28.5;
+}
+
+.blob-avatar[data-shape="egg"] {
+	--dot-y: 28;
+}
+
+.blob-avatar[data-shape="heart"] {
+	--dot-y: 20;
+}
+
+/* A bot with an uploaded picture: a circle in the same box as a disc (its `av-N` colour shows only while the picture loads). The
+   picture is rounded itself, not clipped by the avatar, so the status dot may sit on the edge. The tilt rules above and in the
+   reduced-motion block key on `.avatar`, so this one leans and holds still with the rest. */
+.avatar.image-avatar img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border-radius: 999px;
+	object-fit: cover;
+}
+
+.blob {
+	display: block;
+	flex: none;
+}
+
+/* A faint edge so the white blob shows on the sheet; every colour gets it. */
+.blob-body {
+	stroke: rgb(28 26 23 / 18%);
+	stroke-width: 0.8;
+}
+
+/* Light theme: keep the compact 24px live status blob distinct against canvas/sheet/raised surfaces without bloating spikes. */
+:root[data-theme="light"] .status-row .blob-body {
+	stroke: var(--ink-3);
+	stroke-width: 1.8;
+	stroke-linejoin: round;
+}
+
+@media (prefers-color-scheme: light) {
+	:root:not([data-theme]) .status-row .blob-body {
+		stroke: var(--ink-3);
+		stroke-width: 1.8;
+		stroke-linejoin: round;
+	}
+}
+
+.avatar-preview {
+	display: flex;
+	justify-content: center;
+	margin: 0 0 12px;
+	perspective: 420px;
+}
+
+/* The preview is alive (docs/design.md §12; the shape morph itself is script, `useBlobMorph`). Layers, each with ITS OWN
+   transform so none overwrites another: the stage (`.blob-stage`, under the preview's perspective, still: the pick-flip is
+   gone); the svg (`.blob`) breathes — up 2px and scaled to 1.05, down and a little squashed,
+   3.2s; the group inside it carries the resting lean, rotate(-8 24 24), an attribute that no animation touches (it stays
+   under reduced motion); the eyes glance and blink in ONE keyframes (a glance and a blink in two animations would fight over
+   `transform`; the sidebar's eyes split them over the separate `translate` and `scale` properties): centre → left → up → right → down → left in a
+   12.6s cycle, and a blink — squash to a line, ~126ms — at ~3.8s,
+   ~7.8s and twice in a row at ~11.6s, the second eye 40ms behind. The glance offsets are in user units (CSS px inside an
+   svg). Gaze-follow, like a person: the eyes lead and the body follows a beat later (`.blob-yaw`, a fifth layer between the
+   stage and the svg, so the pick-flip on the stage stays alone on its own transform). Same 12.6s clock and no delay, so it
+   never drifts from the eyes: a glance left/right turns the body round Y toward -22deg/+22deg, up/down pitches it round X
+   -14deg/+14deg, each starting 2 % of the cycle (~0.25s) after the eyes land, slower (4 %) and eased, and back to rest before
+   the next glance. Once, at 72-77 %, a hard left glance turns it right round to -180deg (80 %), holds turned round 4 %, and
+   turns back (88 %); the eyes shut to scaleY(0) from 77 % to 86 % — exactly while |yaw| > 90deg, the ease being symmetric
+   so it crosses -90deg at 77 % and 86 % — and open again as the body comes back. Every frame carries rotateY AND rotateX.
+   Only the preview moves here: the blobs in the shape grid and the chips stay still (the sidebar's own blobs are below, after
+   `.blob-body`). Off under prefers-reduced-motion (the switch in section 11 covers these). */
+.avatar-preview .blob-stage {
+	display: block;
+	transform-style: preserve-3d;
+}
+
+.avatar-preview .blob-yaw {
+	display: block;
+	transform-origin: 50% 50%;
+	animation: blob-follow 12.6s ease-in-out infinite;
+}
+
+.avatar-preview .blob {
+	overflow: visible;
+	transform-origin: 50% 100%;
+	animation: blob-bob 3.2s ease-in-out infinite;
+}
+
+.avatar-preview .blob-eye {
+	transform-box: fill-box;
+	transform-origin: 50% 50%;
+	animation: blob-blink 12.6s ease-in-out infinite;
+}
+
+.avatar-preview .blob-eye + .blob-eye {
+	animation-delay: 40ms;
+}
+
+/* Gaze-follow (the eyes are blob-blink below, same 12.6s; 1 % = 126ms). Eyes land at 10 / 24 / 42 / 56 / 72 %; the body starts
+   2 % later and arrives 4 % after that. */
+@keyframes blob-follow {
+	0%,
+	12%,
+	22%,
+	26%,
+	34%,
+	44%,
+	54%,
+	58%,
+	68%,
+	74%,
+	88%,
+	100% {
+		transform: rotateY(0deg) rotateX(0deg);
+	}
+
+	16%,
+	18% {
+		transform: rotateY(-22deg) rotateX(0deg);
+	}
+
+	30%,
+	31% {
+		/* rotateX(+14) tips the face upward: an up-glance pitches the body up (CSS rotateX sends the top edge back). */
+		transform: rotateY(0deg) rotateX(14deg);
+	}
+
+	48%,
+	50% {
+		transform: rotateY(22deg) rotateX(0deg);
+	}
+
+	62%,
+	64% {
+		transform: rotateY(0deg) rotateX(-14deg);
+	}
+
+	80%,
+	84% {
+		transform: rotateY(-180deg) rotateX(0deg);
+	}
+}
+
+@keyframes blob-bob {
+	0%,
+	100% {
+		transform: translateY(2px) scale(1, 0.97);
+	}
+
+	50% {
+		transform: translateY(-2px) scale(1.05);
+	}
+}
+
+@keyframes blob-blink {
+	0%,
+	8%,
+	17%,
+	22%,
+	28%,
+	29.5%,
+	30.5%,
+	40%,
+	49%,
+	54%,
+	61.5%,
+	62.5%,
+	70%,
+	87.5%,
+	91.5%,
+	92.5%,
+	93.5%,
+	94.5%,
+	100% {
+		transform: translate(0px, 0px) scaleY(1);
+	}
+
+	10%,
+	15% {
+		transform: translate(-1.5px, 0px) scaleY(1);
+	}
+
+	24%,
+	27% {
+		transform: translate(0px, -1.2px) scaleY(1);
+	}
+
+	42%,
+	47% {
+		transform: translate(1.5px, 0px) scaleY(1);
+	}
+
+	56%,
+	60% {
+		transform: translate(0px, 1.2px) scaleY(1);
+	}
+
+	72%,
+	76% {
+		transform: translate(-1.5px, 0px) scaleY(1);
+	}
+
+	/* Turned right round (body yaw past -90deg, 77-86 %): the back of the head, no eyes. */
+	77%,
+	86% {
+		transform: translate(0px, 0px) scaleY(0);
+	}
+
+	30%,
+	62%,
+	92%,
+	94% {
+		transform: translate(0px, 0px) scaleY(0.1);
+	}
+}
+
+/* The sidebar's blobs are alive (docs/design.md §11). Scope: the avatar that is a direct child of a dock slot, a row or a rail bot
+   — never a room's stack, whose avatars are `.stack-item` children.
+   One animation per element, each on its own property: the svg breathes (`scale`, while the bot works, no hover needed, on the
+   status ping's 1.8s clock, from the bottom centre); each eye glances (`translate`, a transition to --eye-x/--eye-y that
+   avatar-gaze.ts writes in the svg's units) and blinks (`scale`, one 126ms keyframes, 150ms after the hover or focus begins,
+   the second eye 40ms behind; leaving and coming back plays it again). The body follows the gaze too, a beat later and at
+   45% of the eyes (`--blob-x/--blob-y`, BODY_FOLLOW). The avatar's own `transform` is the tilt, the status dot is a sibling
+   with its ping. Off under prefers-reduced-motion (that block resets all of it). */
+:is(.dock-slot, .row, .rail-bot, .bot-pill) > .blob-avatar .blob-eye {
+	transform-box: fill-box;
+	transform-origin: 50% 50%;
+	translate: var(--eye-x, 0px) var(--eye-y, 0px);
+	transition: translate 150ms var(--ease);
+}
+
+/* The body follows the gaze, a beat later and shorter than the eyes (user 2026-11-19, like the preview's gaze-follow):
+   the same custom properties at 45% (BODY_FOLLOW in avatar.ts), a slower ease so the body arrives after the eyes. The
+   breathing's `scale` keyframes are a different property, so a working blob breathes and leans at once. */
+:is(.dock-slot, .row, .rail-bot, .bot-pill) > .blob-avatar .blob {
+	translate: var(--blob-x, 0px) var(--blob-y, 0px);
+	transition: translate 250ms var(--ease);
+}
+
+:is(.dock-slot, .row, .rail-bot, .bot-pill):is(:hover, :focus-visible) > .blob-avatar .blob-eye {
+	animation: avatar-blink 126ms ease-in-out 150ms 1;
+}
+
+:is(.dock-slot, .row, .rail-bot, .bot-pill):is(:hover, :focus-visible)
+	> .blob-avatar
+	.blob-eye
+	+ .blob-eye {
+	animation-delay: 190ms;
+}
+
+/* Breathing is for a working avatar that carries no data-state (Chat.tsx and the sidebar set the attribute now);
+   a stateful blob acts its state out instead (the block below). */
+:is(.dock-slot, .row, .rail-bot, .bot-pill) > .avatar.working:not([data-state]) > .blob {
+	transform-origin: 50% 100%;
+	animation: avatar-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes avatar-blink {
+	0%,
+	100% {
+		scale: 1;
+	}
+
+	50% {
+		scale: 1 0.1;
+	}
+}
+
+@keyframes avatar-breathe {
+	0%,
+	100% {
+		scale: 1 0.97;
+	}
+
+	50% {
+		scale: 1.03;
+	}
+}

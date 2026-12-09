@@ -1,0 +1,45 @@
+/* P3 question card (web/src/QuestionCard.tsx; docs/design.md §6 "Question card"): the buttons of a trailing lettered list
+   under the bot's answer, and the one quiet line an answered card collapses to. Same family as .choices; state is carried
+   by words ("You chose B: …"), never by colour alone. */
+.question-card {
+	margin-top: 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	max-width: 420px;
+}
+
+.question-option {
+	width: 100%;
+	justify-content: flex-start;
+	gap: 10px;
+	padding: 8px 10px;
+	border-radius: 12px;
+	background: var(--sunken);
+	font-size: 14px;
+	line-height: 20px;
+	text-align: left;
+}
+
+.question-option:hover:not(:disabled) {
+	background: var(--selected);
+}
+
+.question-letter {
+	flex: none;
+	font-weight: 600;
+	color: var(--ink-2);
+}
+
+.question-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.question-done {
+	margin: 8px 0 0;
+	font-size: 13px;
+	line-height: 20px;
+	color: var(--ink-2);
+	overflow-wrap: anywhere;
+}

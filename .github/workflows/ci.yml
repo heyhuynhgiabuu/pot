@@ -1,0 +1,117 @@
+name: CI
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Actions are pinned by full commit SHA, with the release each SHA is in a comment: a moved tag must not change what
+# runs. Update a pin by replacing the SHA together with its comment. The version comment sits at the end of the
+# `uses:` line because dependabot rewrites both together only there; on its own line above it would silently go stale.
+jobs:
+  check-and-build:
+    name: check-and-build (node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # package.json engines: >=24
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm run build:ui
+      - run: node scripts/ui-budget.ts
+
+  test:
+    name: test (node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # package.json engines: >=24
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+
+  # P7: the real artifact — a fresh clone installed with its own scripts/install.sh, served, signed into, asked its
+  # version, and stopped with SIGTERM (scripts/install-test.ts). No VM and no krun: the install test sets
+  # PI_BOT_SANDBOX=off, which is also what skips the ~330 MB guest-image download, so a plain runner can do it.
+  install-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      # The test clones this commit itself and runs the clone's install.sh from scratch, so this job installs nothing
+      # beforehand: no `npm ci` here, which would make a broken install.sh look fine.
+      - run: node --version
+      - run: npm run test:install
+
+  browser-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build:ui
+      - name: connect-apps-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/connect-apps-browser.ts
+      - name: connect-apps-tools-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/connect-apps-tools-browser.ts
+      - name: google-setup-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/google-setup-browser.ts
+      - name: share-card-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/share-card-browser.ts
+      - name: share-menu-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/share-menu-browser.ts
+      - name: notify-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/notify-browser.ts
+      - name: pwa-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/pwa-browser.ts
+      - name: secure-access-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/secure-access-browser.ts
+      - name: avatar-state-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/avatar-state-browser.ts
+      - name: avatar-gaze-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/avatar-gaze-browser.ts
+      - name: stick-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/stick-browser.ts
+      - name: reader-place-browser
+        if: ${{ !cancelled() }}
+        run: node scripts/reader-place-browser.ts

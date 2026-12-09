@@ -1,0 +1,1483 @@
+/* ───────────────────────────── 8 · settings dialog ───────────────────────────── */
+
+/* Settings is a centred `<dialog>` over the dimmed chat (docs/settings-design.md, Grok Bot S35): a nav column with icons
+   on the left, the page on the right, the page scrolling inside the dialog. Surfaces separate the areas, no lines. */
+.settings-modal {
+	width: min(880px, calc(100% - 32px));
+	padding: 0;
+	border: 0;
+	height: min(680px, calc(100% - 32px));
+	margin: auto;
+	color: var(--ink);
+	background: var(--sheet);
+	border-radius: 16px;
+	box-shadow: var(--shadow);
+	overflow: hidden;
+	animation: open-modal 180ms var(--ease);
+}
+
+/* An author `display` shows a closed dialog, so the grid is for the open one only. */
+.settings-modal[open] {
+	display: grid;
+	grid-template-rows: auto minmax(0, 1fr);
+}
+
+.settings-bar {
+	display: flex;
+	justify-content: flex-end;
+	padding: 8px 8px 0;
+}
+
+.settings {
+	min-width: 0;
+	min-height: 0;
+	display: grid;
+	grid-template-columns: 248px minmax(0, 1fr);
+	background: var(--sheet);
+	overflow: hidden;
+}
+
+.settings-nav {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 12px;
+}
+
+.settings-nav h1 {
+	padding: 8px 12px 4px;
+	font-size: 20px;
+	line-height: 28px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+.settings-links {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.settings-links a {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 36px;
+	padding: 8px 12px;
+	border-radius: 8px;
+	color: var(--ink);
+	font-size: 14px;
+	line-height: 20px;
+}
+
+.settings-links a:hover {
+	background: var(--hover);
+	text-decoration: none;
+}
+
+.settings-links a[aria-current="page"] {
+	background: var(--selected);
+	font-weight: 500;
+}
+
+.nav-group {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.nav-label {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 12px 12px 4px;
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--ink-2);
+}
+
+.nav-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.settings-page {
+	min-height: 0;
+	overflow-y: auto;
+	padding: 24px 32px 48px;
+}
+
+.settings-column {
+	max-width: 720px;
+	margin: 0 auto;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.settings-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+
+.settings-head h1 {
+	font-size: 20px;
+	line-height: 28px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	overflow-wrap: anywhere;
+}
+
+/* Static elements can take initial focus without a control's focus ring. */
+.settings h1:focus,
+.chat-head h1:focus {
+	outline: none;
+}
+
+.back-arrow {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 32px;
+	min-height: 32px;
+	border-radius: 8px;
+	color: var(--ink-2);
+}
+
+.back-arrow:hover {
+	background: var(--hover);
+	text-decoration: none;
+}
+
+/* General: a labelled group (small heading) over one raised card of rows — label left, control right (Grok Bot S12–S13). */
+.setting-group {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.setting-group h2 {
+	padding: 0 4px;
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--ink-2);
+}
+
+.setting-card {
+	--ring: var(--raised);
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 4px 16px 8px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+}
+
+.notify-details {
+	padding: 2px 0;
+}
+
+.notify-details summary {
+	width: fit-content;
+	cursor: pointer;
+	font-size: 13px;
+	line-height: 20px;
+	font-weight: 500;
+	color: var(--ink-2);
+	padding: 4px 2px;
+	border-radius: 6px;
+}
+
+.notify-details summary:hover {
+	color: var(--ink);
+}
+
+.notify-details-body {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 6px 0 4px;
+}
+
+.setting-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	min-height: 48px;
+	padding: 8px 0;
+}
+
+.setting-label {
+	min-width: 0;
+	font-size: 14px;
+	line-height: 20px;
+	font-weight: 500;
+}
+
+.setting-control {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: none;
+}
+
+.setting-value {
+	color: var(--ink-2);
+	font-size: 13px;
+	line-height: 20px;
+}
+
+button.ghost.secure-access-stop {
+	border: 1px solid var(--ink-3);
+	color: var(--ink);
+}
+
+.secure-access-hint:last-child {
+	padding-bottom: 8px;
+}
+
+.secure-access-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 4px 0 8px;
+}
+
+.secure-access-address {
+	font-family: var(--mono);
+	overflow-wrap: anywhere;
+}
+
+.secure-access-warning {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	margin: 4px 0 8px;
+	padding: 12px;
+	border-radius: 8px;
+	background: var(--bad-wash);
+	border: 1px solid var(--bad-edge);
+	font-size: 13px;
+	line-height: 20px;
+	color: var(--ink);
+}
+
+.secure-access-warning-icon {
+	color: var(--bad);
+	display: inline-flex;
+	flex: none;
+	padding-top: 2px;
+}
+
+.secure-access-qr {
+	display: flex;
+	align-items: flex-start;
+	gap: 16px;
+	margin: 4px 0 8px;
+	padding: 12px;
+	border-radius: var(--radius-field);
+	background: var(--sunken);
+}
+
+.secure-access-qr-frame {
+	flex: none;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-field);
+	background: var(--qr-bg);
+	overflow: hidden;
+	line-height: 0;
+}
+
+.secure-access-qr-code {
+	display: block;
+}
+
+.secure-access-qr-body {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.secure-access-qr-lead {
+	font-size: 14px;
+	line-height: 20px;
+	font-weight: 500;
+	color: var(--ink);
+}
+
+.secure-access-qr-copy {
+	font-size: 13px;
+	line-height: 20px;
+	color: var(--ink-2);
+}
+
+.secure-access-qr-note {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-3);
+}
+
+.secure-access-qr-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding-top: 4px;
+}
+
+/* Waiting for a QR code: looks disabled but keeps keyboard focus (aria-disabled, not disabled). */
+.secure-access-actions button[aria-disabled="true"],
+.secure-access-qr-actions button[aria-disabled="true"] {
+	opacity: 0.45;
+	cursor: default;
+}
+
+/* Owner permissions wrap long descriptions on narrow screens. */
+.permission-choice {
+	flex-wrap: wrap;
+}
+
+.permission-grow {
+	flex: 1 1 240px;
+}
+
+.server-online-dot {
+	width: 8px;
+	height: 8px;
+	flex: none;
+	border-radius: 999px;
+	background: var(--ok);
+}
+
+.server-address {
+	max-width: min(280px, 50vw);
+	overflow-wrap: anywhere;
+}
+
+.setting-control select {
+	max-width: min(42vw, 220px);
+	padding: 6px 8px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--raised);
+	color: var(--ink);
+	font: inherit;
+}
+
+.settings-wave-form {
+	display: grid;
+	gap: 10px;
+}
+
+.settings-wave-form label {
+	display: grid;
+	gap: 4px;
+	font-weight: 600;
+}
+
+.settings-wave-form :is(input, select, textarea) {
+	width: 100%;
+	padding: 8px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--sheet);
+	color: var(--ink);
+	font: inherit;
+}
+
+.memory-import {
+	width: min(520px, 100%);
+}
+
+.memory-import :is(h2, h3, p) {
+	margin: 0;
+}
+
+.memory-import h2 {
+	margin-bottom: 12px;
+}
+
+.memory-import h3 {
+	font-size: inherit;
+}
+
+/* The add-row is a shared form primitive (the websites list, the role rows): it sits before the timezone popover so
+   its single-class input never descends below the popover's `.tz-search input:focus` in specificity order. It never
+   styles a timezone input, so the order is free. */
+.add-field {
+	display: flex;
+	gap: 8px;
+}
+
+.add-field input {
+	flex: 1;
+	min-width: 0;
+}
+
+.skill-bot-picker select,
+.skill-field select,
+.skill-field input,
+.skill-field textarea {
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--raised);
+	color: var(--ink);
+	font: inherit;
+}
+
+.skill-field select,
+.skill-field input,
+.skill-field textarea {
+	width: 100%;
+	min-width: 0;
+}
+
+.skill-field textarea {
+	resize: vertical;
+	font-family: var(--mono);
+	font-size: 13px;
+	line-height: 20px;
+}
+
+/* The Timezone row: a button, and the popover it opens — a search field and the zone list (Grok Bot S35). */
+.tz-button {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 32px;
+	padding: 6px 10px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.tz-button:hover:not(:disabled) {
+	background: var(--hover);
+}
+
+.tz-popover {
+	position: absolute;
+	top: calc(100% + 6px);
+	right: 0;
+	z-index: 10;
+	width: min(320px, 70vw);
+	padding: 6px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	box-shadow: var(--shadow);
+}
+
+.tz-search {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 4px 2px 8px;
+	background: var(--sunken);
+	border-radius: 8px;
+	color: var(--ink-3);
+}
+
+.tz-search input {
+	flex: 1;
+	min-width: 0;
+	padding: 6px 0;
+	background: none;
+	border: 0;
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.tz-search input:focus {
+	border-color: transparent;
+}
+
+.tz-list {
+	margin: 6px 0 0;
+	padding: 0;
+	max-height: 260px;
+	overflow-y: auto;
+}
+
+.tz-option {
+	display: flex;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 8px;
+	width: 100%;
+	padding: 6px 8px;
+	text-align: left;
+	border-radius: 6px;
+	font-size: 13px;
+	line-height: 20px;
+	cursor: pointer;
+}
+
+.tz-option.active {
+	background: var(--selected);
+}
+
+.tz-option[aria-selected="true"] {
+	font-weight: 500;
+}
+
+.tz-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tz-time {
+	flex: none;
+	color: var(--ink-3);
+}
+
+.card {
+	--ring: var(--raised);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 16px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+}
+
+.card.danger {
+	border-color: var(--bad-edge);
+}
+
+.card-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.card-head h2 {
+	font-size: 15px;
+	line-height: 24px;
+	font-weight: 600;
+}
+
+.card-actions {
+	margin-top: 4px;
+}
+
+.about {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+.about-name {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.about-name strong {
+	font-size: 17px;
+	line-height: 24px;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.role {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.role-row,
+.role-row form:not(.add-field) {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.role-row .role-field {
+	min-height: 96px;
+	resize: vertical;
+}
+
+.role-row > button.link {
+	align-self: flex-start;
+}
+
+.role-row .perm-mode-wrap {
+	align-self: flex-start;
+}
+
+.delete-bot {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 12px;
+	margin-top: 8px;
+	padding-top: 8px;
+	border-top: 1px solid var(--sunken);
+}
+
+button.link.quiet-danger {
+	color: var(--ink-3);
+}
+
+button.link.quiet-danger:hover:not(:disabled) {
+	color: var(--bad);
+}
+
+.chips {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	max-width: 100%;
+	padding: 2px 4px 2px 10px;
+	background: var(--sunken);
+	border-radius: 999px;
+	overflow-wrap: anywhere;
+}
+
+button.chip-x {
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border-radius: 999px;
+	color: var(--ink-3);
+}
+
+button.chip-x:hover:not(:disabled) {
+	background: var(--selected);
+	color: var(--ink);
+}
+
+.notes {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.notes li {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px 12px;
+	background: var(--sunken);
+	border-radius: 8px;
+	overflow-wrap: anywhere;
+}
+
+.note-row {
+	display: flex;
+	flex-direction: row;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.notes li.note-row {
+	flex-direction: row;
+}
+
+.note-main {
+	min-width: 0;
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.note-actions {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.memory-add-form,
+.memory-edit-form {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: 100%;
+}
+
+.memory-add-form {
+	padding: 12px;
+	background: var(--sunken);
+	border-radius: 8px;
+}
+
+.memory-scope-fieldset {
+	border: 0;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.memory-scope-fieldset legend {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--ink-2);
+	padding: 0;
+}
+
+.memory-field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+
+.memory-field label {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+}
+
+.memory-field textarea,
+.memory-field input[type="date"] {
+	width: 100%;
+	min-width: 0;
+	padding: 8px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--raised);
+	color: var(--ink);
+	font: inherit;
+}
+
+.memory-field textarea {
+	resize: vertical;
+}
+
+.memory-add-bottom {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.memory-date-field {
+	flex: 0 1 220px;
+}
+
+.memory-date-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.memory-date-row input[type="date"] {
+	flex: 0 1 220px;
+}
+
+.memory-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+/* Narrow screens: the dialog fills the screen and the nav is the first screen; a page opens full width (Settings.tsx
+   shows one of them). */
+@media (max-width: 767px) {
+	.settings {
+		grid-template-columns: minmax(0, 1fr);
+		border-radius: 0;
+	}
+
+	.settings-modal {
+		width: 100%;
+		max-width: 100%;
+		height: 100%;
+		max-height: 100%;
+		border-radius: 0;
+	}
+
+	.settings-page {
+		padding: 8px 16px 32px;
+	}
+}
+
+/* Touch (moved home from touch.css, cascade-checked): the notification controls are finger-sized (44px) on a touch
+   screen, wherever they sit (Settings › General's row, a bot's Notify switch), so a tap lands on the control and not
+   on the row beside it. The secure-access controls follow the same rule, and the QR code stacks. */
+@media (hover: none), (max-width: 767px) {
+	.setting-control .switch,
+	.setting-control button {
+		min-height: 44px;
+	}
+
+	.setting-control button,
+	.secure-access-actions button,
+	.secure-access-qr-actions button {
+		min-width: 44px;
+		min-height: 44px;
+	}
+
+	.secure-access-qr {
+		flex-direction: column;
+		align-items: center;
+		text-align: center;
+	}
+
+	.secure-access-qr-actions {
+		justify-content: center;
+	}
+}
+
+/* Context Compaction fold on a bot's Settings page (docs/tech-layer-design.md Slice 2). */
+.context-fold {
+	padding: 0;
+}
+
+.context-summary {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 14px 16px;
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--ink);
+	cursor: pointer;
+	list-style: none;
+	border-radius: inherit;
+}
+
+.context-summary::-webkit-details-marker {
+	display: none;
+}
+
+.context-summary:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: -2px;
+}
+
+.context-status-pill {
+	font-size: 13px;
+	font-weight: 500;
+	color: var(--ink-3);
+	flex: none;
+}
+
+.context-panel {
+	padding: 0 16px 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.context-loading {
+	margin: 0;
+	padding: 0 16px 16px;
+}
+
+.context-bar {
+	display: block;
+	width: 100%;
+	height: 8px;
+}
+
+.context-bar-track {
+	fill: var(--sunken);
+}
+
+.context-bar-fill {
+	fill: var(--ink);
+}
+
+.context-bar-tick {
+	stroke: var(--ink-3);
+	stroke-width: 1.5;
+}
+
+.context-headline {
+	margin: 0;
+	font-size: 13px;
+	color: var(--ink);
+}
+
+.context-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 14px;
+	font-size: 12px;
+}
+
+.context-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+}
+
+.context-hint,
+.context-status {
+	margin: 0;
+	font-size: 12px;
+}
+
+@media (hover: none), (max-width: 767px) {
+	.context-summary,
+	.context-actions button {
+		min-height: 44px;
+	}
+}
+
+/* Web Trace fold on Settings › Computer (docs/tech-layer-design.md Slice 3). */
+.trace-fold {
+	padding: 0;
+	margin-top: 16px;
+}
+
+.trace-summary {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 14px 16px;
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--ink);
+	cursor: pointer;
+	list-style: none;
+	border-radius: inherit;
+}
+
+.trace-summary::-webkit-details-marker {
+	display: none;
+}
+
+.trace-summary:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: -2px;
+}
+
+.trace-status-pill {
+	font-size: 13px;
+	font-weight: 500;
+	color: var(--ink-3);
+	flex: none;
+}
+
+.trace-loading {
+	margin: 0;
+	padding: 0 16px 16px;
+}
+
+.trace-panel {
+	padding: 0 16px 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.trace-switch-row {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.trace-switch-copy {
+	min-width: 0;
+	flex: 1;
+}
+
+.trace-status-text {
+	margin: 4px 0 0;
+	font-size: 12px;
+}
+
+.trace-filters {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+}
+
+.trace-filter-bot select {
+	max-width: 100%;
+}
+
+.trace-filter-errors {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+	color: var(--ink-2);
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.trace-refresh {
+	margin-left: auto;
+}
+
+.trace-empty {
+	margin: 0;
+	font-size: 13px;
+}
+
+.trace-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.trace-row {
+	border: 1px solid var(--line);
+	border-radius: var(--r-sm);
+	background: var(--bg);
+}
+
+.trace-row-btn {
+	width: 100%;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px 12px;
+	padding: 10px 12px;
+	background: transparent;
+	border: 0;
+	text-align: left;
+	color: var(--ink);
+	cursor: pointer;
+}
+
+.trace-row-btn:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: -2px;
+}
+
+.trace-row-main {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 8px;
+	min-width: 0;
+}
+
+.trace-row-bot {
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.trace-row-woke {
+	font-size: 12px;
+}
+
+.trace-row-meta {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	font-size: 12px;
+}
+
+.trace-outcome {
+	font-weight: 500;
+}
+
+.trace-outcome-error {
+	color: var(--danger);
+}
+
+.trace-detail {
+	border-top: 1px solid var(--line);
+	padding: 10px 12px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.trace-usage {
+	margin: 0;
+	font-size: 12px;
+}
+
+.trace-handoffs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.trace-chip {
+	padding: 4px 10px;
+	border-radius: var(--r-pill);
+	border: 1px solid var(--line);
+	background: var(--sunken);
+	color: var(--ink);
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.trace-chip:hover {
+	border-color: var(--line-strong);
+}
+
+.trace-steps {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.trace-step {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.trace-step-d1 {
+	padding-left: 12px;
+}
+
+.trace-step-d2 {
+	padding-left: 24px;
+}
+
+.trace-step-d3 {
+	padding-left: 36px;
+}
+
+.trace-step-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	font-size: 12px;
+}
+
+.trace-step-label {
+	color: var(--ink);
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.trace-step-dur {
+	flex: none;
+	font-variant-numeric: tabular-nums;
+}
+
+.trace-bar {
+	display: block;
+	width: 100%;
+	height: 6px;
+}
+
+.trace-bar-track {
+	fill: var(--sunken);
+}
+
+.trace-bar-fill {
+	fill: var(--ink);
+}
+
+.trace-bar-error {
+	fill: var(--danger);
+}
+
+.trace-step-meta {
+	font-size: 11px;
+	overflow-wrap: anywhere;
+}
+
+.trace-more {
+	display: flex;
+	justify-content: flex-start;
+}
+
+.quiet-hours {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.quiet-hours-form {
+	padding: 4px 0 6px;
+}
+
+.quiet-hours-fields {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: 12px;
+}
+
+.quiet-hours-field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.quiet-hours-field label {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+}
+
+.quiet-hours-field input[type="time"] {
+	width: auto;
+	min-height: 36px;
+	padding: 6px 10px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--raised);
+	color: var(--ink);
+	font: inherit;
+}
+
+@media (hover: none), (max-width: 767px) {
+	.quiet-hours-field input[type="time"],
+	.quiet-hours-form button {
+		min-height: 44px;
+	}
+
+	.trace-summary,
+	.trace-row-btn,
+	.trace-chip,
+	.trace-filter-errors,
+	.trace-filters button,
+	.trace-filters select,
+	.trace-more button {
+		min-height: 44px;
+	}
+
+	.trace-filter-errors input {
+		width: 18px;
+		height: 18px;
+	}
+
+	.note-row {
+		flex-direction: column;
+	}
+
+	.notes li.note-row {
+		flex-direction: column;
+	}
+
+	.memory-field input[type="date"],
+	.memory-add-form button,
+	.memory-edit-form button,
+	.note-actions button,
+	.skills-header-actions button,
+	.skills-tabs button,
+	.skill-bot-picker select,
+	.skill-field select,
+	.skill-field input,
+	.skill-form-actions button,
+	.skill-row-actions button {
+		min-height: 44px;
+	}
+}
+
+/* Settings › Skills (Phase A+ Slice 2b) */
+.skills-header-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.skills-tabs {
+	margin: 4px 0;
+}
+
+.skill-bot-picker {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.skill-bot-picker label {
+	font-size: 13px;
+	font-weight: 500;
+	color: var(--ink-2);
+}
+
+.skills-list {
+	list-style: none;
+	margin: 4px 0 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.skill-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 8px 12px;
+	padding: 10px 12px;
+	background: var(--sunken);
+	border-radius: 8px;
+}
+
+.skill-row-main {
+	min-width: 0;
+	flex: 1 1 220px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.skill-row-title {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+.skill-row-title strong {
+	font-family: var(--mono);
+	font-size: 13px;
+	line-height: 20px;
+	overflow-wrap: anywhere;
+}
+
+.skill-row-desc {
+	font-size: 13px;
+	line-height: 18px;
+	color: var(--ink-2);
+	overflow-wrap: anywhere;
+}
+
+.skill-scope-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	color: var(--ink-2);
+	font-size: 11px;
+	line-height: 16px;
+}
+
+.skill-row-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	flex: none;
+}
+
+.skill-form,
+.skill-detail {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px;
+	background: var(--sunken);
+	border-radius: 8px;
+}
+
+.skill-panel-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.skill-panel-head h3,
+.skill-detail-meta h3 {
+	font-size: 15px;
+	line-height: 22px;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.skill-detail-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.skill-detail-desc {
+	font-size: 13px;
+	line-height: 20px;
+	color: var(--ink-2);
+	overflow-wrap: anywhere;
+}
+
+.skill-preview {
+	margin: 0;
+	padding: 10px 12px;
+	border-radius: 8px;
+	border: 1px solid var(--line);
+	background: var(--raised);
+	color: var(--ink);
+	font-family: var(--mono);
+	font-size: 12px;
+	line-height: 18px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	max-height: 360px;
+	overflow-y: auto;
+}
+
+.skill-field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+
+.skill-field label {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--ink-2);
+}
+
+.skill-form-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}

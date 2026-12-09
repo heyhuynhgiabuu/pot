@@ -1,0 +1,169 @@
+/* ───────── the image lightbox (docs/info-pane-plan.md, slice 9) ───────── */
+
+/* The wrapper around the scrolling transcript: the lightbox's own box. It does not scroll (the transcript inside does), so
+   the overlay covers the visible chat area and stays put while the messages scroll under it. */
+.transcript-wrap {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+/* The overlay covers the CHAT AREA only (docs/info-pane-plan.md, slice 9 and the user's second Grok screenshot): it fills
+   the transcript's box, so the sidebar, the info pane's pill and the composer stay visible and clickable. NOT the page. */
+.lightbox-backdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 10;
+	display: grid;
+	grid-template-rows: auto minmax(0, 1fr) auto;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 12px;
+	padding: 16px;
+	background: var(--lightbox-scrim);
+	color: var(--lightbox-ink);
+	border-radius: 16px;
+}
+
+/* The name pill centres in the room the buttons leave it, so the two never overlap on a narrow screen. */
+.lightbox-top {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 12px;
+}
+
+.lightbox-name {
+	justify-self: center;
+	max-width: min(60ch, 100%);
+	padding: 4px 12px;
+	border-radius: 999px;
+	background: rgb(255 255 255 / 12%);
+	font-size: 13px;
+	line-height: 20px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.lightbox-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.lightbox-download {
+	padding: 4px 12px;
+	border-radius: 999px;
+	background: rgb(255 255 255 / 12%);
+	color: inherit;
+	font-size: 13px;
+	line-height: 20px;
+	text-decoration: none;
+}
+
+.lightbox-download:hover {
+	background: rgb(255 255 255 / 20%);
+}
+
+/* The × and the arrows sit on the dark scrim: the same grey as the Download pill, not the page's ink. */
+.lightbox-backdrop button.ghost {
+	color: var(--lightbox-ink);
+	background: rgb(255 255 255 / 12%);
+}
+
+.lightbox-backdrop button.ghost:hover {
+	color: var(--lightbox-ink);
+	background: rgb(255 255 255 / 20%);
+}
+
+/* The picture: centred, never bigger than the space it has, its own aspect (no crop). */
+.lightbox-stage {
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	/* The stage is only a box for the picture: a click on the space around the image reaches the backdrop (which closes
+	   the lightbox), so the scrim is the whole overlay minus the image and its buttons. */
+	pointer-events: none;
+}
+
+.lightbox-img {
+	display: block;
+	pointer-events: auto;
+	max-width: 100%;
+	max-height: 100%;
+	width: auto;
+	height: auto;
+	object-fit: contain;
+	border-radius: 8px;
+	background: var(--sunken);
+}
+
+.lightbox-strip {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+}
+
+.lightbox-thumbs {
+	display: flex;
+	gap: 6px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	overflow-x: auto;
+}
+
+.lightbox-thumb {
+	width: 48px;
+	height: 48px;
+	padding: 0;
+	border-radius: 6px;
+	overflow: hidden;
+	background: var(--sunken);
+	opacity: 0.6;
+}
+
+.lightbox-thumb:hover,
+.lightbox-thumb:focus-visible {
+	opacity: 1;
+}
+
+/* The current image of the strip. */
+.lightbox-thumb[aria-current="true"] {
+	opacity: 1;
+	box-shadow: 0 0 0 2px var(--lightbox-ink);
+}
+
+.lightbox-thumb img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.lightbox-arrow {
+	min-width: 32px;
+	min-height: 32px;
+	border-radius: 999px;
+	background: rgb(255 255 255 / 12%);
+	color: inherit;
+	font-size: 18px;
+	line-height: 20px;
+}
+
+.lightbox-arrow:hover {
+	background: rgb(255 255 255 / 20%);
+}
+
+.lightbox-count {
+	font-size: 12px;
+	line-height: 16px;
+	font-variant-numeric: tabular-nums;
+}

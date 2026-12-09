@@ -1,0 +1,210 @@
+/* ───────── routines (a bot page's Routines section) ───────── */
+
+.routines {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.routine {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 12px;
+	background: var(--sunken);
+	border-radius: 8px;
+}
+
+.routine-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.routine-settings {
+	margin-top: 12px;
+}
+
+.routine-settings summary {
+	cursor: pointer;
+	font-weight: 500;
+}
+
+.routine-settings label {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+	margin-top: 12px;
+}
+
+.routine-settings > label {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	align-items: center;
+}
+
+.routine-settings input,
+.routine-settings select {
+	min-height: 36px;
+	padding: 8px 12px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--raised);
+	color: var(--ink);
+	font: inherit;
+}
+
+.routine-settings h5 {
+	font-size: 14px;
+	font-weight: 500;
+	margin: 16px 0 8px;
+}
+
+.routine-grants {
+	list-style: none;
+	padding: 0;
+	margin: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.routine-grants li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 8px;
+	background: var(--raised);
+	border-radius: 8px;
+}
+
+.routine-grants code {
+	overflow-wrap: anywhere;
+}
+
+.routine-grants .quiet {
+	display: block;
+}
+
+.routine-grant-form {
+	display: grid;
+	grid-template-columns: minmax(180px, 1fr) minmax(0, 1.2fr) auto;
+	align-items: end;
+	gap: 12px;
+}
+
+.routine-grant-form input,
+.routine-grant-form select {
+	width: 100%;
+	min-width: 0;
+}
+
+.routine-missed {
+	margin-top: 12px;
+	padding: 12px;
+	background: var(--raised);
+	border-radius: 8px;
+}
+
+.routine-missed-actions {
+	display: flex;
+	gap: 8px;
+	margin-top: 8px;
+}
+
+@media (max-width: 767px) {
+	.routine-settings > label,
+	.routine-grant-form {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.routine-settings button,
+	.routine-settings input,
+	.routine-settings select,
+	.routine-missed button {
+		min-height: 44px;
+	}
+}
+
+.routine-head h4 {
+	font-size: 14px;
+	line-height: 20px;
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+
+.routine .card-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.routine-badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin: 2px 0;
+}
+
+.routine-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.routine-badge[data-notify="always"] {
+	color: var(--ink);
+}
+
+.routine-badge[data-notify="silent"] {
+	color: var(--ink-3);
+}
+
+.routine-skill-link {
+	color: var(--link);
+	text-decoration: none;
+}
+
+.routine-skill-link:hover {
+	text-decoration: underline;
+}
+
+.routine-instructions {
+	margin-top: 8px;
+}
+
+.routine-instructions summary {
+	cursor: pointer;
+	font-weight: 500;
+	width: fit-content;
+}
+
+.routine-prompt {
+	margin-top: 6px;
+	padding: 8px 12px;
+	border-radius: 8px;
+	background: var(--raised);
+	color: var(--ink);
+	font-size: 13px;
+	line-height: 20px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.routine-when {
+	color: var(--ink-2);
+	font-size: 13px;
+	line-height: 20px;
+}

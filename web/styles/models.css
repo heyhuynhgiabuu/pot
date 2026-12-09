@@ -1,0 +1,442 @@
+/* Settings → Models: connected accounts list, popular provider tiles, searchable More modal, and focused Connect modal */
+.models-page {
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+}
+
+.models-section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-sm);
+}
+
+.models-section-head {
+	margin: 0;
+	padding: 0 var(--space-xs);
+	font-size: var(--text-meta);
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--ink-2);
+}
+
+.model-account-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	background: var(--raised);
+	border: var(--border-width) solid var(--line);
+	border-radius: var(--radius-card);
+}
+
+.model-account-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-sm) var(--space-md);
+	min-height: 48px;
+	padding: 10px 14px;
+}
+
+.model-account-row + .model-account-row {
+	border-top: var(--border-width) solid var(--line);
+}
+
+.model-account-main {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-sm);
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.model-account-name {
+	font-size: 14px;
+	line-height: var(--leading-body);
+	font-weight: 500;
+	color: var(--ink);
+	overflow-wrap: anywhere;
+}
+
+.model-account-type {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 8px;
+	border-radius: 999px;
+	background: var(--sunken);
+	color: var(--ink-2);
+	font-size: var(--text-meta);
+	line-height: 16px;
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+.model-account-status {
+	font-size: var(--text-body);
+	line-height: var(--leading-body);
+	color: var(--ink-2);
+	font-variant-numeric: tabular-nums;
+}
+
+.model-account-status.on {
+	color: var(--ok);
+}
+
+.model-account-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-sm);
+	flex: none;
+}
+
+.model-account-error {
+	flex: 1 0 100%;
+	width: 100%;
+}
+
+.provider-grid {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 10px;
+}
+
+.provider-tile-item {
+	min-width: 0;
+}
+
+.provider-tile {
+	width: 100%;
+	min-height: 60px;
+	padding: var(--space-md) 14px;
+	background: var(--raised);
+	border: var(--border-width) solid var(--line);
+	border-radius: var(--radius-card);
+	display: flex;
+	align-items: center;
+	gap: var(--space-md);
+	text-align: left;
+	transition:
+		background-color 120ms var(--ease),
+		border-color 120ms var(--ease);
+}
+
+.provider-tile:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--raised), var(--ink) 5%);
+	border-color: var(--ink-3);
+}
+
+.provider-mark {
+	flex: none;
+	width: 28px;
+	height: 28px;
+	border-radius: var(--radius-field);
+	background: var(--sunken);
+	color: var(--ink);
+	display: inline-grid;
+	place-items: center;
+}
+
+.provider-tile-text {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.provider-tile-name {
+	font-size: 14px;
+	line-height: var(--leading-body);
+	font-weight: 500;
+	color: var(--ink-2);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.provider-tile-sub {
+	font-size: var(--text-meta);
+	line-height: 16px;
+	color: var(--ink-3);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.provider-tile-add {
+	flex: none;
+	color: var(--ink-3);
+	display: inline-flex;
+	align-items: center;
+}
+
+.provider-tile:hover .provider-tile-name,
+.provider-tile:focus-visible .provider-tile-name,
+.provider-tile:hover .provider-tile-add,
+.provider-tile:focus-visible .provider-tile-add {
+	color: var(--ink);
+}
+
+.provider-tile--more {
+	min-height: 48px;
+	margin-top: var(--space-xs);
+	justify-content: space-between;
+	background: transparent;
+	border-style: dashed;
+	color: var(--ink-2);
+	font-size: 14px;
+	line-height: var(--leading-body);
+	font-weight: 500;
+}
+
+.provider-more-count {
+	font-size: var(--text-meta);
+	line-height: 16px;
+	color: var(--ink-3);
+}
+
+/* Searchable "More providers" modal */
+.more-providers-modal {
+	width: min(var(--dialog-wide), 100%);
+}
+
+.more-providers-search-form {
+	margin-bottom: var(--space-md);
+}
+
+.more-providers-search {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+	min-height: 44px;
+	padding: 0 var(--space-md);
+	background: var(--sunken);
+	border: var(--border-width) solid var(--line);
+	border-radius: var(--radius-field);
+	color: var(--ink-2);
+}
+
+.more-providers-search:focus-within {
+	outline: 2px solid var(--ink-3);
+	outline-offset: 2px;
+}
+
+.more-providers-search input {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+	background: transparent;
+	padding: 8px 0;
+	color: var(--ink);
+}
+
+.more-providers-search input:focus-visible {
+	outline: none;
+}
+
+.more-providers-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	max-height: min(50vh, 380px);
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-xs);
+}
+
+.more-provider-row {
+	width: 100%;
+	min-height: 48px;
+	padding: var(--space-sm) 10px;
+	border-radius: var(--radius-field);
+	display: flex;
+	align-items: center;
+	gap: var(--space-md);
+	text-align: left;
+}
+
+.more-provider-row:hover:not(:disabled) {
+	background: var(--hover);
+}
+
+.more-provider-row:hover .provider-tile-name,
+.more-provider-row:focus-visible .provider-tile-name,
+.more-provider-row:hover .provider-tile-add,
+.more-provider-row:focus-visible .provider-tile-add {
+	color: var(--ink);
+}
+
+.more-providers-empty {
+	padding: var(--space-md) 0;
+	text-align: center;
+}
+
+/* Focused Connect modal */
+.connect-method-step {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-md);
+}
+
+.connect-method-choices {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.connect-method-choice {
+	width: 100%;
+	min-height: 56px;
+	padding: var(--space-md) 14px;
+	background: var(--sunken);
+	border: var(--border-width) solid var(--line);
+	border-radius: var(--radius-card);
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-md);
+	text-align: left;
+	color: var(--ink-2);
+}
+
+.connect-method-choice:hover:not(:disabled) {
+	background: var(--hover);
+	color: var(--ink);
+}
+
+.connect-method-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.connect-method-title {
+	font-size: 14px;
+	line-height: var(--leading-body);
+	font-weight: 500;
+	color: var(--ink);
+}
+
+.connect-method-sub {
+	font-size: var(--text-meta);
+	line-height: 16px;
+	color: var(--ink-3);
+}
+
+@media (max-width: 767px) {
+	.provider-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.model-account-row {
+		align-items: flex-start;
+	}
+
+	.model-account-actions {
+		width: 100%;
+		justify-content: flex-end;
+	}
+}
+
+@media (hover: none), (max-width: 767px) {
+	.model-account-actions button,
+	.connect-method-choice,
+	.more-provider-row,
+	.provider-tile--more {
+		min-height: 44px;
+	}
+}
+
+.tile-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-sm);
+}
+
+.tile-panel button,
+.tile-panel input[type="password"],
+.tile-panel input[type="text"] {
+	min-height: 44px;
+}
+
+.tile-panel {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-sm);
+	padding-top: var(--space-sm);
+}
+
+.tile-panel input[type="password"],
+.tile-panel input[type="text"] {
+	background: var(--sunken);
+	border: var(--border-width) solid var(--line);
+	border-radius: var(--radius-field);
+	padding: 6px 10px;
+	width: 100%;
+	box-sizing: border-box;
+}
+
+.login-view {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-sm);
+}
+
+.login-view form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-sm);
+}
+
+.login-link {
+	color: var(--link);
+	display: inline-flex;
+	align-items: center;
+	min-height: 44px;
+}
+
+.login-code-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+	flex-wrap: wrap;
+}
+
+.login-code {
+	font-family: var(--mono);
+	font-size: 24px;
+	letter-spacing: 0.08em;
+	background: var(--sunken);
+	border-radius: var(--radius-field);
+	padding: var(--space-sm) var(--space-md);
+	user-select: all;
+}
+
+.login-error {
+	margin: 0;
+	color: var(--bad);
+}
+
+.login-options {
+	border: 0;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-xs);
+}
+
+.login-option {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+	min-height: 44px;
+}

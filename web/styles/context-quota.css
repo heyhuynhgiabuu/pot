@@ -1,0 +1,269 @@
+/* Context & quota indicator: 3-way Appearance segmented control, 18px composer ring, and lazy popover (Pot UI v5 Slice 3). */
+
+.segmented {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	margin: 0;
+	padding: 2px;
+	border: 0;
+	min-inline-size: 0;
+	border-radius: var(--radius-field);
+	background: var(--sunken);
+}
+
+button.segmented-btn {
+	min-height: 28px;
+	padding: 4px 10px;
+	border-radius: var(--radius-menu-item);
+	font-size: var(--text-meta);
+	line-height: 16px;
+	font-weight: 500;
+	color: var(--ink-2);
+}
+
+button.segmented-btn:hover:not(:disabled) {
+	color: var(--ink);
+}
+
+button.segmented-btn.active {
+	background: var(--raised);
+	color: var(--ink);
+	border: 1px solid var(--line);
+}
+
+.composer-anchor {
+	position: relative;
+}
+
+button.context-ring-btn {
+	flex: none;
+	align-self: flex-end;
+	width: 32px;
+	height: 32px;
+	padding: 0;
+	border-radius: 999px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--ink-2);
+}
+
+button.context-ring-btn[data-level="warn"] {
+	color: var(--warn);
+}
+
+button.context-ring-btn[data-level="bad"] {
+	color: var(--bad);
+}
+
+button.context-ring-btn.open,
+button.context-ring-btn:hover:not(:disabled) {
+	background: var(--hover);
+}
+
+.context-ring-svg {
+	display: block;
+	width: 18px;
+	height: 18px;
+	transform: rotate(-90deg);
+}
+
+.context-ring-track {
+	fill: none;
+	stroke: var(--line);
+	stroke-width: 2.25;
+}
+
+.context-ring-fill {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 2.25;
+	stroke-linecap: round;
+	stroke-dasharray: 100;
+	transition: stroke-dashoffset 180ms var(--ease);
+}
+
+.context-quota-popover {
+	position: absolute;
+	bottom: calc(100% + 8px);
+	right: 0;
+	z-index: 30;
+	width: min(340px, 100%);
+	max-width: calc(100vw - 24px);
+	padding: 14px 16px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-card);
+	background: var(--raised);
+	box-shadow: var(--shadow);
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	color: var(--ink);
+	font-size: var(--text-body);
+	line-height: var(--leading-body);
+}
+
+.cq-section {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.cq-divider {
+	padding-top: 10px;
+	border-top: 1px solid var(--line);
+}
+
+.cq-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.cq-title {
+	font-weight: 600;
+	color: var(--ink);
+}
+
+.cq-pct {
+	font-size: var(--text-meta);
+	color: var(--ink-2);
+}
+
+.cq-headline {
+	font-size: var(--text-meta);
+	line-height: 16px;
+	color: var(--ink);
+}
+
+.cq-meta {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 6px 12px;
+	font-size: var(--text-meta);
+	line-height: 16px;
+}
+
+.cq-model {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cq-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding-top: 2px;
+}
+
+.cq-hint,
+.cq-status,
+.cq-sub,
+.cq-loading {
+	font-size: var(--text-meta);
+	line-height: 16px;
+}
+
+.cq-windows {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.cq-row {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.cq-row-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	font-size: var(--text-meta);
+	line-height: 16px;
+}
+
+.cq-plan-usage {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.cq-plan-badge {
+	font-size: var(--text-meta);
+	line-height: 16px;
+	font-weight: 500;
+	color: var(--ink);
+}
+
+.quota-bar {
+	display: block;
+	width: 100%;
+	height: 6px;
+}
+
+.quota-bar-track {
+	fill: var(--sunken);
+}
+
+.quota-bar-fill {
+	fill: var(--ink-2);
+}
+
+.quota-bar[data-level="warn"] .quota-bar-fill {
+	fill: var(--warn);
+}
+
+.quota-bar[data-level="bad"] .quota-bar-fill {
+	fill: var(--bad);
+}
+
+.cq-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	font-size: var(--text-meta);
+	line-height: 16px;
+}
+
+.cq-computer {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+button.cq-usage-link {
+	flex: none;
+	font-size: var(--text-meta);
+	line-height: 16px;
+}
+
+@media (hover: none), (max-width: 767px) {
+	button.segmented-btn {
+		min-height: 36px;
+		padding: 6px 12px;
+	}
+}
+
+@media (forced-colors: active) {
+	.context-ring-track {
+		stroke: GrayText;
+	}
+
+	.context-ring-fill {
+		stroke: ButtonText;
+	}
+
+	button.segmented-btn.active {
+		border-color: Highlight;
+	}
+}

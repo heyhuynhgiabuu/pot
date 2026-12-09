@@ -1,0 +1,139 @@
+/* ───────── avatars (docs/design.md §11) ───────── */
+
+.avatar {
+	position: relative;
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	border-radius: 999px;
+	color: #fff;
+	font-weight: 600;
+	user-select: none;
+	transition: transform 150ms var(--ease);
+}
+
+/* The avatar leans a few degrees when its dock slot, row or rail avatar is hovered or focused: the bot "looks back".
+   Off under prefers-reduced-motion (section 11). */
+.dock-slot:hover .avatar,
+.dock-slot:focus-visible .avatar,
+.row:hover .avatar,
+.row:focus-visible .avatar,
+.rail-bot:hover .avatar,
+.rail-bot:focus-visible .avatar,
+.bot-pill:hover > .avatar,
+.bot-pill:focus-visible > .avatar {
+	transform: rotate(-6deg);
+}
+
+.avatar.s20 {
+	width: 20px;
+	height: 20px;
+	font-size: 11px;
+}
+
+.avatar.s24 {
+	width: 24px;
+	height: 24px;
+	font-size: 12px;
+}
+
+/* A role glyph instead of the initial: same white, centred on the disc. */
+.avatar .glyph {
+	display: block;
+}
+
+.avatar.s32 {
+	width: 32px;
+	height: 32px;
+	font-size: 14px;
+}
+
+.avatar.s40 {
+	width: 40px;
+	height: 40px;
+	font-size: 17px;
+}
+
+.avatar.s56 {
+	width: 56px;
+	height: 56px;
+	font-size: 22px;
+}
+
+.avatar.s56 .glyph {
+	width: 28px;
+	height: 28px;
+}
+
+/* The info pane's big avatar. */
+.avatar.s64 {
+	width: 64px;
+	height: 64px;
+	font-size: 26px;
+}
+
+.avatar.s64 .glyph {
+	width: 32px;
+	height: 32px;
+}
+
+.av-0 {
+	background: var(--av-0);
+}
+
+.av-1 {
+	background: var(--av-1);
+}
+
+.av-2 {
+	background: var(--av-2);
+}
+
+.av-3 {
+	background: var(--av-3);
+}
+
+.av-4 {
+	background: var(--av-4);
+}
+
+.av-5 {
+	background: var(--av-5);
+}
+
+.av-6 {
+	background: var(--av-6);
+}
+
+.av-7 {
+	background: var(--av-7);
+}
+
+.status-dot {
+	position: absolute;
+	right: -2px;
+	bottom: -2px;
+	width: 8px;
+	height: 8px;
+	border-radius: 999px;
+	box-shadow: 0 0 0 2px var(--ring, var(--canvas));
+}
+
+.status-dot.working {
+	background: var(--ok);
+}
+
+.status-dot.working::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: 999px;
+	background: var(--ok);
+	animation: ping 1.8s var(--ease) infinite;
+}
+
+/* failed: a ring, not a fill */
+.status-dot.failed {
+	background: var(--ring, var(--canvas));
+	border: 2px solid var(--bad);
+}

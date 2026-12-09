@@ -1,0 +1,78 @@
+/* ───────────────────────────── M7a · touch ───────────────────────────── */
+
+/* Cross-cutting and order-bound touch rules that must stay late in the cascade (docs/css-structure.md). The
+   area-specific touch rules live in their own areas now: the Connect apps dialog in connect-apps.css, the composer's
+   buttons and field in composer.css, the message actions in chat.css, the chat head's buttons in header.css, the
+   permission controls in permissions.css, the bot connector error row in bot-connectors.css, and Settings' own
+   setting-control rows and secure-access controls in settings.css. What stays here, and why: */
+
+/* Settings layout slice 5: on a phone every primary control in Settings is 44px tall — the close and back buttons, the
+   native selects, buttons (Refresh, week and chart toggles, Vault chips, Edit/Remove, Save), the text fields beside them,
+   the folds' summaries, the link-styled buttons that stand alone (Edit, Use its own list), the nav's links and the Vault
+   menus' entries. A plain text link inside a sentence and a website chip's × stay as they are.
+
+   ORDER-BOUND: these rules tie in specificity with control rules of the Settings pages whose stylesheets follow
+   settings.css in the cascade — `.routine-settings select` (routines.css) and `.model-select select` (model-picker.css)
+   both carry min-height: 36px, and the pages of models.css, vault.css, usage.css, spend-limit.css and needs-you.css
+   render inside the dialog too. The 44px phone rule must win over all of them, so it cannot move home into
+   settings.css; it stays here, after every Settings page's file. */
+@media (hover: none), (max-width: 767px) {
+	/* The radios of a spend limit are labelled by text only: the label is the tap target, so it needs the height the
+	   input inside it does not have. Both the Usage card and a bot's page own this form, both inside the dialog. */
+	.settings-modal .limit-form label {
+		min-height: 44px;
+	}
+
+	.settings-modal :is(button, select),
+	.settings-modal
+		:is(
+			input[type="text"],
+			input[type="search"],
+			input[type="password"],
+			input[type="url"],
+			input:not([type])
+		),
+	.settings-modal .back-arrow,
+	.settings-modal a.link,
+	.settings-modal .settings-links a {
+		min-height: 44px;
+	}
+
+	/* A website chip's × stays inside its 20px pill: at 44px every chip in the list doubled in height. */
+	.settings-modal button.chip-x {
+		min-height: 0;
+	}
+
+	.settings-modal button.icon-btn,
+	.settings-modal button.link,
+	.settings-modal summary,
+	.settings-modal .back-arrow {
+		min-width: 44px;
+	}
+
+	.settings-modal .back-arrow,
+	.settings-modal a.link,
+	.settings-modal button.link {
+		display: inline-flex;
+		align-items: center;
+	}
+
+	.settings-modal .back-arrow {
+		justify-content: center;
+	}
+
+	/* Padding, not a flex box: a summary has to stay a list item to keep its disclosure triangle. */
+	.settings-modal summary {
+		padding-block: 12px;
+	}
+}
+
+/* iOS Safari zooms the page when a field under 16px gets focus. Last in the file, with `:root` to tie the specificity of
+   the per-field rules above (`.composer textarea`, `.add-field input`, …) so that this one wins by order. It must stay
+   this late in the cascade: it overrides the font-size of every input, textarea and select in every area, so it has to
+   come after the per-field rules of every area file — including models.css, vault.css and usage.css, which follow it. */
+@media (hover: none), (max-width: 767px) {
+	:root :is(input, textarea, select) {
+		font-size: 16px;
+	}
+}

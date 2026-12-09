@@ -1,0 +1,166 @@
+/* ───────── markup mode (docs/info-pane-plan.md, slice 10) ───────── */
+
+/* The Mark up button among the top-right ones (before Download): the same pill shape as its neighbours. */
+.lightbox-markup {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 12px;
+	border-radius: 999px;
+	background: rgb(255 255 255 / 12%);
+	color: inherit;
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.lightbox-markup:hover {
+	background: rgb(255 255 255 / 20%);
+}
+
+/* The picture and the drawing overlay share one box: the canvas is laid exactly over the image, so a stroke lands where
+   the finger is whatever the fit. */
+.markup {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 12px;
+	min-height: 0;
+	width: 100%;
+	height: 100%;
+	/* The stage turns pointer events off (clicks around the picture close the lightbox); markup is the thing those
+	   clicks are FOR, so it turns them back on for itself, its canvas and its toolbar. */
+	pointer-events: auto;
+}
+
+.markup-box {
+	position: relative;
+	display: flex;
+	min-height: 0;
+	max-width: 100%;
+	max-height: 100%;
+}
+
+.markup-box .lightbox-img {
+	display: block;
+}
+
+.markup-canvas {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	/* A finger draws instead of scrolling or zooming the page. */
+	touch-action: none;
+	cursor: crosshair;
+}
+
+/* The toolbar: pens, widths, Undo / Clear, then the two ways out. Small, on the scrim, like the top-right buttons. */
+.markup-tools {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 6px 8px;
+	border-radius: 999px;
+	background: rgb(255 255 255 / 12%);
+}
+
+.markup-pens,
+.markup-widths {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+
+/* A swatch: its colour comes from the class below, the ring from aria-pressed (the active pen is marked for everyone). */
+.markup-pen {
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border-radius: 999px;
+	border: 1px solid rgb(255 255 255 / 45%);
+}
+
+.pen-black {
+	background: var(--markup-black);
+}
+
+.pen-white {
+	background: var(--markup-white);
+}
+
+.pen-red {
+	background: var(--markup-red);
+}
+
+/* The bot's own colour: the lightbox sits inside the chat's `.accent` wrapper, so the token is already right. */
+.pen-accent {
+	background: var(--accent, var(--av-3));
+}
+
+.markup-pen[aria-pressed="true"] {
+	box-shadow: 0 0 0 2px var(--lightbox-ink);
+}
+
+.markup-width {
+	min-width: 28px;
+	min-height: 24px;
+	padding: 0 4px;
+	border-radius: 999px;
+}
+
+.markup-width[aria-pressed="true"] {
+	background: rgb(255 255 255 / 22%);
+}
+
+/* The width's sample line: 2, 5 and 11 CSS pixels, near what the pen looks like on screen. */
+.markup-sample {
+	display: block;
+	width: 18px;
+	border-radius: 999px;
+	background: var(--lightbox-ink);
+}
+
+.markup-sample[data-width="2"] {
+	height: 2px;
+}
+
+.markup-sample[data-width="5"] {
+	height: 5px;
+}
+
+.markup-sample[data-width="11"] {
+	height: 11px;
+}
+
+.markup-tools .ghost {
+	color: var(--lightbox-ink);
+}
+
+.markup-gap {
+	flex: 1;
+	min-width: 8px;
+}
+
+/* Save keeps its place and its focus while it works (aria-disabled, not disabled): it says so in words instead. */
+.markup-save {
+	padding: 4px 12px;
+	border-radius: 999px;
+	background: rgb(255 255 255 / 22%);
+	color: var(--lightbox-ink);
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.markup-save:hover {
+	background: rgb(255 255 255 / 30%);
+}
+
+.markup-save[aria-disabled="true"] {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.markup .alert {
+	align-self: stretch;
+}

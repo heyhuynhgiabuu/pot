@@ -1,0 +1,782 @@
+/* ───────────────────────────── 4 · sidebar ───────────────────────────── */
+
+.sidebar {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	background: var(--canvas);
+}
+
+.sidebar-scroll {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 8px 8px 8px;
+}
+
+/* The top of the expanded sidebar (Pot UI v5 §3): "Pot" wordmark on the left, two round buttons (Search and "+") on the right. */
+.sidebar-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 12px 12px 4px;
+}
+
+.sidebar-brand {
+	padding-left: 4px;
+	font-size: 16px;
+	line-height: 24px;
+	font-weight: 700;
+	letter-spacing: -0.02em;
+	color: var(--ink);
+	user-select: none;
+}
+
+.sidebar-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 4px;
+}
+
+/* The resize handle on the sidebar's right edge (P1b + Pot UI v5 §3): a 6px strip paired with a hover-only toggle pill. */
+.sidebar-edge {
+	position: absolute;
+	top: 0;
+	right: 0;
+	width: 6px;
+	height: 100%;
+	z-index: 10;
+}
+
+.sidebar-resize {
+	position: absolute;
+	inset: 0;
+	border-radius: 3px;
+	cursor: col-resize;
+	touch-action: none;
+}
+
+.sidebar-edge-pill {
+	position: absolute;
+	top: 50%;
+	left: 4px;
+	transform: translateY(-50%);
+	width: 18px;
+	height: 36px;
+	padding: 0;
+	border-radius: 999px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	box-shadow: var(--shadow);
+	color: var(--ink-2);
+	font-size: 14px;
+	line-height: 1;
+	opacity: 0;
+	pointer-events: none;
+	transition:
+		opacity 120ms var(--ease),
+		background-color 120ms var(--ease),
+		color 120ms var(--ease);
+}
+
+.sidebar-edge-pill:hover {
+	background: var(--hover);
+	color: var(--ink);
+}
+
+.sidebar-resize:hover,
+.sidebar-resize:focus-visible,
+.sidebar-edge:hover .sidebar-resize {
+	background: var(--line);
+}
+
+.pi-dock-main {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	flex: none;
+	display: flex;
+}
+
+.sidebar-edge:hover .sidebar-edge-pill,
+.sidebar-edge:focus-within .sidebar-edge-pill {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+/* In the rail the handle is the only way back out for a pointer: wider, so a finger finds it too. */
+.sidebar.rail .sidebar-edge {
+	width: 12px;
+}
+
+/* Horizontal π Dock (Pot UI v5 §3): [ Main Bot (Playful π Walker) | 1px divider | pinned sub-bots ]. */
+.pi-dock {
+	display: flex;
+	align-items: stretch;
+	gap: 6px;
+	margin: 0 0 10px;
+	min-inline-size: 0;
+}
+
+.pi-dock-divider {
+	flex: none;
+	width: 1px;
+	align-self: stretch;
+	margin: 6px 0;
+	background: var(--line);
+}
+
+.pi-dock-pinned {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex: 1;
+	align-items: stretch;
+	gap: 4px;
+	min-inline-size: 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: thin;
+	scrollbar-color: var(--line) transparent;
+}
+
+.pi-dock-pinned.empty {
+	min-height: 56px;
+}
+
+.dock-item {
+	position: relative;
+	flex: none;
+}
+
+/* A held finger opens the bot's menu (long press): no iOS callout or text selection on the way. */
+.dock-item,
+.rail-bot {
+	-webkit-touch-callout: none;
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.dock-slot {
+	--ring: var(--canvas);
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 4px;
+	width: 56px;
+	height: 100%;
+	padding: 6px 4px;
+	border-radius: 8px;
+}
+
+.dock-main .dock-slot {
+	width: 60px;
+}
+
+.dock-slot:focus-visible {
+	outline-offset: var(--focus-inset);
+}
+
+.dock-slot:hover {
+	--ring: var(--canvas-hover);
+	background: var(--hover);
+}
+
+.dock-slot.selected {
+	--ring: var(--canvas-selected);
+	background: var(--selected);
+}
+
+.dock-name {
+	max-width: 100%;
+	font-size: 11px;
+	line-height: 14px;
+	font-weight: 500;
+	color: var(--ink-2);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.dock-slot.selected .dock-name {
+	color: var(--ink);
+}
+
+button.icon-btn.dock-more {
+	position: absolute;
+	top: 2px;
+	right: 2px;
+	min-width: 20px;
+	min-height: 20px;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border-radius: 6px;
+	opacity: 0;
+}
+
+.dock-more:focus-visible {
+	outline-offset: var(--focus-inset);
+}
+
+/* The compact rail (Grok Bot S5/S32): one avatar per bot, centred, with the status dot and an unread dot. */
+.rail-bots {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+}
+
+.rail-bot {
+	--ring: var(--canvas);
+	position: relative;
+	width: 44px;
+	height: 44px;
+	padding: 6px;
+	border-radius: 8px;
+}
+
+.rail-bot:hover {
+	--ring: var(--canvas-hover);
+	background: var(--hover);
+}
+
+.rail-bot.selected {
+	--ring: var(--canvas-selected);
+	background: var(--selected);
+}
+
+/* The line under the rail's top group — main bot, pinned, rooms — before the rest of the bots (user 2026-11-19, as in
+   Grok Bot's rail). Decorative: hidden from assistive tech, the list order is the same without it. */
+.rail-divider {
+	height: 1px;
+	align-self: stretch;
+	margin: 2px 12px 4px;
+	background: var(--line);
+}
+
+.rail-dot {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	margin: 0;
+	box-shadow: 0 0 0 2px var(--ring, var(--canvas));
+	transition: opacity 120ms var(--ease);
+}
+
+.dock-item:hover button.icon-btn.dock-more,
+.dock-item:focus-within button.icon-btn.dock-more,
+.dock-item.menu-open button.icon-btn.dock-more,
+button.icon-btn.dock-more.open {
+	opacity: 1;
+	background: var(--canvas-hover);
+}
+
+.dock-item:hover .dock-slot .rail-dot,
+.dock-item:focus-within .dock-slot .rail-dot,
+.dock-item.menu-open .dock-slot .rail-dot {
+	opacity: 0;
+}
+
+/* The preview card of a tile or a rail avatar (Grok Bot S31/S32): drawn beside the sidebar, at the height of the bot that is
+   hovered or focused, so the list's scrolling never clips it. */
+.preview-slot {
+	position: absolute;
+	top: var(--card-y, 0);
+	left: calc(100% + 8px);
+	z-index: 30;
+}
+
+.preview-card {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	width: 220px;
+	padding: 10px 12px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	box-shadow: var(--shadow);
+}
+
+.preview-name {
+	font-size: 13px;
+	line-height: 20px;
+	font-weight: 600;
+}
+
+.preview-text {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+	overflow: hidden;
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.section {
+	margin-bottom: 8px;
+}
+
+.section-head,
+.section h2 {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--ink-2);
+	padding: 8px 8px 4px;
+}
+
+.section .count {
+	color: var(--ink-3);
+	font-weight: 400;
+	margin-left: 2px;
+}
+
+.rows {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.row {
+	--ring: var(--canvas);
+	display: flex;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 12px;
+	width: 100%;
+	height: 56px;
+	padding: 8px;
+	border-radius: 8px;
+	text-align: left;
+}
+
+.row:hover {
+	--ring: var(--canvas-hover);
+	background: var(--hover);
+}
+
+.row.selected {
+	--ring: var(--canvas-selected);
+	background: var(--selected);
+}
+
+.skeleton-row {
+	cursor: default;
+}
+
+.row-text {
+	flex: 1;
+	min-inline-size: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.row-title {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	min-inline-size: 0;
+}
+
+.row-name {
+	flex: 1;
+	min-inline-size: 0;
+	font-size: 14px;
+	line-height: 20px;
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.row-sentence {
+	color: var(--ink-2);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* "Waiting for your OK" (a pending approval card; the words carry it, the colour only agrees). */
+.row-sentence.waiting {
+	color: var(--attention);
+	font-weight: 500;
+}
+
+.row-meta {
+	flex: none;
+	min-width: 16px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: flex-end;
+	color: var(--ink-3);
+	font-size: 12px;
+	line-height: 16px;
+	transition: opacity 120ms var(--ease);
+}
+
+.unread-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 999px;
+	background: var(--link);
+}
+
+/* The bottom of the sidebar (SidebarFoot.tsx, Grok Bot S37): expanded, one horizontal row — the account avatar, then the
+   "Connect apps" pill with its words. In the rail it is the vertical stack: Add new bot (+), Connect apps, account. */
+.sidebar-foot {
+	padding: 8px 12px 12px;
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	gap: 8px;
+}
+
+.sidebar-foot.rail {
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+}
+
+/* "Connect apps" as visible words alone, or followed by up to 3 connected app icons (as Grok Bot) (the collapsed rail keeps its icon). */
+.connect-pill {
+	display: inline-flex;
+	flex: 1;
+	justify-content: center;
+	align-items: center;
+	gap: 4px;
+	height: 36px;
+	padding: 0 8px;
+	border-radius: 999px;
+	background: var(--sunken);
+	color: var(--ink-2);
+	font-size: 13px;
+	line-height: 20px;
+	white-space: nowrap;
+	min-width: 0;
+	overflow: hidden;
+}
+
+/* The words are never cut (the icons overlap more instead; see the pill rule after .icon-stack). */
+.connect-pill > span:first-child {
+	flex: none;
+}
+
+button.ghost.connect-pill:hover:not(:disabled) {
+	background: var(--canvas-hover);
+	color: var(--ink);
+}
+
+.side-btn {
+	position: relative;
+	width: 36px;
+	height: 36px;
+	padding: 0;
+}
+
+/* The two buttons at the top of the sidebar are round (Grok Bot S37). */
+.sidebar-actions .side-btn {
+	border-radius: 999px;
+}
+
+/* Icon-only: the name shows to the right as a tooltip on hover and keyboard focus (hidden while its menu is open). */
+.side-tip {
+	position: absolute;
+	left: calc(100% + 8px);
+	top: 50%;
+	transform: translateY(-50%);
+	z-index: 20;
+	padding: 4px 8px;
+	border-radius: 6px;
+	background: var(--ink);
+	color: var(--sheet);
+	font-size: 12px;
+	line-height: 16px;
+	white-space: nowrap;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 120ms var(--ease);
+}
+
+.side-btn:hover .side-tip,
+.side-btn:focus-visible .side-tip {
+	opacity: 1;
+}
+
+.side-btn[aria-expanded="true"] .side-tip {
+	opacity: 0;
+}
+
+/* The account button: a quiet person disc; its menu (Usage, Settings, Log out) opens upward. */
+.account-button.open {
+	background: var(--hover);
+	color: var(--ink);
+}
+
+.account-disc {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: 28px;
+	height: 28px;
+	border-radius: 999px;
+	background: var(--sunken);
+	color: var(--ink-2);
+}
+
+/* A row is the row button plus a "⋯" button laid over its time: shown on hover, on keyboard focus and while its menu is open. */
+.row-wrap {
+	position: relative;
+}
+
+.row-more {
+	position: absolute;
+	top: 50%;
+	right: 6px;
+	transform: translateY(-50%);
+	min-width: 28px;
+	min-height: 28px;
+	opacity: 0;
+}
+
+.row-wrap:hover .row-more,
+.row-wrap:focus-within .row-more,
+.row-wrap.menu-open .row-more,
+.row-more.open {
+	opacity: 1;
+	background: var(--canvas-hover);
+}
+
+.row-wrap:hover .row-meta,
+.row-wrap:focus-within .row-meta,
+.row-wrap.menu-open .row-meta {
+	opacity: 0;
+}
+
+/* Touch screens and narrow windows have no hover: the button is always there, beside the time. */
+@media (hover: none), (max-width: 767px) {
+	.row-more {
+		opacity: 1;
+		background: none;
+	}
+
+	button.icon-btn.dock-more {
+		opacity: 1;
+		background: none;
+	}
+
+	.dock-slot .rail-dot {
+		right: auto;
+		left: 4px;
+	}
+
+	.row-wrap .row {
+		padding-right: 38px;
+	}
+
+	.row-wrap:hover .row-meta,
+	.row-wrap:focus-within .row-meta,
+	.row-wrap.menu-open .row-meta {
+		opacity: 1;
+	}
+
+	.dock-item:hover .dock-slot .rail-dot,
+	.dock-item:focus-within .dock-slot .rail-dot,
+	.dock-item.menu-open .dock-slot .rail-dot {
+		opacity: 1;
+	}
+}
+
+/* Pointer drag of a row or dock slot (sidebar-drag.ts): the page does not select text, the dragged bot is dimmed (it does not move),
+   the "⋯" buttons are inert, and a line shows where it will land. Nothing animates, so reduced motion needs no switch-off. */
+.sidebar.dragging {
+	user-select: none;
+	cursor: grabbing;
+}
+
+.sidebar.dragging .row-more,
+.sidebar.dragging .dock-more,
+.sidebar.dragging .sidebar-edge-pill {
+	pointer-events: none;
+}
+
+.sidebar.dragging .row-wrap.dragging,
+.sidebar.dragging .dock-item.dragging {
+	opacity: 0.5;
+}
+
+/* An empty drop zone has a place to land only while a drag is on (a lone unpinned bot can still be dragged into the
+   empty Pinned strip, and out into the empty list strip): the rest of the time it takes no space at all. */
+.sidebar.dragging .rows.empty {
+	min-height: 28px;
+}
+
+.drop-line {
+	display: none;
+	position: absolute;
+	left: var(--drop-x, 0);
+	top: var(--drop-y, 0);
+	border-radius: 1px;
+	background: var(--link);
+	pointer-events: none;
+}
+
+.drop-line[data-on][data-axis="x"] {
+	display: block;
+	width: var(--drop-len, 0);
+	height: 2px;
+	margin-top: -1px;
+}
+
+.drop-line[data-on][data-axis="y"] {
+	display: block;
+	width: 2px;
+	height: var(--drop-len, 0);
+	margin-left: -1px;
+}
+
+/* The collapsed "Hidden" group: a summary that looks like a section heading. */
+.hidden-group summary {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 8px 8px 4px;
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--ink-2);
+	cursor: pointer;
+	list-style: none;
+}
+
+.hidden-group summary::-webkit-details-marker {
+	display: none;
+}
+
+/* The status dot of a row, used inline on the Hidden summary. */
+.status-dot.inline {
+	position: relative;
+	right: auto;
+	bottom: auto;
+	flex: none;
+	box-shadow: none;
+}
+
+.hidden-group summary .icon {
+	transition: transform 120ms var(--ease);
+}
+
+.hidden-group[open] summary .icon {
+	transform: rotate(90deg);
+}
+
+/* The bot menu (BotMenu.tsx): drawn on <body>, placed by --menu-x / --menu-y. */
+.menu {
+	position: fixed;
+	left: var(--menu-x, 0);
+	top: var(--menu-y, 0);
+	z-index: 50;
+	display: flex;
+	flex-direction: column;
+	min-width: 200px;
+	padding: 4px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	box-shadow: var(--shadow);
+}
+
+.menu-item {
+	justify-content: flex-start;
+	gap: 8px;
+	width: 100%;
+	padding: 8px 10px;
+	text-align: left;
+	border-radius: 6px;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+	background: var(--hover);
+}
+
+/* A menu item with a second line (the Share menu, docs/share-plan.md slice S6): the label, then a quiet line under it. */
+.menu-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.menu-label {
+	font-weight: 500;
+}
+
+.menu-hint {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+}
+
+.menu-item:focus-visible {
+	outline-offset: -2px;
+}
+
+.menu-item.danger-item {
+	color: var(--bad);
+}
+
+.menu-item.danger-item:hover,
+.menu-item.danger-item:focus-visible {
+	background: var(--bad-wash);
+}
+
+.menu-item[aria-disabled="true"] {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.menu-sep {
+	height: 1px;
+	margin: 4px 6px;
+	border: 0;
+	background: var(--line);
+}
+
+/* Narrow screens: the sidebar is a drawer. */
+@media (max-width: 767px) {
+	.sidebar {
+		position: fixed;
+		inset: 0 auto 0 0;
+		width: min(320px, 88vw);
+		padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+		z-index: 30;
+		transform: translateX(-100%);
+		visibility: hidden;
+		transition:
+			transform 180ms var(--ease),
+			visibility 180ms;
+	}
+
+	.nav-open .sidebar {
+		transform: none;
+		visibility: visible;
+		box-shadow: var(--shadow);
+	}
+}

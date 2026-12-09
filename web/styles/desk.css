@@ -1,0 +1,255 @@
+/* ───────────────────── Desk section (Desk-lite) ───────────────────── */
+.desk-section {
+	padding: var(--space-xs) var(--space-sm) var(--space-md);
+	margin-bottom: var(--space-sm);
+}
+.desk-head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+	margin: 0;
+	padding: var(--space-xs) var(--space-sm);
+	font: inherit;
+}
+.desk-title {
+	font-size: var(--text-meta);
+	font-weight: 600;
+	color: var(--ink-2);
+}
+.desk-count {
+	margin: 0 0 var(--space-xs);
+	padding: 0 var(--space-sm);
+	font-size: var(--text-meta);
+	color: var(--ink-3);
+}
+.desk-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-xs);
+}
+.desk-row {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-sm);
+	width: 100%;
+	padding: var(--space-sm);
+	border: 0;
+	border-radius: var(--radius-field);
+	background: none;
+	color: var(--ink);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+	justify-content: flex-start;
+}
+.desk-row:hover {
+	background: var(--hover);
+}
+.desk-row:focus-visible {
+	outline-offset: var(--focus-inset);
+}
+.desk-text {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-xs);
+	min-width: 0;
+	flex: 1;
+}
+.desk-line {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-sm);
+	min-width: 0;
+}
+.desk-name {
+	font-size: var(--text-meta);
+	font-weight: 600;
+	color: var(--ink-2);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.desk-when {
+	font-size: var(--text-meta);
+	color: var(--ink-3);
+	margin-left: auto;
+	white-space: nowrap;
+}
+.desk-title-line {
+	font-size: var(--text-body);
+	line-height: var(--leading-body);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.desk-summary {
+	font-size: var(--text-meta);
+	color: var(--ink-3);
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+.desk-row.failed .desk-summary {
+	color: var(--bad);
+}
+.desk-more {
+	margin: var(--space-xs) var(--space-sm) 0;
+	font-size: var(--text-meta);
+	justify-content: flex-start;
+}
+.desk-more:focus-visible {
+	outline-offset: var(--focus-inset);
+}
+/* ───────────────────── Running now (the sidebar's task count) ───────────────────── */
+.running-toggle {
+	width: 100%;
+	justify-content: flex-start;
+	padding: var(--space-xs) var(--space-md);
+	font-size: var(--text-meta);
+	color: var(--ink-2);
+}
+.running-toggle:focus-visible {
+	outline-offset: var(--focus-inset);
+}
+.running-now > [hidden] {
+	display: none;
+}
+.running-list {
+	padding: 0 var(--space-sm) var(--space-sm);
+	max-height: min(50vh, 24rem);
+	overflow-y: auto;
+}
+.running-item {
+	position: relative;
+}
+.running-item .desk-text {
+	padding-right: calc(var(--space-md) * 5);
+}
+.running-stop {
+	position: absolute;
+	top: var(--space-sm);
+	right: var(--space-sm);
+	font-size: var(--text-meta);
+}
+/* Waiting for the server: looks disabled but keeps the focus (aria-disabled, not disabled). */
+.running-stop[aria-disabled="true"] {
+	opacity: 0.45;
+	cursor: default;
+}
+.running-problem,
+.running-more {
+	margin: 0;
+	padding: 0 var(--space-sm);
+	font-size: var(--text-meta);
+	color: var(--ink-3);
+}
+.running-problem {
+	color: var(--bad);
+}
+@media (hover: none), (max-width: 767px) {
+	.running-toggle,
+	.running-stop {
+		min-height: 44px;
+	}
+	.running-stop {
+		top: var(--space-xs);
+	}
+}
+@media (prefers-reduced-motion: no-preference) {
+	.desk-section {
+		animation: fade-in 150ms var(--ease);
+	}
+}
+
+/* The focused card: a `.modal` with the card's own classes doing the security-relevant work. */
+.needs-you-dialog {
+	width: min(var(--dialog-wide), 100%);
+}
+.needs-you-dialog .approval-title {
+	font-size: inherit;
+	margin: 0;
+}
+.needs-you-dialog:focus,
+.needs-you-dialog .approval-title:focus {
+	outline: none;
+}
+.needs-you-dialog-head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+	margin-bottom: var(--space-md);
+}
+.needs-you-count {
+	font-size: var(--text-meta);
+	color: var(--ink-3);
+	text-align: center;
+}
+.needs-you-dialog-spacer {
+	flex: 1;
+}
+.needs-you-dialog-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-md);
+}
+.needs-you-who {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+	min-width: 0;
+}
+.needs-you-bot-name {
+	font-weight: 600;
+}
+.needs-you-snoozed-note {
+	font-size: var(--text-body);
+}
+.needs-you-decision {
+	font-size: var(--text-body);
+}
+.needs-you-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+	flex-wrap: wrap;
+}
+.needs-you-snooze-wrap {
+	position: relative;
+	display: inline-flex;
+}
+.needs-you-snooze-menu {
+	position: absolute;
+	bottom: calc(100% + var(--space-xs));
+	left: 0;
+	display: flex;
+	flex-direction: column;
+	min-width: var(--menu-min-width);
+	padding: var(--space-xs);
+	border-radius: var(--radius-card);
+	background: var(--raised);
+	border: var(--border-width) solid var(--line);
+	box-shadow: var(--shadow);
+}
+.needs-you-reply {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-sm);
+	border-top: var(--border-width) solid var(--line);
+	padding-top: var(--space-md);
+}
+.needs-you-reply-label {
+	font-size: var(--text-meta);
+}
+.needs-you-reply textarea {
+	width: 100%;
+	resize: vertical;
+	font: inherit;
+}
+.needs-you-reply-actions {
+	display: flex;
+	justify-content: flex-end;
+}

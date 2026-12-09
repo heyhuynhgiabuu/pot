@@ -1,0 +1,1354 @@
+/* ───────────────────────────── 6 · chat column ───────────────────────────── */
+
+.chat {
+	position: relative;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	background: var(--sheet);
+	border-radius: 16px;
+	overflow: hidden;
+	container: chat / inline-size;
+}
+
+.chat-drop-overlay {
+	position: absolute;
+	inset: 12px;
+	z-index: 15;
+	pointer-events: none;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: 2px dashed var(--accent);
+	border-radius: 14px;
+	background: color-mix(in srgb, var(--sheet) 88%, transparent);
+	backdrop-filter: blur(2px);
+}
+
+.chat-drop-card {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 16px;
+	border-radius: 999px;
+	background: var(--sheet);
+	border: 1px solid var(--line);
+	color: var(--ink);
+	font-size: 14px;
+	font-weight: 500;
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+}
+
+/* The only scroll area of the chat; the column inside is the one 760px reading column. */
+.transcript {
+	flex: 1;
+	overflow-y: auto;
+	padding: 20px 24px 24px;
+}
+
+.column {
+	max-width: 760px;
+	margin: 0 auto;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.older {
+	align-self: center;
+}
+
+.turn {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin-top: 16px;
+}
+
+.bubble-row {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.bubble-row.user {
+	align-items: flex-end;
+}
+
+.bubble-row.ask {
+	align-items: flex-start;
+}
+
+.bubble-label {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--ink-3);
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.bubble {
+	max-width: 80%;
+	border-radius: 16px;
+	padding: 8px 14px;
+	font-size: 15px;
+	line-height: 24px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.bubble.user {
+	background: var(--user-bubble);
+	border-bottom-right-radius: 6px;
+}
+
+/* The 1:1 chat tints the user's bubble with the open bot's own colour (Grok Bot): a wash of it over the sheet. A stored avatar
+   gives `accent-p<n>` (palette), a derived disc `accent-d<n>`; a group chat has no `.accent`, so its bubbles stay as they are.
+   Where color-mix is unknown the rule is dropped and the bubble keeps --user-bubble. The bot's own words are not a bubble. */
+.accent-p0 {
+	--accent: var(--pal-0);
+}
+
+.accent-p1 {
+	--accent: var(--pal-1);
+}
+
+.accent-p2 {
+	--accent: var(--pal-2);
+}
+
+.accent-p3 {
+	--accent: var(--pal-3);
+}
+
+.accent-p4 {
+	--accent: var(--pal-4);
+}
+
+.accent-p5 {
+	--accent: var(--pal-5);
+}
+
+.accent-p6 {
+	--accent: var(--pal-6);
+}
+
+.accent-p7 {
+	--accent: var(--pal-7);
+}
+
+.accent-p8 {
+	--accent: var(--pal-8);
+}
+
+.accent-p9 {
+	--accent: var(--pal-9);
+}
+
+.accent-p10 {
+	--accent: var(--pal-10);
+}
+
+.accent-p11 {
+	--accent: var(--pal-11);
+}
+
+.accent-d0 {
+	--accent: var(--av-0);
+}
+
+.accent-d1 {
+	--accent: var(--av-1);
+}
+
+.accent-d2 {
+	--accent: var(--av-2);
+}
+
+.accent-d3 {
+	--accent: var(--av-3);
+}
+
+.accent-d4 {
+	--accent: var(--av-4);
+}
+
+.accent-d5 {
+	--accent: var(--av-5);
+}
+
+.accent-d6 {
+	--accent: var(--av-6);
+}
+
+.accent-d7 {
+	--accent: var(--av-7);
+}
+
+:root[data-accent="2"] {
+	--fixed-accent: var(--pal-2);
+}
+:root[data-accent="3"] {
+	--fixed-accent: var(--pal-3);
+}
+:root[data-accent="5"] {
+	--fixed-accent: var(--pal-5);
+}
+:root[data-accent="6"] {
+	--fixed-accent: var(--pal-6);
+}
+:root[data-accent="7"] {
+	--fixed-accent: var(--pal-7);
+}
+:root[data-accent="8"] {
+	--fixed-accent: var(--pal-8);
+}
+:root[data-accent="9"] {
+	--fixed-accent: var(--pal-9);
+}
+
+.chat.accent .bubble.user {
+	background: color-mix(in srgb, var(--accent) var(--tint-amount), var(--sheet));
+}
+
+:root[data-accent]:not([data-accent="bot"]) .chat .bubble.user {
+	background: color-mix(in srgb, var(--fixed-accent) var(--tint-amount), var(--sheet));
+}
+
+.bubble.ask {
+	background: var(--sunken);
+	border-bottom-left-radius: 6px;
+}
+
+.ask-reply-card {
+	width: min(100%, 32rem);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--raised);
+}
+
+.ask-reply-card > summary {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	padding: 10px 12px;
+	border-radius: inherit;
+	font-size: 14px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.ask-reply-card > summary::after {
+	content: "";
+	width: 6px;
+	height: 6px;
+	margin-inline: auto 4px;
+	border-inline-end: 1.5px solid var(--ink-3);
+	border-block-end: 1.5px solid var(--ink-3);
+	transform: rotate(45deg);
+}
+
+.ask-reply-card[open] > summary::after {
+	transform: rotate(225deg);
+}
+
+.ask-reply-body {
+	padding: 0 12px 12px;
+	font-size: 14px;
+}
+
+.ask-reply-body > p {
+	margin: 0 0 8px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.ask-reply-body > a {
+	color: var(--link);
+	font-size: 13px;
+}
+
+/* A message's hover group (P3a; docs/design.md §6, Grok Bot screens 39–40): react, reply, "⋯". It floats BESIDE the
+   message, outside it, so revealing it never moves the text; CSS shows it on hover and on keyboard focus of the
+   message, and always on touch screens and narrow windows (no hover there). */
+.msg-inner {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-width: 80%;
+}
+
+/* The bot's answer is prose, not a bubble: it spans the column minus a stable 40px gutter on the right, where the
+   group floats. The row shrink-wraps (`fit-content`) up to that width, so a short answer keeps the group beside its
+   last line instead of far off at the column edge; a long one wraps exactly as before, so the group never reflows it. */
+.answer-row .msg-inner {
+	width: fit-content;
+	max-width: calc(100% - 40px);
+	align-items: flex-start;
+}
+
+.bubble-row.user .msg-inner {
+	align-items: flex-end;
+}
+
+.bubble-row.ask .msg-inner {
+	align-items: flex-start;
+}
+
+.msg-inner .bubble {
+	max-width: 100%;
+}
+
+/* The quoted block of a reply, shown as a chip above the user's bubble (Grok Bot screens 44-48): one line, cut with an
+   ellipsis. The full block still travels to the bot in the message text; this is only its face. */
+.quote-chip {
+	max-width: 100%;
+	overflow: hidden;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--raised);
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.msg-actions {
+	position: absolute;
+	/* At the message's bottom corner (Grok screens 39-40), so a short message keeps the group beside its last line. */
+	bottom: 0;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2px;
+	border-radius: 8px;
+	background: var(--sheet);
+	opacity: 0;
+	/* Hidden means not in the way either: an invisible strip must not swallow a click meant for the page. */
+	pointer-events: none;
+	transition: opacity 120ms var(--ease);
+}
+
+/* Revealed on the message (hover) and for a keyboard reader (focus anywhere inside it: the buttons take the focus).
+   The positioning rules below never set opacity or pointer-events, so their order against this one is free. */
+.msg-actions:focus-within,
+.msg:hover .msg-actions,
+.msg:focus-within .msg-actions {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+/* Right of the bot's answers (and of another bot's question), left of the user's own bubbles. */
+.msg-inner.bot .msg-actions,
+.msg-inner.ask .msg-actions {
+	left: 100%;
+	margin-left: 6px;
+}
+
+.msg-inner.user .msg-actions {
+	right: 100%;
+	margin-right: 6px;
+}
+
+button.msg-action {
+	position: relative;
+	min-width: 26px;
+	min-height: 26px;
+	padding: 4px;
+	border-radius: 6px;
+	color: var(--ink-3);
+}
+
+button.msg-action:hover:not(:disabled) {
+	color: var(--ink);
+	background: var(--hover);
+}
+
+/* No room beside the message in a narrow window, and no hover on a touch screen: the group is always there, in the flow
+   under the message (as the old copy button was always visible), so nothing appears or moves on a tap. */
+@media (hover: none), (max-width: 1023px) {
+	.msg-actions {
+		position: static;
+		margin: 0;
+		opacity: 1;
+		pointer-events: auto;
+		background: none;
+	}
+
+	/* The group is in the flow here: the answer takes the whole column back. */
+	.answer-row .msg-inner {
+		width: 100%;
+	}
+}
+
+/* A message's reactions, under its bubble (Grok Bot screen 40): "👍 1". A click takes the owner's reaction off. */
+.reaction-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+button.reaction-chip {
+	gap: 4px;
+	min-height: 24px;
+	padding: 2px 8px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--raised);
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+}
+
+button.reaction-chip:hover:not(:disabled) {
+	background: var(--hover);
+	color: var(--ink);
+}
+
+.chip-count {
+	font-variant-numeric: tabular-nums;
+}
+
+/* The files sent with a user message (docs/attach-files-plan.md): previewable images render inline (click opens the
+   app's lightbox, slice 9); other files stay a chip each opening in a new tab. */
+.attach-media {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+	margin-top: 6px;
+	max-width: 100%;
+}
+
+button.attach-image-btn {
+	display: inline-flex;
+	padding: 0;
+	border: 0;
+	border-radius: 16px;
+	background: transparent;
+	cursor: pointer;
+	line-height: 0;
+	max-width: 100%;
+}
+
+.attach-media.single > button.attach-image-btn {
+	max-width: min(280px, 100%);
+}
+
+.attach-image {
+	display: block;
+	border: 1px solid var(--line);
+	border-radius: 16px;
+	background: var(--raised);
+	object-fit: cover;
+	transition:
+		opacity 120ms var(--ease),
+		border-color 120ms var(--ease);
+}
+
+.attach-media.single .attach-image {
+	max-width: 100%;
+	max-height: 320px;
+	width: auto;
+	height: auto;
+}
+
+.attach-media:not(.single) .attach-image {
+	width: 120px;
+	height: 120px;
+}
+
+button.attach-image-btn:hover .attach-image {
+	opacity: 0.94;
+	border-color: var(--ink-3);
+}
+
+.attach-bubble-chips {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+	margin-top: 6px;
+}
+
+a.attach-chip,
+button.attach-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+	min-height: 24px;
+	padding: 2px 8px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--raised);
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+	text-decoration: none;
+}
+
+a.attach-chip:hover,
+button.attach-chip:hover {
+	background: var(--hover);
+	color: var(--ink);
+}
+
+/* The reaction picker (Grok Bot screen 40): one row of the five fixed emoji. */
+.menu.picker {
+	flex-direction: row;
+	min-width: 0;
+	gap: 2px;
+	padding: 6px;
+}
+
+button.picker-emoji {
+	min-width: 32px;
+	min-height: 32px;
+	padding: 4px;
+	border-radius: 6px;
+	font-size: 16px;
+	line-height: 20px;
+}
+
+button.picker-emoji:hover,
+button.picker-emoji:focus-visible {
+	background: var(--hover);
+}
+
+/* The answer is the page: plain prose, no bubble. */
+.answer {
+	font-size: 15px;
+	line-height: 24px;
+	overflow-wrap: anywhere;
+}
+
+/* The streaming answer is plain prose (no shimmer, owner decision 2026-11-22): a thin caret marks its live end. */
+.answer.partial .md > :last-child::after {
+	content: "";
+	display: inline-block;
+	width: 2px;
+	height: 1em;
+	margin-left: 2px;
+	vertical-align: -0.15em;
+	background: var(--ink-2);
+	animation: caret-blink 1.1s step-end infinite;
+}
+
+@keyframes caret-blink {
+	50% {
+		opacity: 0;
+	}
+}
+
+/* Choices in the bot's answer (docs/cards-design.md; docs/design.md §6): a raised sub-card under the text, like the reply
+   chip's family — the question, lettered rows, and for several picks a Done pill on the right. An answered card is frozen:
+   the rows are disabled and only the chosen ones keep full strength. Where color-mix is unknown the chosen row keeps the
+   sunken wash and its filled letter says which one it is. */
+.choices {
+	width: 420px;
+	max-width: 100%;
+	margin-top: 8px;
+	padding: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	border: 1px solid var(--line);
+	border-radius: 16px;
+	background: var(--raised);
+}
+
+.choices-question {
+	margin: 0;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 15px;
+	font-weight: 600;
+	line-height: 22px;
+	overflow-wrap: anywhere;
+}
+
+.choices-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.choice {
+	width: 100%;
+	justify-content: flex-start;
+	gap: 10px;
+	padding: 8px 10px;
+	border-radius: 12px;
+	background: var(--sunken);
+	font-size: 14px;
+	line-height: 20px;
+	text-align: left;
+}
+
+.choice:hover:not(:disabled) {
+	background: var(--selected);
+}
+
+.choice-letter {
+	flex: none;
+	width: 22px;
+	height: 22px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 6px;
+	background: var(--raised);
+	color: var(--ink-2);
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 16px;
+}
+
+.choice-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.choice.on {
+	background: color-mix(in srgb, var(--accent, var(--ink)) var(--tint-amount), var(--sheet));
+}
+
+.choice.on .choice-letter {
+	background: var(--ink);
+	color: var(--sheet);
+}
+
+.choices.answered .choice:disabled {
+	opacity: 0.6;
+}
+
+.choices.answered .choice.on:disabled {
+	opacity: 1;
+}
+
+.choices-foot {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+button.choices-done {
+	padding: 8px 20px;
+	border-radius: 999px;
+}
+
+/* The proposal of a new "what it does": the old text and the new one, long ones scroll inside their block. */
+.choices.proposal {
+	width: 520px;
+}
+
+.proposal-block {
+	padding: 8px 12px;
+	border-radius: 12px;
+	background: var(--sunken);
+}
+
+.proposal-block.old {
+	color: var(--ink-2);
+}
+
+.proposal-block.new {
+	background: color-mix(in srgb, var(--accent, var(--ink)) var(--tint-amount), var(--sheet));
+}
+
+.proposal-label {
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 16px;
+	color: var(--ink-2);
+}
+
+.proposal-block.new .proposal-label {
+	color: var(--ink);
+}
+
+.proposal-text {
+	margin: 4px 0 0;
+	max-height: 160px;
+	overflow: auto;
+	font-size: 14px;
+	line-height: 20px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.choices-problem {
+	margin: 0;
+	color: var(--bad);
+	font-size: 13px;
+	line-height: 18px;
+}
+
+/* A connect card for an app this install has not set up (web/src/CardView.tsx): no card and no button, one quiet line
+   with the muted apps icon, sized like the answered question card's line (.question-done). */
+.connect-note {
+	margin: 8px 0 0;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+	line-height: 20px;
+	overflow-wrap: anywhere;
+}
+
+.fold {
+	align-self: flex-start;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: calc(100% + 16px);
+	margin-left: -8px;
+	padding: 4px 10px 4px 8px;
+	border-radius: 8px;
+	justify-content: flex-start;
+	font-size: 13px;
+	line-height: 20px;
+	color: var(--ink-2);
+	text-align: left;
+}
+
+.fold:hover:not(:disabled) {
+	color: var(--ink);
+	background: var(--hover);
+}
+
+.fold-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.fold-meta {
+	flex: none;
+	color: var(--ink-3);
+	font-variant-numeric: tabular-nums;
+}
+
+.fold-chevron {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	color: var(--ink-3);
+}
+
+.fold:hover:not(:disabled) .fold-chevron {
+	color: var(--ink-2);
+}
+
+.turn-work {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.turn-work.scrollable {
+	box-sizing: border-box;
+	max-height: 240px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 10px 6px 10px 0;
+	scrollbar-width: thin;
+	scrollbar-color: var(--line) transparent;
+	-webkit-mask-image: linear-gradient(
+		to bottom,
+		transparent,
+		var(--ink) 14px,
+		var(--ink) calc(100% - 14px),
+		transparent
+	);
+	mask-image: linear-gradient(
+		to bottom,
+		transparent,
+		var(--ink) 14px,
+		var(--ink) calc(100% - 14px),
+		transparent
+	);
+}
+
+.turn-work.scrollable:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+	border-radius: 8px;
+}
+
+.turn-commentary {
+	color: var(--ink-2);
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.steps {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	font-size: 13px;
+	line-height: 20px;
+}
+
+.step-line {
+	display: flex;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 8px;
+	width: 100%;
+	text-align: left;
+	padding: 2px 0;
+	color: var(--ink-2);
+	min-width: 0;
+}
+
+/* Fixed 18px icon slot prevents layout shift across running, asked, done and error states. */
+.step-ico {
+	position: relative;
+	flex: none;
+	width: 18px;
+	height: 18px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--ink-3);
+}
+
+.step-glyph,
+.step-app-logo {
+	display: block;
+	flex: none;
+	transition: transform 180ms var(--ease);
+}
+
+.step-title {
+	color: var(--ink);
+	flex: 0 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+
+.step-detail {
+	color: var(--ink-3);
+	flex: 1 1 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+
+.step-note {
+	color: var(--ink-2);
+	padding-left: 26px;
+}
+
+.step.running .step-ico {
+	color: var(--ink);
+}
+
+.step.done .step-glyph,
+.step.done .step-app-logo {
+	animation: step-settle 180ms var(--ease) 1;
+}
+
+.step.asked .step-ico {
+	color: var(--attention);
+}
+
+.step.error .step-ico {
+	color: var(--bad);
+}
+
+.step.error .step-title {
+	color: var(--ink-2);
+}
+
+.step.running[data-primary="true"] .step-glyph,
+.step.running[data-primary="true"] .step-app-logo {
+	transform: scale(0.78);
+}
+
+.step.running[data-primary="true"] .step-ico::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: 50%;
+	border: 1.5px solid var(--line);
+	border-top-color: var(--ink);
+	border-right-color: var(--ink);
+	animation: step-orbit 1.1s linear infinite;
+	pointer-events: none;
+}
+
+.step.running:not([data-primary="true"]) .step-title {
+	background: linear-gradient(
+		90deg,
+		var(--ink-3) 0%,
+		var(--ink-3) 38%,
+		var(--ink) 50%,
+		var(--ink-3) 62%,
+		var(--ink-3) 100%
+	);
+	background-size: 240% 100%;
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+	animation: shimmer 1.8s linear infinite;
+}
+
+.step.asked[data-pending="true"] .step-ico::after {
+	content: "";
+	position: absolute;
+	top: 0;
+	right: 0;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--attention);
+	box-shadow: 0 0 0 1.5px var(--sheet);
+	pointer-events: none;
+}
+
+.step.asked[data-pending="true"] .step-ico::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	right: 0;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--attention);
+	animation: step-asked-halo 2.4s ease-out infinite;
+	pointer-events: none;
+}
+
+.step.asked[data-pending="true"] .step-note {
+	color: var(--attention);
+}
+
+@keyframes step-orbit {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@keyframes step-settle {
+	from {
+		opacity: 0.45;
+		transform: scale(0.92);
+	}
+	to {
+		opacity: 1;
+		transform: scale(1);
+	}
+}
+
+@keyframes step-asked-halo {
+	0% {
+		transform: scale(1);
+		opacity: 0.55;
+	}
+	70%,
+	100% {
+		transform: scale(2.6);
+		opacity: 0;
+	}
+}
+
+.stopped {
+	font-size: 13px;
+}
+
+/* Live status row: a quiet 12px line at fixed height. */
+.status-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 28px;
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+	font-variant-numeric: tabular-nums;
+}
+
+.status-row .muted {
+	color: var(--ink-3);
+}
+
+.live-status-label {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.room-status-avatars {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex: none;
+}
+
+.shimmer {
+	background: linear-gradient(
+		90deg,
+		var(--ink-3) 0%,
+		var(--ink-3) 40%,
+		var(--ink) 50%,
+		var(--ink-3) 60%,
+		var(--ink-3) 100%
+	);
+	background-size: 250% 100%;
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+	animation: shimmer 1.6s linear infinite;
+}
+
+button.copy {
+	position: relative;
+	color: var(--ink-3);
+	padding: 2px 6px;
+	font-size: 12px;
+	line-height: 16px;
+}
+
+button.copy:hover:not(:disabled) {
+	color: var(--ink);
+	background: var(--hover);
+}
+
+/* A tooltip label (the message group's icon buttons): plain words on hover and on keyboard focus. */
+.tip {
+	position: absolute;
+	right: 0;
+	bottom: calc(100% + 4px);
+	padding: 4px 8px;
+	border-radius: 6px;
+	background: var(--ink);
+	color: var(--sheet);
+	font-size: 12px;
+	line-height: 16px;
+	white-space: nowrap;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 120ms var(--ease);
+}
+
+.msg-action:hover .tip,
+.msg-action:focus-visible .tip {
+	opacity: 1;
+}
+
+.reset {
+	text-align: center;
+	color: var(--ink-3);
+	font-size: 12px;
+	line-height: 16px;
+	margin: 16px 0 0;
+}
+
+/* A routine's prompt: a quiet provenance line, not a bubble (the user did not write it). */
+.bubble-row.routine {
+	align-items: flex-start;
+}
+
+/* A line of the app itself ("Routine "Morning news" paused after 3 failed runs in a row."). */
+.notice {
+	color: var(--ink-2);
+	font-size: 13px;
+	line-height: 20px;
+	margin: 12px 0 0;
+	overflow-wrap: anywhere;
+}
+
+.job-card {
+	display: grid;
+	gap: 12px;
+	margin-top: 12px;
+	padding: 16px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	overflow-wrap: anywhere;
+}
+
+.job-card-head,
+.job-card-meta,
+.job-actions,
+.receipt-totals,
+.sidebar-jobs {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.job-card-head {
+	gap: 12px;
+}
+.job-card-icon {
+	display: grid;
+	place-items: center;
+	flex: 0 0 36px;
+	height: 36px;
+	border-radius: 10px;
+	background: var(--sunken);
+	color: var(--ink-2);
+}
+.job-card-head :is(h3, h4) {
+	font-size: 15px;
+	margin: 0 0 3px;
+}
+.job-card-meta,
+.job-checkins time {
+	font-size: 12px;
+	color: var(--ink-2);
+}
+.job-status {
+	display: inline-block;
+	background: var(--sunken);
+	border-radius: 999px;
+	padding: 1px 8px;
+	color: var(--ink-2);
+	font-size: 12px;
+	white-space: nowrap;
+}
+.job-status[data-status="running"] {
+	color: var(--link);
+}
+.job-status[data-status="needs-you"] {
+	color: var(--warn);
+}
+.job-status[data-status="done"] {
+	color: var(--ok);
+}
+.job-status[data-status="failed"] {
+	color: var(--bad);
+}
+.job-actions {
+	flex-wrap: wrap;
+}
+.job-actions .job-stop {
+	color: var(--bad);
+}
+.job-approval-jump {
+	justify-self: start;
+}
+.job-summary {
+	min-width: 0;
+}
+.job-card p {
+	margin: 0;
+	white-space: pre-wrap;
+}
+.job-checkins :is(h4, h5),
+.receipt-body :is(h4, h5),
+.jobs-group h3 {
+	color: var(--ink-2);
+	font-size: 12px;
+	margin: 0 0 4px;
+}
+.job-checkins ol,
+.job-transcript ol,
+.jobs-group ul,
+.receipt-body ul {
+	list-style: none;
+	padding: 0;
+	margin: 0;
+}
+.job-checkins li {
+	display: grid;
+	grid-template-columns: 64px minmax(0, 1fr);
+	gap: 8px;
+	font-size: 13px;
+}
+.job-follow-up,
+.receipt-body,
+.jobs-panel,
+.job-transcript ol {
+	display: grid;
+	gap: 8px;
+}
+.job-follow-up textarea {
+	width: 100%;
+	resize: vertical;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	padding: 8px;
+	background: var(--sheet);
+	color: var(--ink);
+	font: inherit;
+}
+.job-follow-up button {
+	justify-self: start;
+}
+.job-transcript {
+	max-height: 300px;
+	overflow: auto;
+	background: var(--sheet);
+	border-radius: 8px;
+	padding: 12px;
+}
+.job-transcript li {
+	font-size: 13px;
+}
+.work-receipt {
+	font-size: 13px;
+}
+.work-receipt > summary {
+	cursor: pointer;
+	color: var(--ink-2);
+}
+.receipt-body {
+	margin-top: 8px;
+	padding: 10px 12px;
+	border-radius: 8px;
+	background: var(--sunken);
+	overflow-wrap: anywhere;
+}
+.receipt-totals {
+	flex-wrap: wrap;
+	gap: 8px 24px;
+	margin: 0;
+}
+.receipt-totals dt {
+	color: var(--ink-2);
+	font-size: 12px;
+}
+.receipt-totals dd {
+	margin: 0;
+	font-variant-numeric: tabular-nums;
+	font-weight: 600;
+}
+.receipt-body :where(li + li) {
+	margin-top: 2px;
+}
+.jobs-panel {
+	gap: 16px;
+}
+.jobs-group :where(li + li) {
+	margin-top: 4px;
+}
+.jobs-group summary {
+	cursor: pointer;
+}
+:where(.jobs-group summary) .jobs-row {
+	display: inline-flex;
+	vertical-align: middle;
+	width: calc(100% - 20px);
+}
+.jobs-link {
+	width: 100%;
+	text-align: start;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	color: var(--ink);
+	padding: 8px;
+}
+.jobs-link:hover {
+	background: var(--hover);
+}
+.jobs-row {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+}
+.jobs-row strong {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.sidebar-jobs {
+	padding: 4px 14px;
+	font-size: 12px;
+	color: var(--ink-2);
+}
+.rail .sidebar-jobs {
+	flex-direction: column;
+	gap: 2px;
+}
+
+/* Empty chat (docs/design.md §8) */
+.empty-chat {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	text-align: center;
+	gap: 8px;
+	padding: 12vh 0 0;
+}
+
+.empty-chat h2 {
+	font-size: 17px;
+	line-height: 24px;
+	font-weight: 600;
+	margin-top: 4px;
+}
+
+.empty-chat p {
+	color: var(--ink-2);
+	max-width: 32em;
+}
+
+.starters {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+	margin-top: 12px;
+}
+
+button.chip-button {
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	padding: 6px 14px;
+}
+
+button.chip-button:hover:not(:disabled) {
+	background: var(--hover);
+}
+
+.skeletons {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	margin-top: 16px;
+}
+
+.skeletons .bubble-sk {
+	height: 40px;
+	width: 45%;
+	align-self: flex-end;
+	border-radius: 16px;
+}
+
+/* Touch (moved home from touch.css, cascade-checked): on a touch screen the message actions are finger-sized too
+   (44px), so a tap lands on the one it aimed at — three 26px actions in a row are easy to miss with a thumb. */
+@media (hover: none), (max-width: 767px) {
+	button.msg-action {
+		min-width: 44px;
+		min-height: 44px;
+	}
+}

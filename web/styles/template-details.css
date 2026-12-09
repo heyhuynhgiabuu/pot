@@ -1,0 +1,91 @@
+/* The template details dialog (docs/share-plan.md D5, D12; TemplateDetails.tsx): the look and the name on top, the
+   byline under it, then one "Context" block whose instructions scroll and whose memories are plain lines. The warning is
+   the last thing before the buttons, so "Add bot" is read right after it. */
+.template-dialog {
+	width: min(560px, 100%);
+}
+
+.template-head {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin-bottom: 12px;
+}
+
+.template-heading {
+	min-width: 0;
+	flex: 1;
+}
+
+.template-heading .field {
+	margin: 0;
+}
+
+.template-description {
+	margin-bottom: 12px;
+	overflow-wrap: anywhere;
+}
+
+.template-section-title {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--ink-2);
+	margin-bottom: 4px;
+}
+
+.template-section {
+	padding: 12px;
+	background: var(--sunken);
+	border-radius: 12px;
+}
+
+.template-section h4:first-of-type {
+	margin-top: 0;
+}
+
+/* The full role, read-only and scrollable: the person must be able to read every line before they add the bot. */
+.template-text {
+	max-height: 200px;
+	overflow-y: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font: inherit;
+}
+
+.template-memories {
+	margin: 0;
+	padding-left: 18px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	overflow-wrap: anywhere;
+}
+
+.template-warning {
+	margin: 12px 0 0;
+	color: var(--ink-2);
+}
+
+/* The import's provenance marker ("Unverified template") and the plain lines listing what was tightened. */
+.template-provenance {
+	margin: 8px 0 0;
+	padding: 12px;
+	background: var(--sunken);
+	border-radius: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	overflow-wrap: anywhere;
+}
+
+.template-unverified {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--ink-2);
+}
+
+.template-provenance p {
+	color: var(--ink-2);
+}

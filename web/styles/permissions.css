@@ -1,0 +1,371 @@
+/* Settings › Permissions (M3b): compact Grok-style approvals menu, rule rows, app link, collapsible How it works, waiting, and log. */
+.perm-card-row {
+	flex-wrap: nowrap;
+}
+
+.perm-card-copy {
+	min-width: 0;
+	flex: 1 1 auto;
+}
+
+.setting-group .perm-card-title {
+	padding: 0;
+	font-size: 14px;
+	line-height: 20px;
+	font-weight: 500;
+	color: var(--ink);
+}
+
+.perm-mode-wrap {
+	position: relative;
+}
+
+.perm-add-btn {
+	font-size: 13px;
+	line-height: 20px;
+	font-weight: 500;
+	white-space: nowrap;
+	flex: none;
+}
+
+.perm-mode-btn,
+.perm-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 32px;
+	padding: 6px 12px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	font-size: 13px;
+	line-height: 20px;
+	font-weight: 500;
+	white-space: nowrap;
+	flex: none;
+}
+
+.perm-mode-btn:hover:not(:disabled),
+.perm-btn:hover:not(:disabled) {
+	background: var(--hover);
+}
+
+.perm-mode-btn.quiet {
+	border: 0;
+	background: transparent;
+	padding: 4px 8px;
+	color: var(--ink-2);
+	font-weight: 400;
+}
+
+.perm-mode-btn.quiet:hover:not(:disabled) {
+	background: var(--hover);
+	color: var(--ink);
+}
+
+.perm-mode-menu {
+	position: absolute;
+	top: calc(100% + 6px);
+	right: 0;
+	z-index: 20;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 196px;
+	max-width: min(260px, calc(100vw - 48px));
+	padding: 4px;
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	box-shadow: var(--shadow);
+}
+
+.perm-mode-menu.align-left {
+	left: 0;
+	right: auto;
+}
+
+.perm-mode-menu:focus {
+	outline: none;
+}
+
+.perm-mode-option {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	width: 100%;
+	padding: 8px 10px;
+	border-radius: 8px;
+	font-size: 13px;
+	line-height: 20px;
+	text-align: left;
+}
+
+.perm-mode-option:hover {
+	background: var(--hover);
+}
+
+.perm-mode-option:focus-visible {
+	background: var(--hover);
+	outline-offset: -2px;
+}
+
+.perm-mode-option[aria-checked="true"] {
+	background: var(--selected);
+	font-weight: 500;
+}
+
+.perm-mode-hint {
+	padding: 0 4px;
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.perm-rule-section {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 4px;
+}
+
+.perm-rule-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+}
+
+.perm-rule-copy {
+	min-width: 0;
+	flex: 1 1 auto;
+}
+
+.perm-rule-title {
+	font-size: 14px;
+	line-height: 20px;
+	font-weight: 500;
+	color: var(--ink);
+}
+
+.perm-rule-caveat {
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.perm-rule-list {
+	margin-top: 4px;
+}
+
+.perm-how {
+	padding: 0 4px;
+}
+
+.perm-how summary {
+	width: fit-content;
+	cursor: pointer;
+	font-size: 13px;
+	line-height: 20px;
+	font-weight: 500;
+	color: var(--ink-2);
+	padding: 4px 2px;
+	border-radius: 6px;
+}
+
+.perm-how summary:hover {
+	color: var(--ink);
+}
+
+.perm-how-body {
+	margin-top: 8px;
+}
+
+.perm-rules {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin: 0;
+	padding: 8px 0 8px 20px;
+	font-size: 14px;
+	line-height: 20px;
+}
+
+.perm-hint {
+	padding-bottom: 8px;
+}
+
+.perm-skeleton {
+	min-height: 48px;
+}
+
+.perm-list {
+	display: flex;
+	flex-direction: column;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.perm-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px 16px;
+	min-height: 48px;
+	padding: 8px 0;
+	border-top: 1px solid var(--line);
+}
+
+.perm-row:first-child {
+	border-top: 0;
+}
+
+.perm-main {
+	display: flex;
+	flex: 1 1 16rem;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.perm-bot {
+	font-size: 14px;
+	line-height: 20px;
+	font-weight: 500;
+}
+
+.perm-request {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+	overflow-wrap: anywhere;
+}
+
+.perm-actions {
+	display: flex;
+	gap: 8px;
+}
+
+.perm-status {
+	font-size: 13px;
+	line-height: 18px;
+	font-weight: 500;
+}
+
+.perm-status.allowed {
+	color: var(--ok);
+}
+
+.perm-status.denied {
+	color: var(--bad);
+}
+
+.perm-status.expired,
+.perm-status.cancelled {
+	color: var(--ink-2);
+}
+
+.perm-when {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-3);
+}
+
+.perm-problem {
+	flex-basis: 100%;
+}
+
+.perm-pick {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 0;
+	font-size: 13px;
+	color: var(--ink-2);
+}
+/* The Autonomy dial (docs/autonomy-design.md): three named stops as native radios, the preview lists under them. */
+.autonomy-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-sm);
+	padding: var(--space-md);
+}
+.autonomy-stops {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-xs);
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-width: 0;
+}
+.autonomy-stop {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-sm);
+	padding: var(--space-sm);
+	border-radius: var(--radius-field);
+	cursor: pointer;
+}
+.autonomy-stop.chosen {
+	outline: 1px solid var(--line);
+}
+.autonomy-stop-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.autonomy-stop-label {
+	font-weight: 500;
+}
+.autonomy-actions {
+	display: flex;
+	gap: var(--space-sm);
+}
+.autonomy-confirm {
+	margin: 0;
+	font-size: var(--text-body);
+}
+.autonomy-status {
+	margin: 0;
+}
+.autonomy-lists {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-md);
+	padding-top: var(--space-sm);
+	border-top: 1px solid var(--line);
+}
+.autonomy-list-title {
+	display: flex;
+	align-items: center;
+	gap: var(--space-xs);
+	margin: 0 0 var(--space-xs);
+	font-size: var(--text-body);
+	font-weight: 500;
+}
+.autonomy-list ul {
+	margin: 0;
+	padding-left: var(--space-md);
+	font-size: var(--text-body);
+	color: var(--ink-2);
+}
+/* end Settings › Permissions */
+
+/* Touch (moved home from touch.css, cascade-checked): the permission controls are finger-sized (44px) where the
+   pointer is a thumb. */
+@media (hover: none), (max-width: 767px) {
+	.perm-mode-btn,
+	.perm-btn,
+	.perm-add-btn,
+	.perm-mode-option {
+		min-width: 44px;
+		min-height: 44px;
+	}
+	.autonomy-stop {
+		min-height: 44px;
+	}
+	.autonomy-actions > button {
+		min-height: 44px;
+	}
+}
