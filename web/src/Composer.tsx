@@ -59,7 +59,7 @@ import { loadSendKey, shouldSend } from "./send-key.ts";
 import type { AttachmentDto } from "./state.ts";
 import { stopLine } from "./stop-line.ts";
 import type { ReplyTarget } from "./Timeline.tsx";
-import type { VoiceSessionHandle, VoiceSessionState } from "./voice-session.ts";
+import type { MediaStreamLike, VoiceSessionHandle, VoiceSessionState } from "./voice-session.ts";
 
 const VoiceRunner = lazy(() =>
 	import("./VoiceRunner.tsx").then((mod) => ({ default: mod.VoiceRunner })),
@@ -261,6 +261,31 @@ export function Composer(
 	const [voiceState, setVoiceState] = useState<VoiceSessionState>("idle");
 	const [liveOpen, setLiveOpen] = useState(false);
 	const voiceSession = useRef<VoiceSessionHandle | undefined>(undefined);
+	const voiceStreamPromise = useRef<Promise<MediaStreamLike> | undefined>(undefined);
+	const releasePendingVoiceStream = (): void => {
+		const pending = voiceStreamPromise.current;
+		voiceStreamPromise.current = undefined;
+		if (!pending) return;
+		void pending.then(
+			(stream) => {
+				for (const track of stream.getTracks()) track.stop();
+			},
+			() => {},
+		);
+	};
+	useEffect(() => {
+		return () => {
+			const pending = voiceStreamPromise.current;
+			voiceStreamPromise.current = undefined;
+			if (!pending) return;
+			void pending.then(
+				(stream) => {
+					for (const track of stream.getTracks()) track.stop();
+				},
+				() => {},
+			);
+		};
+	}, []);
 	const [ctxInfo, setCtxInfo] = useState<BotContextInfo | undefined>();
 	const [quotaOpen, setQuotaOpen] = useState(false);
 	const ringBtn = useRef<HTMLButtonElement>(null);
@@ -286,12 +311,34 @@ export function Composer(
 
 	const toggleVoice = (): void => {
 		if (voiceActive) {
-			voiceSession.current?.stop();
+			if (voiceSession.current) {
+				voiceSession.current.stop();
+			} else {
+				releasePendingVoiceStream();
+				setVoiceActive(false);
+				setVoiceState("idle");
+			}
 			return;
 		}
 		if (sending) return;
 		setLiveOpen(false);
 		setError(undefined);
+		if (typeof window !== "undefined" && window.isSecureContext === false) {
+			setError(tr("Microphone access requires HTTPS (for example via Tailscale Serve)."));
+			return;
+		}
+		// Request microphone permission synchronously inside the click gesture so Safari/iOS does not drop activation
+		// while the lazy VoiceRunner chunk and /api/voice status fetch settle.
+		if (
+			typeof navigator !== "undefined" &&
+			typeof navigator.mediaDevices?.getUserMedia === "function" &&
+			typeof MediaRecorder !== "undefined"
+		) {
+			releasePendingVoiceStream();
+			const pending = navigator.mediaDevices.getUserMedia({ audio: true });
+			void pending.catch(() => {});
+			voiceStreamPromise.current = pending;
+		}
 		setVoiceActive(true);
 	};
 	// The files picked for this message (a bot's chat only) and the "+" menu's anchor.
@@ -377,6 +424,7 @@ export function Composer(
 	};
 
 	const submit = async (): Promise<void> => {
+		releasePendingVoiceStream();
 		if (voiceSession.current) {
 			voiceSession.current.stop();
 			voiceSession.current = undefined;
@@ -803,6 +851,7 @@ export function Composer(
 						draft={text}
 						caret={caret}
 						sessionRef={voiceSession}
+						streamPromiseRef={voiceStreamPromise}
 						onUpdate={(nextText, nextCaret) => {
 							pending.current = nextCaret;
 							onText(nextText);
@@ -966,6 +1015,7 @@ export function Composer(
 							title={tr("Live voice")}
 							disabled={sending}
 							onClick={() => {
+								releasePendingVoiceStream();
 								voiceSession.current?.cancel();
 								setVoiceActive(false);
 								setLiveOpen((open) => !open);

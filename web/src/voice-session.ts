@@ -2,7 +2,12 @@
 // one-click Antigravity-style inline voice input — streams live dictation straight into the composer textarea
 // (or records a voice memo to POST /api/voice/transcribe when a server STT engine is chosen / Web Speech is absent).
 import { api, UnauthorizedError, type VoiceStatusInfo } from "./api.ts";
-import { insertTranscript, loadVoiceLang, speechRecognitionLang } from "./voice.ts";
+import {
+	insertTranscript,
+	isSafariUserAgent,
+	loadVoiceLang,
+	speechRecognitionLang,
+} from "./voice.ts";
 
 export type VoiceSessionState = "idle" | "recording" | "transcribing";
 
@@ -36,7 +41,8 @@ type SpeechRecognitionLike = {
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
-type MediaStreamLike = {
+/** Minimal MediaStream surface needed by voice memo recording and track cleanup. */
+export type MediaStreamLike = {
 	getTracks(): { stop(): void }[];
 };
 
@@ -44,6 +50,7 @@ type MediaRecorderLike = {
 	readonly state: string;
 	readonly mimeType: string;
 	ondataavailable: ((event: { data?: Blob }) => void) | null;
+	onerror?: (() => void) | null;
 	onstop: (() => void) | null;
 	start(): void;
 	stop(): void;
@@ -56,6 +63,7 @@ type MediaRecorderCtor = {
 
 type BrowserVoiceGlobals = {
 	window?: {
+		isSecureContext?: boolean;
 		SpeechRecognition?: SpeechRecognitionCtor;
 		webkitSpeechRecognition?: SpeechRecognitionCtor;
 	};
@@ -96,6 +104,49 @@ function pickRecorderMime(Ctor: MediaRecorderCtor): string | undefined {
 	return undefined;
 }
 
+/** Decide whether to record a server voice memo, use browser Web Speech, or report unsupported. */
+export function selectVoiceMode(options: {
+	status?: VoiceStatusInfo;
+	hasSpeechRecognition: boolean;
+	hasMediaRecorder: boolean;
+	isSafari: boolean;
+}): "server" | "browser" | "unsupported" {
+	const { status, hasSpeechRecognition, hasMediaRecorder, isSafari } = options;
+	const explicitServerEngine =
+		status !== undefined &&
+		status.engine !== "auto" &&
+		status.engine !== "browser" &&
+		status.available.some((item) => item.id === status.engine);
+	// Safari's webkitSpeechRecognition often stalls or drops audio (especially in iOS PWA / over Tailscale),
+	// so prefer MediaRecorder + server STT whenever any backend is configured under `auto`.
+	const safariAutoServerEngine =
+		isSafari && status !== undefined && status.engine === "auto" && status.available.length > 0;
+	const fallbackServerEngine =
+		!hasSpeechRecognition &&
+		status !== undefined &&
+		status.engine !== "browser" &&
+		status.available.length > 0;
+	if (
+		hasMediaRecorder &&
+		(explicitServerEngine || safariAutoServerEngine || fallbackServerEngine)
+	) {
+		return "server";
+	}
+	if (hasSpeechRecognition) return "browser";
+	return "unsupported";
+}
+
+/** Safely stop every track on a pre-acquired microphone stream promise so mic indicators never leak. */
+export function releaseStreamPromise(promise: Promise<MediaStreamLike> | undefined): void {
+	if (!promise) return;
+	void promise.then(
+		(stream) => {
+			for (const track of stream.getTracks()) track.stop();
+		},
+		() => {},
+	);
+}
+
 /**
  * Start a one-click voice session. Streams live speech directly into the composer via `onUpdate`
  * (when Web Speech API is used) or records audio for server transcription via `POST /api/voice/transcribe`.
@@ -109,14 +160,32 @@ export async function startVoiceSession(options: {
 	onUnauthorized: () => void;
 	/** Optional override for tests so they don't hit network. */
 	status?: VoiceStatusInfo;
+	/** Optional microphone stream acquired synchronously inside the click handler (preserves Safari user gesture). */
+	streamPromise?: Promise<MediaStreamLike>;
+	/** Optional abort signal to cancel cleanly while awaiting status or mic permission. */
+	signal?: AbortSignal;
+	/** Optional override for Safari detection (tests). */
+	isSafari?: boolean;
 }): Promise<VoiceSessionHandle> {
+	if (browserGlobals().window?.isSecureContext === false) {
+		releaseStreamPromise(options.streamPromise);
+		options.onError("Microphone access requires HTTPS (for example via Tailscale Serve).");
+		options.onState("idle");
+		return { stop() {}, cancel() {} };
+	}
+
 	const lang = loadVoiceLang();
 	let status = options.status;
 	if (!status) {
 		try {
 			status = await api.voiceStatus();
 		} catch (cause) {
+			if (options.signal?.aborted) {
+				releaseStreamPromise(options.streamPromise);
+				return { stop() {}, cancel() {} };
+			}
 			if (cause instanceof UnauthorizedError) {
+				releaseStreamPromise(options.streamPromise);
 				options.onUnauthorized();
 				options.onState("idle");
 				return { stop() {}, cancel() {} };
@@ -125,26 +194,31 @@ export async function startVoiceSession(options: {
 		}
 	}
 
+	if (options.signal?.aborted) {
+		releaseStreamPromise(options.streamPromise);
+		return { stop() {}, cancel() {} };
+	}
+
 	const SpeechCtor = getSpeechRecognition();
 	const RecorderCtor = getMediaRecorder();
-	const explicitServerEngine =
-		status !== undefined &&
-		status.engine !== "auto" &&
-		status.engine !== "browser" &&
-		status.available.some((item) => item.id === status.engine);
-	const fallbackServerEngine =
-		!SpeechCtor &&
-		status !== undefined &&
-		status.engine !== "browser" &&
-		status.available.length > 0;
-	const useServerMemo =
-		RecorderCtor !== undefined && (explicitServerEngine || fallbackServerEngine);
+	const safari = options.isSafari ?? isSafariUserAgent();
+	const mode = selectVoiceMode({
+		status,
+		hasSpeechRecognition: SpeechCtor !== undefined,
+		hasMediaRecorder: RecorderCtor !== undefined,
+		isSafari: safari,
+	});
 
-	if (useServerMemo && RecorderCtor) {
-		return startServerMemoSession({ ...options, RecorderCtor, lang });
+	if (mode === "server" && RecorderCtor) {
+		return startServerMemoSession({
+			...options,
+			RecorderCtor,
+			lang,
+		});
 	}
-	if (SpeechCtor) {
-		return startLiveDictationSession({ ...options, Ctor: SpeechCtor, lang });
+	releaseStreamPromise(options.streamPromise);
+	if (mode === "browser" && SpeechCtor) {
+		return startLiveDictationSession({ ...options, Ctor: SpeechCtor, lang, isSafari: safari });
 	}
 	options.onError(
 		"Voice input is not supported in this browser. Connect Groq, OpenAI, or Gemini in Settings › AI accounts to record voice memos.",
@@ -158,6 +232,7 @@ function startLiveDictationSession(options: {
 	draft: string;
 	caret: number;
 	lang: ReturnType<typeof loadVoiceLang>;
+	isSafari: boolean;
 	onUpdate: (nextText: string, nextCaret: number) => void;
 	onState: (state: VoiceSessionState) => void;
 	onError: (message: string) => void;
@@ -166,11 +241,14 @@ function startLiveDictationSession(options: {
 	const baseCaret = options.caret;
 	const rec = new options.Ctor();
 	rec.lang = speechRecognitionLang(options.lang);
-	rec.continuous = true;
+	rec.continuous = !options.isSafari;
 	rec.interimResults = true;
 
 	let finalized = "";
 	let ended = false;
+	let gotTranscript = false;
+	let stoppedByUser = false;
+	let reportedError = false;
 
 	const finish = () => {
 		if (ended) return;
@@ -194,6 +272,7 @@ function startLiveDictationSession(options: {
 		}
 		const combined = `${finalized} ${interim}`.trim();
 		if (combined) {
+			gotTranscript = true;
 			const next = insertTranscript(baseDraft, baseCaret, combined);
 			options.onUpdate(next.text, next.caret);
 		}
@@ -202,14 +281,24 @@ function startLiveDictationSession(options: {
 	rec.onerror = (event) => {
 		const code = event.error ?? "error";
 		if (code === "not-allowed" || code === "service-not-allowed") {
+			reportedError = true;
 			options.onError("Microphone access was denied. Allow microphone permission in your browser.");
+		} else if (code === "audio-capture") {
+			reportedError = true;
+			options.onError("No microphone was detected. Check microphone permission and input device.");
 		} else if (code !== "aborted" && code !== "no-speech") {
+			reportedError = true;
 			options.onError(`Voice input stopped (${code}).`);
 		}
 		finish();
 	};
 
 	rec.onend = () => {
+		if (options.isSafari && !stoppedByUser && !reportedError && !gotTranscript) {
+			options.onError(
+				"Safari speech recognition stopped without hearing audio. Enable Dictation in system settings, or connect Groq, OpenAI, or Gemini for voice memos.",
+			);
+		}
 		finish();
 	};
 
@@ -217,6 +306,7 @@ function startLiveDictationSession(options: {
 		rec.start();
 		options.onState("recording");
 	} catch (cause) {
+		reportedError = true;
 		options.onError(cause instanceof Error ? cause.message : "Could not start voice input.");
 		finish();
 		return { stop() {}, cancel() {} };
@@ -225,6 +315,7 @@ function startLiveDictationSession(options: {
 	return {
 		stop() {
 			if (ended) return;
+			stoppedByUser = true;
 			try {
 				rec.stop();
 			} catch {
@@ -233,6 +324,7 @@ function startLiveDictationSession(options: {
 		},
 		cancel() {
 			if (ended) return;
+			stoppedByUser = true;
 			try {
 				rec.abort();
 			} catch {
@@ -248,23 +340,30 @@ async function startServerMemoSession(options: {
 	draft: string;
 	caret: number;
 	lang: ReturnType<typeof loadVoiceLang>;
+	streamPromise?: Promise<MediaStreamLike>;
+	signal?: AbortSignal;
 	onUpdate: (nextText: string, nextCaret: number) => void;
 	onState: (state: VoiceSessionState) => void;
 	onError: (message: string) => void;
 	onUnauthorized: () => void;
 }): Promise<VoiceSessionHandle> {
 	const getUserMedia = browserGlobals().navigator?.mediaDevices?.getUserMedia;
-	if (!getUserMedia) {
+	const pendingStream =
+		options.streamPromise ??
+		getUserMedia?.call(browserGlobals().navigator?.mediaDevices, { audio: true });
+	if (!pendingStream) {
 		options.onError("Could not access the microphone.");
 		options.onState("idle");
 		return { stop() {}, cancel() {} };
 	}
 	let stream: MediaStreamLike;
 	try {
-		stream = await getUserMedia.call(browserGlobals().navigator?.mediaDevices, { audio: true });
+		stream = await pendingStream;
 	} catch (cause) {
+		if (options.signal?.aborted) return { stop() {}, cancel() {} };
 		options.onError(
-			cause instanceof Error && cause.name === "NotAllowedError"
+			cause instanceof Error &&
+				(cause.name === "NotAllowedError" || cause.name === "PermissionDeniedError")
 				? "Microphone access was denied. Allow microphone permission in your browser."
 				: "Could not access the microphone.",
 		);
@@ -272,24 +371,46 @@ async function startServerMemoSession(options: {
 		return { stop() {}, cancel() {} };
 	}
 
-	const chunks: Blob[] = [];
-	const mimeType = pickRecorderMime(options.RecorderCtor);
-	const recorder = mimeType
-		? new options.RecorderCtor(stream, { mimeType })
-		: new options.RecorderCtor(stream);
-	let cancelled = false;
-
 	const releaseStream = () => {
 		for (const track of stream.getTracks()) track.stop();
 	};
+
+	if (options.signal?.aborted) {
+		releaseStream();
+		return { stop() {}, cancel() {} };
+	}
+
+	const chunks: Blob[] = [];
+	const mimeType = pickRecorderMime(options.RecorderCtor);
+	let recorder: MediaRecorderLike;
+	try {
+		recorder = mimeType
+			? new options.RecorderCtor(stream, { mimeType })
+			: new options.RecorderCtor(stream);
+	} catch {
+		recorder = new options.RecorderCtor(stream);
+	}
+	let cancelled = false;
 
 	recorder.ondataavailable = (event) => {
 		if (event.data && event.data.size > 0) chunks.push(event.data);
 	};
 
+	recorder.onerror = () => {
+		cancelled = true;
+		releaseStream();
+		options.onError("Could not record audio. Check microphone permission and try again.");
+		options.onState("idle");
+	};
+
 	recorder.onstop = () => {
 		releaseStream();
-		if (cancelled || chunks.length === 0) {
+		if (cancelled) {
+			options.onState("idle");
+			return;
+		}
+		if (chunks.length === 0) {
+			options.onError("No audio was captured. Check microphone permission and try again.");
 			options.onState("idle");
 			return;
 		}
@@ -312,7 +433,14 @@ async function startServerMemoSession(options: {
 			});
 	};
 
-	recorder.start();
+	try {
+		recorder.start();
+	} catch (cause) {
+		releaseStream();
+		options.onError(cause instanceof Error ? cause.message : "Could not record audio.");
+		options.onState("idle");
+		return { stop() {}, cancel() {} };
+	}
 	options.onState("recording");
 
 	return {

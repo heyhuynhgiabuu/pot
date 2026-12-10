@@ -66,3 +66,14 @@ export function formatVoiceDuration(seconds: number): string {
 	const secs = total % 60;
 	return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
 }
+
+/**
+ * True on macOS Safari, iOS Safari, and iOS Home Screen PWA webviews, where `webkitSpeechRecognition`
+ * is unreliable with `continuous = true` and mic permissions require synchronous click activation.
+ */
+export function isSafariUserAgent(userAgent?: string): boolean {
+	const ua = userAgent ?? (typeof navigator !== "undefined" ? navigator.userAgent : "");
+	if (!ua || !/AppleWebKit/i.test(ua)) return false;
+	if (/Chrome|Chromium|CriOS|Edg|EdgiOS|OPR|OPiOS|FxiOS|Firefox|Android/i.test(ua)) return false;
+	return /Safari/i.test(ua) || /iPhone|iPad|iPod/i.test(ua);
+}

@@ -10,6 +10,7 @@ import { build } from "esbuild";
 import {
 	formatVoiceDuration,
 	insertTranscript,
+	isSafariUserAgent,
 	loadVoiceLang,
 	saveVoiceLang,
 	speechRecognitionLang,
@@ -24,7 +25,11 @@ import {
 	downsampleToPcm16,
 	normalizeAudioLevel,
 } from "../../web/src/voice-live-audio.ts";
-import { startVoiceSession, type VoiceSessionState } from "../../web/src/voice-session.ts";
+import {
+	selectVoiceMode,
+	startVoiceSession,
+	type VoiceSessionState,
+} from "../../web/src/voice-session.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -384,5 +389,248 @@ export function render() {
 		assert.doesNotMatch(html, /\sstyle=/i);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("isSafariUserAgent and selectVoiceMode prefer server STT on Safari under auto", () => {
+	const macSafari =
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15";
+	const iosSafari =
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1";
+	const iosPwa =
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+	const macChrome =
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+	const iosChrome =
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.0.0 Mobile/15E148 Safari/604.1";
+	const firefox =
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0";
+
+	assert.equal(isSafariUserAgent(macSafari), true);
+	assert.equal(isSafariUserAgent(iosSafari), true);
+	assert.equal(isSafariUserAgent(iosPwa), true);
+	assert.equal(isSafariUserAgent(macChrome), false);
+	assert.equal(isSafariUserAgent(iosChrome), false);
+	assert.equal(isSafariUserAgent(firefox), false);
+
+	const withServer = {
+		engine: "auto" as const,
+		available: [
+			{
+				id: "openai" as const,
+				label: "OpenAI",
+				kind: "cloud" as const,
+				model: "gpt-4o-mini-transcribe",
+			},
+		],
+		recommended: "openai" as const,
+		maxBytes: 1024,
+	};
+	const noServer = {
+		engine: "auto" as const,
+		available: [],
+		recommended: "browser" as const,
+		maxBytes: 1024,
+	};
+
+	assert.equal(
+		selectVoiceMode({
+			status: withServer,
+			hasSpeechRecognition: true,
+			hasMediaRecorder: true,
+			isSafari: true,
+		}),
+		"server",
+	);
+	assert.equal(
+		selectVoiceMode({
+			status: withServer,
+			hasSpeechRecognition: true,
+			hasMediaRecorder: true,
+			isSafari: false,
+		}),
+		"browser",
+	);
+	assert.equal(
+		selectVoiceMode({
+			status: noServer,
+			hasSpeechRecognition: true,
+			hasMediaRecorder: true,
+			isSafari: true,
+		}),
+		"browser",
+	);
+	assert.equal(
+		selectVoiceMode({
+			status: { ...withServer, engine: "browser" },
+			hasSpeechRecognition: true,
+			hasMediaRecorder: true,
+			isSafari: true,
+		}),
+		"browser",
+	);
+});
+
+test("startVoiceSession reuses pre-acquired streamPromise on Safari, releases tracks on abort/browser mode, and reports HTTPS or empty audio clearly", async () => {
+	const g = globalThis as { window?: unknown; MediaRecorder?: unknown; navigator?: unknown };
+	const prevWindow = g.window;
+	const prevRecorder = g.MediaRecorder;
+	const prevNav = g.navigator;
+
+	try {
+		// 1. Non-secure context reports HTTPS error and releases stream.
+		let stoppedNonSecure = 0;
+		const errors1: string[] = [];
+		g.window = { isSecureContext: false };
+		await startVoiceSession({
+			draft: "",
+			caret: 0,
+			streamPromise: Promise.resolve({
+				getTracks: () => [
+					{
+						stop: () => {
+							stoppedNonSecure += 1;
+						},
+					},
+				],
+			}),
+			status: { engine: "auto", available: [], recommended: "browser", maxBytes: 1024 },
+			onUpdate: () => {},
+			onState: () => {},
+			onError: (msg) => errors1.push(msg),
+			onUnauthorized: () => {},
+		});
+		await Promise.resolve();
+		assert.equal(stoppedNonSecure, 1);
+		assert.match(errors1[0] ?? "", /requires HTTPS/i);
+
+		// 2. Safari + server STT reuses streamPromise without calling getUserMedia again and reports empty capture.
+		let getUserMediaCalls = 0;
+		let tracksStopped = 0;
+		let startedMime: string | undefined;
+		class FakeRecorder {
+			static isTypeSupported = (mime: string) => mime === "audio/mp4";
+			state = "inactive";
+			mimeType: string;
+			ondataavailable: ((e: { data?: Blob }) => void) | null = null;
+			onerror: (() => void) | null = null;
+			onstop: (() => void) | null = null;
+			constructor(_stream: unknown, opts?: { mimeType?: string }) {
+				this.mimeType = opts?.mimeType ?? "";
+				startedMime = this.mimeType;
+			}
+			start() {
+				this.state = "recording";
+			}
+			stop() {
+				this.state = "inactive";
+				this.onstop?.();
+			}
+		}
+		g.window = { isSecureContext: true, webkitSpeechRecognition: class {} };
+		g.MediaRecorder = FakeRecorder;
+		Object.defineProperty(globalThis, "navigator", {
+			configurable: true,
+			value: {
+				language: "en-US",
+				mediaDevices: {
+					getUserMedia: async () => {
+						getUserMediaCalls += 1;
+						return { getTracks: () => [] };
+					},
+				},
+			},
+		});
+
+		const states2: VoiceSessionState[] = [];
+		const errors2: string[] = [];
+		const handle = await startVoiceSession({
+			draft: "",
+			caret: 0,
+			isSafari: true,
+			streamPromise: Promise.resolve({
+				getTracks: () => [
+					{
+						stop: () => {
+							tracksStopped += 1;
+						},
+					},
+				],
+			}),
+			status: {
+				engine: "auto",
+				available: [
+					{ id: "openai", label: "OpenAI", kind: "cloud", model: "gpt-4o-mini-transcribe" },
+				],
+				recommended: "openai",
+				maxBytes: 1024,
+			},
+			onUpdate: () => {},
+			onState: (s) => states2.push(s),
+			onError: (msg) => errors2.push(msg),
+			onUnauthorized: () => {},
+		});
+		assert.equal(getUserMediaCalls, 0, "must reuse pre-acquired streamPromise");
+		assert.equal(startedMime, "audio/mp4");
+		assert.deepEqual(states2, ["recording"]);
+		handle.stop();
+		assert.equal(tracksStopped, 1);
+		assert.match(errors2[0] ?? "", /No audio was captured/i);
+
+		// 3. Safari browser dictation sets continuous = false, releases unused streamPromise, and reports silent onend.
+		let safariRec: { continuous: boolean; onend: (() => void) | null } | undefined;
+		class FakeSafariSpeech {
+			lang = "";
+			continuous = true;
+			interimResults = false;
+			onresult = null;
+			onerror = null;
+			onend: (() => void) | null = null;
+			constructor() {
+				safariRec = this;
+			}
+			start() {}
+			stop() {}
+			abort() {}
+		}
+		let unusedStopped = 0;
+		const errors3: string[] = [];
+		g.window = { isSecureContext: true, webkitSpeechRecognition: FakeSafariSpeech };
+		await startVoiceSession({
+			draft: "",
+			caret: 0,
+			isSafari: true,
+			streamPromise: Promise.resolve({
+				getTracks: () => [
+					{
+						stop: () => {
+							unusedStopped += 1;
+						},
+					},
+				],
+			}),
+			status: { engine: "auto", available: [], recommended: "browser", maxBytes: 1024 },
+			onUpdate: () => {},
+			onState: () => {},
+			onError: (msg) => errors3.push(msg),
+			onUnauthorized: () => {},
+		});
+		await Promise.resolve();
+		assert.equal(
+			unusedStopped,
+			1,
+			"unused streamPromise must be stopped in browser dictation mode",
+		);
+		assert.equal(safariRec?.continuous, false, "Safari Web Speech must set continuous = false");
+		safariRec?.onend?.();
+		assert.match(errors3[0] ?? "", /Safari speech recognition stopped without hearing audio/i);
+	} finally {
+		if (prevWindow === undefined) delete g.window;
+		else g.window = prevWindow;
+		if (prevRecorder === undefined) delete g.MediaRecorder;
+		else g.MediaRecorder = prevRecorder;
+		if (prevNav !== undefined) {
+			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+		}
 	}
 });
