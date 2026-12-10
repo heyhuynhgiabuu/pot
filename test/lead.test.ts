@@ -72,7 +72,9 @@ test("lead section: only the primary bot gets it, byte-identical across turns, b
 			assert.equal(settled.status, "done");
 		}
 		assert.equal(seen.length, 3);
-		for (const sections of seen) {
+		const seen0Keys = Object.keys(seen[0] ?? {});
+		assert.equal(seen0Keys.at(-1), "instructions", `baseline instructions last: ${seen0Keys}`);
+		for (const [index, sections] of seen.entries()) {
 			assert.equal(sections.lead, `<lead>\n${LEAD_TEXT}\n</lead>`);
 			assert.equal(sections.lead, seen[0]?.lead); // byte-identical across requests and turns
 			const keys = Object.keys(sections);
@@ -84,7 +86,15 @@ test("lead section: only the primary bot gets it, byte-identical across turns, b
 			if (at("memory") >= 0) assert.ok(at("lead") < at("memory"), `lead before memory: ${keys}`); // absent until a note exists
 			assert.ok(at("lead") < at("team"), `lead before team: ${keys}`);
 			assert.ok(at("instructions") > at("lead"), `instructions after lead: ${keys}`);
-			assert.equal(at("instructions"), keys.length - 1, `instructions last: ${keys}`);
+			if (index > 0) {
+				// pi-durable 1.9.0 appends sections appearing mid-session instead of rebuilding the prompt, preserving the prefix cache.
+				assert.deepEqual(
+					keys.slice(0, seen0Keys.length),
+					seen0Keys,
+					`cached prefix preserved: ${keys}`,
+				);
+				assert.equal(keys.at(-1), "memory", `mid-session memory appended: ${keys}`);
+			}
 			assert.ok(
 				sections.instructions?.includes(DEFAULT_PRIMARY_ROLE),
 				"the stored role still renders",
