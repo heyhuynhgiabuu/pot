@@ -31,6 +31,7 @@ import {
 	listBots,
 	PrimaryBotError,
 	setBotAllowHosts,
+	updateBot,
 } from "../src/core/bots.ts";
 import { CliSession } from "../src/core/cli-session.ts";
 import { fileCredentialStore } from "../src/core/credentials.ts";
@@ -699,6 +700,44 @@ test("DELETE /api/bots/:slug when files cannot be moved at all: a clear error na
 			assert.equal((await h.post("/api/bots", { slug: "scout", role: "Again." })).status, 409);
 		} finally {
 			unblock();
+		}
+	});
+});
+
+test("deleteBot clears computer, provenance, and roleBefore so recreating the same slug starts clean", async () => {
+	await withDataDir(async (dataDir) => {
+		const bot = await openFauxBot(dataDir);
+		try {
+			await createBot(bot.harness, {
+				slug: "imported",
+				name: "Imported",
+				role: "Old role.",
+				computer: "ask",
+				provenance: {
+					source: "link",
+					origin: "https://bots.example.com",
+					importedAt: 1234,
+					verified: false,
+				},
+			});
+			await updateBot(bot.harness, "imported", { role: "Updated role.", roleCard: 10 });
+			const before = await botBySlug(bot.harness, "imported");
+			assert.equal(before?.computer, "ask");
+			assert.equal(before?.provenance?.source, "link");
+			assert.deepEqual(before?.roleBefore, { "10": "Old role." });
+
+			await deleteBot(bot, "imported");
+			await createBot(bot.harness, { slug: "imported", name: "Fresh", role: "Fresh role." });
+			const after = await botBySlug(bot.harness, "imported");
+			assert.equal(
+				after?.computer,
+				undefined,
+				"computer rule must not leak across delete/recreate",
+			);
+			assert.equal(after?.provenance, undefined, "provenance must not leak across delete/recreate");
+			assert.equal(after?.roleBefore, undefined, "roleBefore must not leak across delete/recreate");
+		} finally {
+			await bot.close();
 		}
 	});
 });

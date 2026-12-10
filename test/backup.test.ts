@@ -428,3 +428,45 @@ test("pot.sh backup and restore CLI works end-to-end with POT_BACKUP_PASSPHRASE"
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("restoreBackup rolls back preRestoreDir to targetDir if the final swap rename fails", async () => {
+	const root = makeTempDir("pibot-backup-rollback-");
+	const dataDir = path.join(root, "data");
+	const backupDir = path.join(root, "snap");
+	const targetDir = path.join(root, "target");
+
+	const bot = await openFauxBot(dataDir);
+	await bot.close();
+	await createBackup({ dataDir, destDir: backupDir });
+
+	mkdirSync(path.join(targetDir, "workspace"), { recursive: true });
+	writeFileSync(path.join(targetDir, "workspace", "keep.txt"), "original-user-data");
+
+	try {
+		const { renameSync } = await import("node:fs");
+		let renameCalls = 0;
+		await assert.rejects(
+			() =>
+				restoreBackup({
+					backupDir,
+					targetDir,
+					force: true,
+					rename: (from, to) => {
+						renameCalls += 1;
+						// Call 1 moves targetDir -> preRestoreDir; fail Call 2 (stageDir -> targetDir); allow Call 3 (rollback).
+						if (renameCalls === 2) throw new Error("simulated EXDEV swap failure");
+						renameSync(from, to);
+					},
+				}),
+			/simulated EXDEV swap failure/,
+		);
+		assert.equal(renameCalls, 3, "should have rolled back preRestoreDir -> targetDir");
+		assert.equal(
+			readFileSync(path.join(targetDir, "workspace", "keep.txt"), "utf8"),
+			"original-user-data",
+			"original targetDir must be restored intact after failed swap",
+		);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

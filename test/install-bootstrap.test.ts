@@ -155,6 +155,53 @@ test("bootstrap.sh clones from local repo, installs executable pot shim, support
 		assert.notEqual(badDir.code, 0);
 		assert.match(badDir.stderr, /not an empty directory or a Pot git checkout/);
 		assert.equal(readFileSync(path.join(occupied, "important.txt"), "utf8"), "do not touch");
+
+		// 6. Relative paths are canonicalized in the shim, and runtime PI_BOT_DATA overrides the shim's default.
+		const relBase = path.join(temp, "rel-base");
+		const otherCwd = path.join(temp, "other-cwd");
+		mkdirSync(relBase, { recursive: true });
+		mkdirSync(otherCwd, { recursive: true });
+		const relBoot = spawnSync("sh", [path.resolve("scripts/bootstrap.sh")], {
+			cwd: relBase,
+			encoding: "utf8",
+			env: {
+				...process.env,
+				PI_BOT_REPO: `file://${seed}`,
+				PI_BOT_HOME: "./pot-rel",
+				PI_BOT_BIN_DIR: "./bin-rel",
+				PI_BOT_DATA: "./data-rel",
+				PI_BOT_SKIP_INSTALL: "1",
+			},
+		});
+		assert.equal(relBoot.status, 0, `${relBoot.stdout}\n${relBoot.stderr}`);
+		const relShim = path.join(relBase, "bin-rel", "pot");
+		assert.equal(existsSync(relShim), true);
+		const cleanEnv = { ...process.env };
+		delete cleanEnv.PI_BOT_HOME;
+		delete cleanEnv.PI_BOT_DATA;
+		// Running shim from another cwd uses canonicalized absolute PI_BOT_HOME & PI_BOT_DATA.
+		const fromOther = spawnSync(relShim, ["service", "install", "--dry-run"], {
+			cwd: otherCwd,
+			encoding: "utf8",
+			env: cleanEnv,
+		});
+		assert.equal(fromOther.status, 0, fromOther.stderr);
+		assert.ok(
+			fromOther.stdout.includes(path.join(relBase, "data-rel", "state", "server.log")),
+			`expected canonical PI_BOT_DATA in output:\n${fromOther.stdout}`,
+		);
+		// Runtime PI_BOT_DATA override wins over the shim's default.
+		const overrideData = path.join(temp, "override-data");
+		const overridden = spawnSync(relShim, ["service", "install", "--dry-run"], {
+			cwd: otherCwd,
+			encoding: "utf8",
+			env: { ...cleanEnv, PI_BOT_DATA: overrideData },
+		});
+		assert.equal(overridden.status, 0, overridden.stderr);
+		assert.ok(
+			overridden.stdout.includes(path.join(overrideData, "state", "server.log")),
+			`expected runtime PI_BOT_DATA override in output:\n${overridden.stdout}`,
+		);
 	} finally {
 		rmSync(temp, { recursive: true, force: true });
 	}

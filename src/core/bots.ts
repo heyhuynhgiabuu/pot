@@ -234,6 +234,29 @@ export const BOT_NAME_MAX = 120;
 /** What the registry stores: strict JSON has no `undefined`, so "inherit" is `null`. */
 type BotDocValue = Omit<BotRecord, "allowHosts"> & { allowHosts: string[] | null };
 
+/** Compile-time exhaustiveness table: every `BotDocValue` field must be explicitly kept, reset, or deleted in `deleteLocked`. */
+const _BOT_DOC_DELETE_POLICY: Record<keyof BotDocValue, "keep" | "reset" | "delete"> = {
+	slug: "keep",
+	name: "reset",
+	role: "reset",
+	responsibility: "delete",
+	conversationId: "reset",
+	createdAt: "reset",
+	allowHosts: "reset",
+	computer: "delete",
+	pinnedAt: "delete",
+	hidden: "delete",
+	avatar: "delete",
+	avatarImage: "delete",
+	pins: "delete",
+	notify: "delete",
+	roomConversations: "delete",
+	connectors: "delete",
+	roleBefore: "delete",
+	provenance: "delete",
+};
+void _BOT_DOC_DELETE_POLICY;
+
 type Binding = { slug: string };
 type BotIndex = { slugs: string[] };
 
@@ -1557,6 +1580,9 @@ async function deleteLocked(bot: BotHarness, slug: string): Promise<DeletedBot> 
 		delete entry.roomConversations;
 		delete entry.connectors;
 		delete entry.responsibility;
+		delete entry.computer;
+		delete entry.provenance;
+		delete entry.roleBefore;
 		const index = await tx.doc(BotIndexDoc);
 		const at = index.slugs.indexOf(slug);
 		if (at >= 0) index.slugs.splice(at, 1);

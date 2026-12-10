@@ -270,13 +270,13 @@ export const LAUNCHER_MARKER = /pi-bot-launcher: (?:ready|ended before ready) (\
 /** How long vm.close() may take during launcher teardown before the launcher force-exits. */
 export const CLOSE_TIMEOUT_MS = 5_000;
 
-/** Process start time (`ps -o lstart=`), the identity that tells a reused pid from the holder. */
-export function processStartTime(pid: number): string | null {
+/** Process start time (`ps -o lstart=` in UTC by default), the identity that tells a reused pid from the holder. */
+export function processStartTime(pid: number, utc = true): string | null {
 	try {
 		const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
 			encoding: "utf8",
 			timeout: 2_000, // a hung ps must not freeze the server (the status route calls this); timeout → null
-			env: { ...process.env, LC_ALL: "C" },
+			env: utc ? { ...process.env, LC_ALL: "C", TZ: "UTC" } : { ...process.env, LC_ALL: "C" },
 			stdio: ["ignore", "pipe", "ignore"],
 		}).trim();
 		return out || null;
@@ -285,7 +285,7 @@ export function processStartTime(pid: number): string | null {
 	}
 }
 
-type LockInfo = { pid: number; startedAt: string };
+type LockInfo = { pid: number; startedAt: string; tz?: string };
 
 /** An unparseable lock file younger than this may still be mid-write by a foreign writer. */
 const LOCK_GARBAGE_GRACE_MS = 2_000;
@@ -306,7 +306,11 @@ function parseLock(raw: string): LockInfo | null {
 			(value.pid as number) > 0 &&
 			typeof value.startedAt === "string"
 		) {
-			return { pid: value.pid as number, startedAt: value.startedAt };
+			return {
+				pid: value.pid as number,
+				startedAt: value.startedAt,
+				...(typeof value.tz === "string" ? { tz: value.tz } : {}),
+			};
 		}
 	} catch {
 		// Not JSON: unparseable.
@@ -318,8 +322,14 @@ function parseLock(raw: string): LockInfo | null {
 function holderLive(info: LockInfo): boolean {
 	if (!pidAlive(info.pid)) return false;
 	if (!info.startedAt) return true;
-	const now = processStartTime(info.pid);
-	return now === null || now === info.startedAt;
+	const utcNow = processStartTime(info.pid, true);
+	if (utcNow === null || utcNow === info.startedAt) return true;
+	// Legacy pre-UTC lock (no `tz` field): fall back once to local TZ so an in-place upgrade never steals a live lock.
+	if (info.tz === undefined) {
+		const localNow = processStartTime(info.pid, false);
+		return localNow === null || localNow === info.startedAt;
+	}
+	return false;
 }
 
 /**
@@ -342,8 +352,15 @@ export async function acquireDiskLock(
 	const guardPath = `${lockPath}.takeover`;
 	mkdirSync(path.dirname(disk), { recursive: true, mode: 0o700 });
 	chmodSync(path.dirname(disk), 0o700);
-	const mine = `${JSON.stringify({ pid: process.pid, startedAt: processStartTime(process.pid) ?? "" })}\n`;
-	const deadline = Date.now() + waitMs;
+	const mine = `${JSON.stringify({ pid: process.pid, startedAt: processStartTime(process.pid, true) ?? "", tz: "UTC" })}\n`;
+	const startedAt = Date.now();
+	const deadline = startedAt + waitMs;
+	// Even with waitMs=0, give an active stale-lock takeover up to 500ms so racing contenders observe the winner's live lock
+	// instead of busy-spinning or throwing "unknown process".
+	const takeoverDeadline = Math.max(
+		deadline,
+		startedAt + Math.min(waitMs || 500, LOCK_GUARD_STALE_MS),
+	);
 	const sleep = () => new Promise((resolve) => setTimeout(resolve, pollMs));
 	let heldBy = "an unknown process";
 	for (;;) {
@@ -377,11 +394,21 @@ export async function acquireDiskLock(
 		}
 		const info = parseLock(raw);
 		const stale = info ? !holderLive(info) : ageMs >= LOCK_GARBAGE_GRACE_MS;
+		heldBy = stale
+			? info
+				? `stale lock from pid ${info.pid}`
+				: "a stale lock"
+			: info
+				? `live pid ${info.pid}`
+				: "a writer that has not finished the lock file";
 		if (stale) {
-			takeOverStale(lockPath, guardPath, raw);
+			const outcome = takeOverStale(lockPath, guardPath, raw);
+			if (outcome === "busy") {
+				if (Date.now() >= takeoverDeadline) break;
+				await sleep();
+			}
 			continue;
 		}
-		heldBy = info ? `live pid ${info.pid}` : "a writer that has not finished the lock file";
 		if (Date.now() >= deadline) break;
 		await sleep();
 	}
@@ -408,7 +435,11 @@ export function diskLockHeld(disk: string): boolean {
 }
 
 /** Remove the stale lock we saw (`seen`), serialized so that only one taker deletes it. */
-export function takeOverStale(lockPath: string, guardPath: string, seen: string): void {
+export function takeOverStale(
+	lockPath: string,
+	guardPath: string,
+	seen: string,
+): "removed" | "replaced" | "busy" {
 	try {
 		mkdirSync(guardPath);
 	} catch (error) {
@@ -420,13 +451,20 @@ export function takeOverStale(lockPath: string, guardPath: string, seen: string)
 		} catch {
 			// Gone meanwhile.
 		}
-		return; // another taker is at work; the caller re-reads the lock
+		return "busy"; // another taker is at work; caller waits briefly before re-reading
 	}
 	try {
 		// Re-check under the guard: only delete the exact stale lock we saw, never a fresh one.
-		if (readFileSync(lockPath, "utf8") === seen) rmSync(lockPath, { force: true });
-	} catch {
-		// Already gone.
+		let current: string;
+		try {
+			current = readFileSync(lockPath, "utf8");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return "removed";
+			throw error;
+		}
+		if (current !== seen) return "replaced";
+		rmSync(lockPath, { force: true });
+		return "removed";
 	} finally {
 		rmSync(guardPath, { recursive: true, force: true });
 	}

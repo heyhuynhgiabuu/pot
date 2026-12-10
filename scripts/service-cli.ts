@@ -13,6 +13,19 @@ import {
 	serviceFilePath,
 	serviceLogPath,
 } from "../src/core/service-files.ts";
+import { publicBaseUrl } from "../src/web/config.ts";
+
+const FORWARDED_NON_SECRET_ENV = [
+	"PI_BOT_ALLOW_REMOTE",
+	"PI_BOT_ALLOWED_HOSTS",
+	"PI_BOT_PUBLIC_HOST",
+	"PI_BOT_PUBLIC_PORT",
+	"PI_BOT_PUBLIC_TRUST_PROXY",
+	"PI_BOT_TAILSCALE_PATH",
+	"PI_BOT_SANDBOX",
+	"PI_BOT_SANDBOX_VMM",
+	"PI_BOT_ALLOW_HOSTS",
+] as const;
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -51,6 +64,21 @@ const dataDir = path.resolve(process.env.PI_BOT_DATA || path.join(REPO_ROOT, "da
 if (sub === "install") {
 	const portRaw = process.env.PI_BOT_PORT;
 	const parsedPort = portRaw !== undefined && /^\d+$/.test(portRaw) ? Number(portRaw) : undefined;
+	const extraEnv: Record<string, string> = {};
+	for (const key of FORWARDED_NON_SECRET_ENV) {
+		const raw = process.env[key]?.trim();
+		if (raw) extraEnv[key] = raw;
+	}
+	if (process.env.PI_BOT_PUBLIC_URL?.trim()) {
+		const cleanPublic = publicBaseUrl(process.env);
+		if (!cleanPublic) {
+			console.error(
+				"Error: PI_BOT_PUBLIC_URL must be an absolute http(s) URL without query or fragment.",
+			);
+			process.exit(1);
+		}
+		extraEnv.PI_BOT_PUBLIC_URL = cleanPublic;
+	}
 	const result = installServiceFiles({
 		platform,
 		homeDir,
@@ -62,6 +90,7 @@ if (sub === "install") {
 			pathEnv: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
 			...(process.env.PI_BOT_HOST ? { host: process.env.PI_BOT_HOST } : {}),
 			...(parsedPort !== undefined ? { port: parsedPort } : {}),
+			...(Object.keys(extraEnv).length > 0 ? { extraEnv } : {}),
 		},
 	});
 	if (dryRun) {
@@ -86,23 +115,30 @@ if (sub === "install") {
 		const loaded = runCommand("launchctl", ["load", "-w", result.filePath]);
 		if (loaded.ok) {
 			console.log("Started Pot background service (launchd).");
-		} else {
-			console.error("Could not load LaunchAgent automatically. Load it manually with:");
-			console.error(`  launchctl load -w ${JSON.stringify(result.filePath)}`);
+			process.exit(0);
 		}
-	} else {
-		runCommand("systemctl", ["--user", "daemon-reload"]);
-		const enabled = runCommand("systemctl", ["--user", "enable", "--now", SYSTEMD_UNIT]);
-		if (enabled.ok) {
-			console.log("Started Pot background service (systemd --user).");
-		} else {
-			console.error("Could not enable systemd --user service automatically. Run manually:");
-			console.error(
-				`  systemctl --user daemon-reload && systemctl --user enable --now ${SYSTEMD_UNIT}`,
-			);
-		}
+		if (loaded.stderr) console.error(loaded.stderr);
+		console.error("Could not load LaunchAgent automatically. Load it manually with:");
+		console.error(`  launchctl load -w ${JSON.stringify(result.filePath)}`);
+		process.exit(1);
 	}
-	process.exit(0);
+	const reloaded = runCommand("systemctl", ["--user", "daemon-reload"]);
+	const enabled = reloaded.ok
+		? runCommand("systemctl", ["--user", "enable", SYSTEMD_UNIT])
+		: reloaded;
+	const restarted = enabled.ok
+		? runCommand("systemctl", ["--user", "restart", SYSTEMD_UNIT])
+		: enabled;
+	if (restarted.ok) {
+		console.log("Started Pot background service (systemd --user).");
+		process.exit(0);
+	}
+	if (restarted.stderr) console.error(restarted.stderr);
+	console.error("Could not enable/restart systemd --user service automatically. Run manually:");
+	console.error(
+		`  systemctl --user daemon-reload && systemctl --user enable ${SYSTEMD_UNIT} && systemctl --user restart ${SYSTEMD_UNIT}`,
+	);
+	process.exit(1);
 }
 
 if (sub === "uninstall") {

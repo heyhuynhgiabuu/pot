@@ -111,6 +111,8 @@ export type RestoreOptions = {
 	skipSecrets?: boolean;
 	passphrase?: string;
 	now?: () => number;
+	/** Injectable rename function for rollback testing; defaults to `fs.renameSync`. */
+	rename?: (from: string, to: string) => void;
 };
 
 /** Summary returned by `restoreBackup`. */
@@ -212,9 +214,17 @@ export async function createBackup(options: BackupOptions): Promise<BackupResult
 			const src = path.join(srcStateDir, fileName);
 			if (!isRegularContainedFile(src, dataRealRoot)) continue;
 			const dst = path.join(stageStateDir, fileName);
-			copyFileSync(src, dst);
-			chmodSync(dst, 0o600);
-			files.push(`state/${fileName}`);
+			try {
+				copyFileSync(src, dst);
+				chmodSync(dst, 0o600);
+				files.push(`state/${fileName}`);
+			} catch (error) {
+				if (isEnoent(error)) {
+					rmSync(dst, { force: true });
+					continue;
+				}
+				throw error;
+			}
 		}
 
 		const srcUsageDir = path.join(srcStateDir, "usage");
@@ -232,7 +242,7 @@ export async function createBackup(options: BackupOptions): Promise<BackupResult
 
 		const srcEgressDir = path.join(srcStateDir, "egress");
 		if (existsSync(srcEgressDir) && isContainedDirectory(srcEgressDir, dataRealRoot)) {
-			for (const entry of readdirSync(srcEgressDir, { withFileTypes: true })) {
+			for (const entry of readdirSafe(srcEgressDir)) {
 				if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
 				const botEgressSrc = path.join(srcEgressDir, entry.name);
 				if (!isContainedDirectory(botEgressSrc, dataRealRoot)) continue;
@@ -242,9 +252,17 @@ export async function createBackup(options: BackupOptions): Promise<BackupResult
 					const dstDir = path.join(stageStateDir, "egress", entry.name);
 					mkdirSync(dstDir, { recursive: true, mode: 0o700 });
 					const dst = path.join(dstDir, grantFile);
-					copyFileSync(src, dst);
-					chmodSync(dst, 0o600);
-					files.push(`state/egress/${entry.name}/${grantFile}`);
+					try {
+						copyFileSync(src, dst);
+						chmodSync(dst, 0o600);
+						files.push(`state/egress/${entry.name}/${grantFile}`);
+					} catch (error) {
+						if (isEnoent(error)) {
+							rmSync(dst, { force: true });
+							continue;
+						}
+						throw error;
+					}
 				}
 			}
 		}
@@ -252,7 +270,7 @@ export async function createBackup(options: BackupOptions): Promise<BackupResult
 		let backedUpVmRuns = false;
 		const srcVmDir = path.join(srcStateDir, "vm");
 		if (existsSync(srcVmDir) && isContainedDirectory(srcVmDir, dataRealRoot)) {
-			for (const entry of readdirSync(srcVmDir, { withFileTypes: true })) {
+			for (const entry of readdirSafe(srcVmDir)) {
 				if (!entry.name.endsWith(".raw.runs")) continue;
 				if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
 				const runsSrc = path.join(srcVmDir, entry.name);
@@ -270,7 +288,7 @@ export async function createBackup(options: BackupOptions): Promise<BackupResult
 				);
 				files.push(...stats.files);
 				skippedSymlinks += stats.skippedSymlinks;
-				backedUpVmRuns = true;
+				if (stats.files.length > 0) backedUpVmRuns = true;
 			}
 		}
 
@@ -315,6 +333,7 @@ export async function restoreBackup(options: RestoreOptions): Promise<RestoreRes
 	const force = options.force === true;
 	const skipSecrets = options.skipSecrets === true;
 	const now = options.now ?? Date.now;
+	const rename = options.rename ?? renameSync;
 
 	const manifest = readAndValidateManifest(backupDir);
 	const backupRealRoot = realpathSync(backupDir);
@@ -405,13 +424,29 @@ export async function restoreBackup(options: RestoreOptions): Promise<RestoreRes
 					targetParent,
 					`${path.basename(targetDir)}.pre-restore-${stamp}-${randomBytes(3).toString("hex")}`,
 				);
-				renameSync(targetDir, preRestoreDir);
+				rename(targetDir, preRestoreDir);
 			} else {
 				rmSync(targetDir, { recursive: true, force: true });
 			}
 		}
 
-		renameSync(stageDir, targetDir);
+		try {
+			rename(stageDir, targetDir);
+		} catch (swapError) {
+			if (preRestoreDir && existsSync(preRestoreDir) && !existsSync(targetDir)) {
+				try {
+					rename(preRestoreDir, targetDir);
+				} catch (rollbackError) {
+					const swapMsg = swapError instanceof Error ? swapError.message : String(swapError);
+					const rollMsg =
+						rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+					throw new Error(
+						`Restore swap failed (${swapMsg}) and rollback failed (${rollMsg}). Your previous data directory is preserved at: ${preRestoreDir}`,
+					);
+				}
+			}
+			throw swapError;
+		}
 
 		const notices: string[] = [];
 		if (!restoredSecrets) {
@@ -569,19 +604,29 @@ function collectSecretEntries(srcStateDir: string, dataRealRoot: string): Secret
 	for (const fileName of STATE_SECRET_FILES) {
 		const src = path.join(srcStateDir, fileName);
 		if (!isRegularContainedFile(src, dataRealRoot)) continue;
-		entries.push({
-			relPath: `state/${fileName}`,
-			dataBase64: readFileSync(src).toString("base64"),
-		});
+		try {
+			entries.push({
+				relPath: `state/${fileName}`,
+				dataBase64: readFileSync(src).toString("base64"),
+			});
+		} catch (error) {
+			if (isEnoent(error)) continue;
+			throw error;
+		}
 	}
 	for (const dirName of STATE_SECRET_DIRS) {
 		const srcDir = path.join(srcStateDir, dirName);
 		if (!existsSync(srcDir) || !isContainedDirectory(srcDir, dataRealRoot)) continue;
 		walkFilesSafe(srcDir, dataRealRoot, `state/${dirName}`, (absPath, relPath) => {
-			entries.push({
-				relPath,
-				dataBase64: readFileSync(absPath).toString("base64"),
-			});
+			try {
+				entries.push({
+					relPath,
+					dataBase64: readFileSync(absPath).toString("base64"),
+				});
+			} catch (error) {
+				if (isEnoent(error)) return;
+				throw error;
+			}
 		});
 	}
 	entries.sort((a, b) => a.relPath.localeCompare(b.relPath));
@@ -668,6 +713,19 @@ function decryptSecrets(rawJson: string, passphrase: string): SecretEntry[] {
 	return payload.files;
 }
 
+function isEnoent(error: unknown): boolean {
+	return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+}
+
+function readdirSafe(dirPath: string) {
+	try {
+		return readdirSync(dirPath, { withFileTypes: true });
+	} catch (error) {
+		if (isEnoent(error)) return [];
+		throw error;
+	}
+}
+
 function copyTreeSafe(
 	srcDir: string,
 	dstDir: string,
@@ -678,16 +736,28 @@ function copyTreeSafe(
 	const files: string[] = [];
 	let skippedSymlinks = 0;
 
+	try {
+		lstatSync(srcDir);
+	} catch (error) {
+		if (isEnoent(error)) return { files, skippedSymlinks: 0 };
+		throw error;
+	}
 	if (!isContainedDirectory(srcDir, realRoot)) {
 		return { files, skippedSymlinks: 1 };
 	}
 
 	const walk = (curSrc: string, curDst: string, curRel: string): void => {
-		for (const entry of readdirSync(curSrc, { withFileTypes: true })) {
+		for (const entry of readdirSafe(curSrc)) {
 			const srcPath = path.join(curSrc, entry.name);
 			const dstPath = path.join(curDst, entry.name);
 			const relPath = `${curRel}/${entry.name}`;
-			const stat = lstatSync(srcPath);
+			let stat: ReturnType<typeof lstatSync>;
+			try {
+				stat = lstatSync(srcPath);
+			} catch (error) {
+				if (isEnoent(error)) continue;
+				throw error;
+			}
 			if (stat.isSymbolicLink()) {
 				// Never follow symlinks out of <dataDir> (PLAN.md security invariant).
 				skippedSymlinks += 1;
@@ -705,9 +775,17 @@ function copyTreeSafe(
 					continue;
 				}
 				mkdirSync(curDst, { recursive: true, mode: options.modeFile ? 0o700 : 0o755 });
-				copyFileSync(srcPath, dstPath);
-				if (options.modeFile !== undefined) chmodSync(dstPath, options.modeFile);
-				files.push(relPath);
+				try {
+					copyFileSync(srcPath, dstPath);
+					if (options.modeFile !== undefined) chmodSync(dstPath, options.modeFile);
+					files.push(relPath);
+				} catch (error) {
+					if (isEnoent(error)) {
+						rmSync(dstPath, { force: true });
+						continue;
+					}
+					throw error;
+				}
 			}
 		}
 	};
@@ -722,10 +800,16 @@ function walkFilesSafe(
 	relPrefix: string,
 	onFile: (absPath: string, relPath: string) => void,
 ): void {
-	for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+	for (const entry of readdirSafe(srcDir)) {
 		const srcPath = path.join(srcDir, entry.name);
 		const relPath = `${relPrefix}/${entry.name}`;
-		const stat = lstatSync(srcPath);
+		let stat: ReturnType<typeof lstatSync>;
+		try {
+			stat = lstatSync(srcPath);
+		} catch (error) {
+			if (isEnoent(error)) continue;
+			throw error;
+		}
 		if (stat.isSymbolicLink()) continue;
 		if (stat.isDirectory()) {
 			if (isContainedDirectory(srcPath, realRoot)) {
