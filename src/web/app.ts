@@ -184,10 +184,12 @@ import {
 import type { StreamWindow } from "./stream.ts";
 import { parseLastEventId, StreamRegistry, serveStream } from "./stream.ts";
 import {
+	importPiAuthApi,
 	listSubscriptionsApi,
 	loginAbortApi,
 	loginInputApi,
 	loginStateApi,
+	previewPiAuthImportApi,
 	saveKeyApi,
 	signOutApi,
 	startLoginApi,
@@ -817,6 +819,17 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			method: "GET",
 			pattern: /^\/api\/settings\/subscriptions$/,
 			handler: () => listSubscriptionsApi(options.subscriptions),
+		},
+		{
+			method: "GET",
+			pattern: /^\/api\/settings\/subscriptions\/import-pi$/,
+			handler: () => previewPiAuthImportApi(options.subscriptions),
+		},
+		{
+			method: "POST",
+			pattern: /^\/api\/settings\/subscriptions\/import-pi$/,
+			body: true,
+			handler: ({ body }) => importPiAuthApi(options.subscriptions, body),
 		},
 		{
 			method: "POST",

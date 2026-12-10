@@ -27,6 +27,7 @@ import {
 	AddAccountSection,
 	ConnectedAccounts,
 	ConnectProviderModal,
+	ImportPiAuthModal,
 	KeyPanel,
 	LoginView,
 	ModelsPage,
@@ -57,6 +58,8 @@ export const connectModal = (provider, initialMode, isUpdate, confirmReplace) =>
 	renderToString(createElement(ConnectProviderModal, { provider, initialMode, isUpdate, confirmReplace, onDone: noop, onClose: noop, onError: noop, onClearError: noop }));
 export const login = (state) => renderToString(createElement(LoginView, { state, label: "Claude", onSubmit: noop, onRetry: noop }));
 export const key = (tile, confirmReplace) => renderToString(createElement(KeyPanel, { tile, onSaved: noop, onClose: noop, onError: noop, confirmReplace }));
+export const importPiModal = (allProviders, initialPreview) =>
+	renderToString(createElement(ImportPiAuthModal, { allProviders, initialPreview, onImported: noop, onSignInProvider: noop, onClose: noop, onUnauthorized: noop }));
 `;
 
 type Ssr = {
@@ -83,6 +86,7 @@ type Ssr = {
 	): string;
 	login(state: unknown): string;
 	key(tile: unknown, confirmReplace?: boolean): string;
+	importPiModal(allProviders: unknown[], initialPreview: unknown): string;
 	emptyNoModelChat(model: { provider: string; modelId: string } | null | undefined): string;
 };
 
@@ -585,5 +589,51 @@ test("empty chat shows Connect an AI account banner when bot.model is null and h
 		const withModel = clean(ssr.emptyNoModelChat({ provider: "openai", modelId: "gpt-5" }));
 		assert.doesNotMatch(withModel, /href="#\/settings\/models"/);
 		assert.match(withModel, /class="chip-button"/);
+	});
+});
+
+test("ImportPiAuthModal (SSR): renders missing state, ready checkboxes, OAuth warning + Sign in button, skipped labels, and zero inline styles", async () => {
+	await withSsr((ssr) => {
+		const providers = ssr.mergeProviders(ALL_SAMPLE_ROWS);
+		const missing = clean(ssr.importPiModal(providers, { found: false, items: [] }));
+		assert.match(missing, /No pi CLI accounts found at ~\/\.pi\/agent\/auth\.json\./);
+		assert.doesNotMatch(missing, /style="/);
+
+		const mixed = clean(
+			ssr.importPiModal(providers, {
+				found: true,
+				items: [
+					{ providerId: "openai", providerLabel: "OpenAI", kind: "api_key", status: "ready" },
+					{
+						providerId: "anthropic",
+						providerLabel: "Anthropic",
+						kind: "oauth",
+						status: "oauth_signin_required",
+					},
+					{
+						providerId: "groq",
+						providerLabel: "Groq",
+						kind: "api_key",
+						status: "already_connected",
+					},
+					{
+						providerId: "mistral",
+						providerLabel: "Mistral",
+						kind: "api_key",
+						status: "skipped_dynamic",
+					},
+				],
+			}),
+		);
+		assert.match(mixed, /Ready to import/);
+		assert.match(mixed, /type="checkbox"[^>]*checked=""/);
+		assert.match(mixed, /Import selected/);
+		assert.match(mixed, /Sign in separately \(OAuth\)/);
+		assert.match(mixed, /rotating refresh tokens/);
+		assert.match(mixed, />Sign in</);
+		assert.match(mixed, /Already connected/);
+		assert.match(mixed, /Uses a command or env var/);
+		assert.match(mixed, /Read-only: ~\/\.pi\/agent\/auth\.json is never modified\./);
+		assert.doesNotMatch(mixed, /style="/);
 	});
 });
