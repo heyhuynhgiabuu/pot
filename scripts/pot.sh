@@ -20,7 +20,7 @@ Usage:
                             Mint a fresh one-time sign-in link without restarting Pot
   pot update [--no-restart] Pull latest updates, reinstall dependencies, rebuild UI, and restart daemon if running
   pot doctor                Check Node, sandbox/VM preflight, UI build, and service status
-  pot service <cmd>         Manage background service (install [--dry-run] | restart | logs [-f] [-n <lines>] | uninstall | status)
+  pot service <cmd>         Manage background service (start | stop | restart | status | logs [-f] [-n <lines>] | install | uninstall)
   pot backup <dest-dir>     Create an atomic snapshot of Pot's data directory (secrets excluded by default)
   pot restore <backup-dir>  Restore a snapshot into Pot's data directory (requires Pot to be stopped)
   pot vm <status|reset>     Inspect or reset per-bot VM rootfs disks (keeps workspace & chat)
