@@ -6,7 +6,7 @@ Every bot has its own role, memory, conversation, workspace, and isolated Gondol
 
 Built on [`@earendil-works/pi-durable`](https://github.com/earendil-works/pi) (durable conversations that survive crashes), `pi-env` + [`gondolin`](https://github.com/earendil-works/gondolin) (one micro-VM per bot), and React.
 
-**Release:** `v0.1.1` (Public Preview, MIT License). The UI supports **English** and **Tiếng Việt** in Settings › General › Appearance. *Pot* is the product name and CLI launcher (`~/.local/bin/pot`); the internal package name and environment variables remain `pi-bot` (`PI_BOT_*`).
+**Release:** `v0.1.2` (Public Preview, MIT License). The UI supports **English** and **Tiếng Việt** in Settings › General › Appearance. *Pot* is the product name and CLI launcher (`~/.local/bin/pot`); the internal package name and environment variables remain `pi-bot` (`PI_BOT_*`).
 
 <p align="center">
   <img src="docs/assets/pot-light.png" alt="Pot in Light mode showing sidebar, chat, and Library pane" width="100%" />
