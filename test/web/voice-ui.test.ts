@@ -1041,3 +1041,196 @@ test("startVoiceSession awaits releaseStreamPromise before SpeechRecognition.sta
 		else g.fetch = prevFetch;
 	}
 });
+
+test("resolveVoiceToggleAction, minDurationMs short-tap cancel, and api voiceStatusEpoch invalidation", async () => {
+	// 1. Pure state-machine toggle actions (including 350ms transcribing double-tap guard).
+	const { CANCEL_TRANSCRIBE_GUARD_MS, MIN_SERVER_MEMO_MS, resolveVoiceToggleAction } = await import(
+		"../../web/src/useVoiceDictation.ts"
+	);
+	assert.equal(MIN_SERVER_MEMO_MS, 250);
+	assert.equal(CANCEL_TRANSCRIBE_GUARD_MS, 350);
+	assert.equal(resolveVoiceToggleAction("idle", 0), "start");
+	assert.equal(resolveVoiceToggleAction("starting", 0), "cancel");
+	assert.equal(resolveVoiceToggleAction("recording", 0), "stop");
+	assert.equal(resolveVoiceToggleAction("stopping", 500), "ignore");
+	assert.equal(resolveVoiceToggleAction("transcribing", 0), "ignore");
+	assert.equal(resolveVoiceToggleAction("transcribing", 349), "ignore");
+	assert.equal(resolveVoiceToggleAction("transcribing", 350), "cancel");
+	assert.equal(resolveVoiceToggleAction("transcribing", 900), "cancel");
+
+	const g = globalThis as unknown as {
+		window?: Record<string, unknown>;
+		MediaRecorder?: unknown;
+		navigator?: unknown;
+		fetch?: typeof globalThis.fetch;
+	};
+	const prevWindow = g.window;
+	const prevRecorder = g.MediaRecorder;
+	const prevNav = g.navigator;
+	const prevFetch = g.fetch;
+
+	try {
+		// 2. Short server memo (< 250ms) cancels synchronously with 0 upload, 0 errors, and no watchdog wait even if onstop hangs.
+		let hangOnStop = true;
+		let stoppedTracks = 0;
+		let transcribeCalls = 0;
+		class FakeRecorder {
+			state = "inactive";
+			mimeType = "audio/mp4";
+			ondataavailable: ((e: { data?: Blob }) => void) | null = null;
+			onerror: (() => void) | null = null;
+			onstop: (() => void) | null = null;
+			start() {
+				this.state = "recording";
+			}
+			stop() {
+				this.state = "inactive";
+				if (hangOnStop) return;
+				this.ondataavailable?.({
+					data: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/mp4" }),
+				});
+				this.onstop?.();
+			}
+		}
+
+		g.window = { isSecureContext: true };
+		g.MediaRecorder = FakeRecorder;
+		Object.defineProperty(globalThis, "navigator", {
+			configurable: true,
+			value: {
+				mediaDevices: {
+					getUserMedia: async () => ({
+						getTracks: () => [
+							{
+								stop: () => {
+									stoppedTracks += 1;
+								},
+							},
+						],
+					}),
+				},
+			},
+		});
+		g.fetch = (async () => {
+			transcribeCalls += 1;
+			return new Response(JSON.stringify({ text: "ok", engine: "groq" }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		}) as typeof globalThis.fetch;
+
+		const serverStatus = {
+			engine: "groq" as const,
+			available: [{ id: "groq" as const, label: "Groq", kind: "cloud" as const, model: "whisper" }],
+			recommended: "groq" as const,
+			maxBytes: 1024,
+		};
+
+		let clock = 1_000;
+		const shortStates: VoiceSessionState[] = [];
+		const shortErrors: string[] = [];
+		const hShort = await startVoiceSession({
+			draft: "",
+			caret: 0,
+			minDurationMs: MIN_SERVER_MEMO_MS,
+			now: () => clock,
+			stopTimeoutMs: 5_000,
+			status: serverStatus,
+			onUpdate: () => {},
+			onState: (s) => shortStates.push(s),
+			onError: (msg) => shortErrors.push(msg),
+			onUnauthorized: () => {},
+		});
+		clock += 120;
+		hShort.stop();
+		assert.deepEqual(shortStates, ["recording", "idle"]);
+		assert.deepEqual(shortErrors, []);
+		assert.equal(transcribeCalls, 0);
+		assert.equal(stoppedTracks, 1);
+
+		// >= 250ms proceeds normally to transcription.
+		hangOnStop = false;
+		const longStates: VoiceSessionState[] = [];
+		const longTexts: string[] = [];
+		const hLong = await startVoiceSession({
+			draft: "",
+			caret: 0,
+			minDurationMs: MIN_SERVER_MEMO_MS,
+			now: () => clock,
+			status: serverStatus,
+			onUpdate: (next) => longTexts.push(next),
+			onState: (s) => longStates.push(s),
+			onError: (msg) => assert.fail(`unexpected error: ${msg}`),
+			onUnauthorized: () => {},
+		});
+		clock += 300;
+		hLong.stop();
+		await new Promise((r) => setTimeout(r, 20));
+		assert.deepEqual(longStates, ["recording", "transcribing", "idle"]);
+		assert.deepEqual(longTexts, ["ok"]);
+		assert.equal(transcribeCalls, 1);
+
+		// 3. voiceStatusEpoch prevents in-flight GET /api/voice from repopulating cache after clearVoiceStatusCache,
+		// and provider mutations invalidate cached voiceStatus.
+		const { api, clearVoiceStatusCache, peekVoiceStatus } = await import("../../web/src/api.ts");
+		clearVoiceStatusCache();
+		let resolveStatus!: (res: Response) => void;
+		g.fetch = (() =>
+			new Promise<Response>((resolve) => {
+				resolveStatus = resolve;
+			})) as typeof globalThis.fetch;
+		const inflight = api.voiceStatus();
+		clearVoiceStatusCache();
+		resolveStatus(
+			new Response(JSON.stringify(serverStatus), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+		);
+		await inflight;
+		assert.equal(
+			peekVoiceStatus(),
+			undefined,
+			"stale in-flight voiceStatus must not repopulate cache after clear",
+		);
+
+		g.fetch = (async (input: unknown) => {
+			const url = String(input);
+			if (url.includes("/api/voice")) {
+				return new Response(JSON.stringify(serverStatus), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			return new Response(JSON.stringify({ ok: true, imported: [], skipped: [] }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		}) as typeof globalThis.fetch;
+
+		await api.voiceStatus();
+		assert.ok(peekVoiceStatus(), "cache populated");
+		await api.saveProviderKey("groq", "sk-test");
+		assert.equal(peekVoiceStatus(), undefined, "saveProviderKey must clear voiceStatus cache");
+
+		await api.voiceStatus();
+		assert.ok(peekVoiceStatus());
+		await api.signOutProvider("groq");
+		assert.equal(peekVoiceStatus(), undefined, "signOutProvider must clear voiceStatus cache");
+
+		await api.voiceStatus();
+		assert.ok(peekVoiceStatus());
+		await api.importPiAuth(["groq"]);
+		assert.equal(peekVoiceStatus(), undefined, "importPiAuth must clear voiceStatus cache");
+	} finally {
+		if (prevWindow === undefined) delete g.window;
+		else g.window = prevWindow;
+		if (prevRecorder === undefined) delete g.MediaRecorder;
+		else g.MediaRecorder = prevRecorder;
+		if (prevNav !== undefined) {
+			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+		}
+		if (prevFetch === undefined) delete g.fetch;
+		else g.fetch = prevFetch;
+	}
+});
