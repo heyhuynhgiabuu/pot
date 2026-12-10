@@ -13,8 +13,9 @@ pot start [--no-open]              # builds UI if missing, runs src/server.ts, o
 pot login [--open] [--token-only]  # mint a fresh one-time sign-in link without restarting Pot
 pot update [--no-restart]          # runs scripts/update.sh against the installed checkout (restarts daemon if running here)
 pot doctor                         # prints version, Node, sandbox preflight, UI build, and service status
-pot service install [--dry-run]    # writes user-level LaunchAgent (macOS) or systemd --user unit (Linux), 0600 log
-pot service restart | logs [-f] [-n <lines>] | uninstall | status
+pot service start | stop | restart | status | logs [-f] [-n <lines>]
+pot service install [--dry-run] | uninstall
+                                   # manages user-level LaunchAgent (macOS) or systemd --user unit (Linux), 0600 log
 ```
 
 Environment overrides for `scripts/bootstrap.sh`: `PI_BOT_HOME` (default `~/.local/share/pi-bot`), `PI_BOT_BIN_DIR` (default `~/.local/bin`), `PI_BOT_DATA`, `PI_BOT_REPO`, `PI_BOT_REF`. Re-running `bootstrap.sh` on a clean checkout fast-forwards it; dirty checkouts and non-empty non-git directories are refused safely.

@@ -1,4 +1,4 @@
-// CLI entry for `pot service install|restart|logs|uninstall|status` (M11): manages user-level macOS LaunchAgent / Linux systemd --user.
+// CLI entry for `pot service start|stop|restart|status|logs|install|uninstall` (M11): manages user-level macOS LaunchAgent / Linux systemd --user.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
@@ -48,7 +48,7 @@ function runCommand(cmd: string, args: string[]): { ok: boolean; stdout: string;
 
 function usage(): void {
 	console.log(
-		"Usage: pot service <install [--dry-run] | restart | logs [-f] [-n <lines>] | uninstall | status>",
+		"Usage: pot service <start | stop | restart | status | logs [-f] [-n <lines>] | install [--dry-run] | uninstall>",
 	);
 }
 
@@ -66,7 +66,7 @@ if (!platform) {
 const homeDir = os.homedir();
 const dataDir = path.resolve(process.env.PI_BOT_DATA || path.join(REPO_ROOT, "data"));
 
-if (sub === "install") {
+function installAndStartService(isDryRun: boolean): never {
 	const portRaw = process.env.PI_BOT_PORT;
 	const parsedPort = portRaw !== undefined && /^\d+$/.test(portRaw) ? Number(portRaw) : undefined;
 	const extraEnv: Record<string, string> = {};
@@ -85,9 +85,9 @@ if (sub === "install") {
 		extraEnv.PI_BOT_PUBLIC_URL = cleanPublic;
 	}
 	const result = installServiceFiles({
-		platform,
+		platform: activePlatform,
 		homeDir,
-		dryRun,
+		dryRun: isDryRun,
 		spec: {
 			repoRoot: REPO_ROOT,
 			dataDir,
@@ -98,7 +98,7 @@ if (sub === "install") {
 			...(Object.keys(extraEnv).length > 0 ? { extraEnv } : {}),
 		},
 	});
-	if (dryRun) {
+	if (isDryRun) {
 		console.log(`# Service file: ${result.filePath}`);
 		console.log(`# Log file (0600): ${result.logPath}`);
 		console.log(result.content);
@@ -106,7 +106,7 @@ if (sub === "install") {
 	}
 	console.log(`Wrote service file: ${result.filePath}`);
 	console.log(`Server log (0600): ${result.logPath}`);
-	if (platform === "darwin") {
+	if (activePlatform === "darwin") {
 		const uid = process.getuid?.();
 		const target = uid !== undefined ? `gui/${uid}` : undefined;
 		if (target) {
@@ -146,8 +146,141 @@ if (sub === "install") {
 	process.exit(1);
 }
 
+const activePlatform: ServicePlatform = platform;
+
+if (sub === "install") {
+	installAndStartService(dryRun);
+}
+
+if (sub === "start") {
+	for (const arg of args.slice(1)) {
+		if (arg === "--help" || arg === "-h") {
+			console.log("Usage: pot service start");
+			process.exit(0);
+		}
+		console.error(`Unknown option for 'pot service start': ${arg}`);
+		console.error("Usage: pot service start");
+		process.exit(1);
+	}
+	const filePath = serviceFilePath(activePlatform, homeDir);
+	if (!existsSync(filePath)) {
+		installAndStartService(false);
+	}
+	if (activePlatform === "darwin") {
+		const uid = process.getuid?.();
+		let lastErr = "";
+		if (uid !== undefined) {
+			if (runCommand("launchctl", ["list", LAUNCHD_LABEL]).ok) {
+				const kicked = runCommand("launchctl", ["kickstart", `gui/${uid}/${LAUNCHD_LABEL}`]);
+				if (kicked.ok) {
+					console.log("Pot background service is running (launchd).");
+					process.exit(0);
+				}
+				lastErr = kicked.stderr;
+			} else {
+				const boot = runCommand("launchctl", ["bootstrap", `gui/${uid}`, filePath]);
+				if (boot.ok) {
+					console.log("Started Pot background service (launchd).");
+					process.exit(0);
+				}
+				lastErr = boot.stderr;
+			}
+		}
+		const loaded = runCommand("launchctl", ["load", "-w", filePath]);
+		if (loaded.ok) {
+			console.log("Started Pot background service (launchd).");
+			process.exit(0);
+		}
+		if (loaded.stderr) lastErr = loaded.stderr;
+		if (lastErr) console.error(lastErr);
+		console.error("Could not start LaunchAgent automatically. Run manually:");
+		console.error(`  launchctl bootstrap gui/$(id -u) ${JSON.stringify(filePath)}`);
+		process.exit(1);
+	}
+	const reloaded = runCommand("systemctl", ["--user", "daemon-reload"]);
+	const started = reloaded.ok
+		? runCommand("systemctl", ["--user", "start", SYSTEMD_UNIT])
+		: reloaded;
+	if (started.ok) {
+		console.log("Started Pot background service (systemd --user).");
+		process.exit(0);
+	}
+	if (started.stderr) console.error(started.stderr);
+	console.error("Could not start systemd --user service automatically. Run manually:");
+	console.error(`  systemctl --user daemon-reload && systemctl --user start ${SYSTEMD_UNIT}`);
+	process.exit(1);
+}
+
+if (sub === "stop") {
+	for (const arg of args.slice(1)) {
+		if (arg === "--help" || arg === "-h") {
+			console.log("Usage: pot service stop");
+			process.exit(0);
+		}
+		console.error(`Unknown option for 'pot service stop': ${arg}`);
+		console.error("Usage: pot service stop");
+		process.exit(1);
+	}
+	const filePath = serviceFilePath(activePlatform, homeDir);
+	if (!existsSync(filePath)) {
+		console.log(`Pot background service is not installed (${filePath}).`);
+		process.exit(0);
+	}
+	if (activePlatform === "darwin") {
+		if (!runCommand("launchctl", ["list", LAUNCHD_LABEL]).ok) {
+			console.log("Pot background service is already stopped.");
+			process.exit(0);
+		}
+		const uid = process.getuid?.();
+		let lastErr = "";
+		if (uid !== undefined) {
+			const out = runCommand("launchctl", ["bootout", `gui/${uid}/${LAUNCHD_LABEL}`]);
+			if (out.ok) {
+				console.log(`Stopped Pot background service (launchd). Service file kept at ${filePath}.`);
+				process.exit(0);
+			}
+			lastErr = out.stderr;
+		}
+		// Unload without `-w` so the user can start it again later without re-enabling.
+		const unloaded = runCommand("launchctl", ["unload", filePath]);
+		if (unloaded.ok) {
+			console.log(`Stopped Pot background service (launchd). Service file kept at ${filePath}.`);
+			process.exit(0);
+		}
+		if (unloaded.stderr) lastErr = unloaded.stderr;
+		if (lastErr) console.error(lastErr);
+		console.error("Could not stop LaunchAgent automatically. Run manually:");
+		console.error(`  launchctl bootout gui/$(id -u)/${LAUNCHD_LABEL}`);
+		process.exit(1);
+	}
+	const stopped = runCommand("systemctl", ["--user", "stop", SYSTEMD_UNIT]);
+	if (stopped.ok) {
+		console.log(
+			`Stopped Pot background service (systemd --user). Service file kept at ${filePath}.`,
+		);
+		process.exit(0);
+	}
+	if (stopped.stderr) console.error(stopped.stderr);
+	console.error("Could not stop systemd --user service automatically. Run manually:");
+	console.error(`  systemctl --user stop ${SYSTEMD_UNIT}`);
+	process.exit(1);
+}
+
 if (sub === "restart") {
-	const ifRunning = args.includes("--if-running");
+	let ifRunning = false;
+	for (const arg of args.slice(1)) {
+		if (arg === "--help" || arg === "-h") {
+			console.log("Usage: pot service restart");
+			process.exit(0);
+		}
+		if (arg === "--if-running") {
+			ifRunning = true;
+			continue;
+		}
+		console.error(`Unknown option for 'pot service restart': ${arg}`);
+		console.error("Usage: pot service restart");
+		process.exit(1);
+	}
 	const filePath = serviceFilePath(platform, homeDir);
 	if (!existsSync(filePath)) {
 		if (ifRunning) process.exit(2);
