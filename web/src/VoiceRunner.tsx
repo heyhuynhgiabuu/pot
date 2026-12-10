@@ -2,6 +2,8 @@
 // renders nothing (zero extra UI bar), and delegates directly to `startVoiceSession`.
 import { useEffect, useRef } from "react";
 import {
+	type MediaStreamLike,
+	releaseStreamPromise,
 	startVoiceSession,
 	type VoiceSessionHandle,
 	type VoiceSessionState,
@@ -11,6 +13,7 @@ export function VoiceRunner(props: {
 	draft: string;
 	caret: number;
 	sessionRef: { current: VoiceSessionHandle | undefined };
+	streamPromiseRef?: { current: Promise<MediaStreamLike> | undefined };
 	onUpdate: (nextText: string, nextCaret: number) => void;
 	onState: (state: VoiceSessionState) => void;
 	onError: (message: string) => void;
@@ -20,29 +23,42 @@ export function VoiceRunner(props: {
 	propsRef.current = props;
 
 	useEffect(() => {
-		let cancelled = false;
-		const { draft, caret, sessionRef, onUpdate, onState, onError, onUnauthorized } =
-			propsRef.current;
+		const controller = new AbortController();
+		const {
+			draft,
+			caret,
+			sessionRef,
+			streamPromiseRef,
+			onUpdate,
+			onState,
+			onError,
+			onUnauthorized,
+		} = propsRef.current;
+		const streamPromise = streamPromiseRef?.current;
+		if (streamPromiseRef) streamPromiseRef.current = undefined;
 		void startVoiceSession({
 			draft,
 			caret,
+			streamPromise,
+			signal: controller.signal,
 			onUpdate,
 			onState,
 			onError,
 			onUnauthorized,
 		})
 			.then((handle) => {
-				if (cancelled) handle.cancel();
+				if (controller.signal.aborted) handle.cancel();
 				else sessionRef.current = handle;
 			})
 			.catch((cause) => {
-				if (!cancelled) {
+				releaseStreamPromise(streamPromise);
+				if (!controller.signal.aborted) {
 					onError(cause instanceof Error ? cause.message : String(cause));
 					onState("idle");
 				}
 			});
 		return () => {
-			cancelled = true;
+			controller.abort();
 			sessionRef.current?.cancel();
 			sessionRef.current = undefined;
 		};

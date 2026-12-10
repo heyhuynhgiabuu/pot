@@ -193,6 +193,8 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Change voice": "Đổi giọng",
 	"Unmute microphone": "Bật mic",
 	"Mute microphone": "Tắt mic",
+	"Microphone access requires HTTPS (for example via Tailscale Serve).":
+		"Cần truy cập qua HTTPS (ví dụ Tailscale Serve) để dùng micro.",
 	Unmute: "Bật mic",
 	Mute: "Tắt mic",
 	"End live voice": "Kết thúc giọng trực tiếp",
