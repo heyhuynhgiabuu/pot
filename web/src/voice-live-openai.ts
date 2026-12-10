@@ -121,8 +121,11 @@ export async function startOpenAiWebRtcCall(options: {
 	onError: (message: string) => void;
 	onEnded: (reason?: string) => void;
 	onUnauthorized: () => void;
+	onPlaybackBlocked?: (resume: () => void) => void;
+	streamPromise?: Promise<MediaStream>;
+	audioCtx?: AudioContext;
 }): Promise<OpenAiWebRtcHandle | undefined> {
-	if (!navigator.mediaDevices?.getUserMedia) {
+	if (!navigator.mediaDevices?.getUserMedia && !options.streamPromise) {
 		options.onError("Microphone access requires HTTPS or localhost.");
 		return undefined;
 	}
@@ -133,14 +136,15 @@ export async function startOpenAiWebRtcCall(options: {
 
 	let stream: MediaStream;
 	try {
-		stream = await navigator.mediaDevices.getUserMedia({
-			audio: {
-				channelCount: 1,
-				echoCancellation: true,
-				noiseSuppression: true,
-				autoGainControl: true,
-			},
-		});
+		stream = await (options.streamPromise ??
+			navigator.mediaDevices.getUserMedia({
+				audio: {
+					channelCount: 1,
+					echoCancellation: true,
+					noiseSuppression: true,
+					autoGainControl: true,
+				},
+			}));
 	} catch (error) {
 		const name = error instanceof DOMException ? error.name : "";
 		options.onError(
@@ -171,7 +175,8 @@ export async function startOpenAiWebRtcCall(options: {
 	const pc = new RTCPeerConnection();
 	const audioEl = document.createElement("audio");
 	audioEl.autoplay = true;
-	let remoteCtx: AudioContext | undefined;
+	audioEl.setAttribute("playsinline", "");
+	let remoteCtx: AudioContext | undefined = options.audioCtx;
 	let remoteAnalyser: AnalyserNode | undefined;
 	const remoteBuf = new Float32Array(256);
 
@@ -182,13 +187,23 @@ export async function startOpenAiWebRtcCall(options: {
 		const remoteStream = event.streams[0];
 		if (remoteStream) {
 			audioEl.srcObject = remoteStream;
-			void audioEl.play().catch(() => {});
+			void audioEl.play().catch(() => {
+				if (!closed) {
+					options.onPlaybackBlocked?.(() => {
+						void audioEl.play().catch(() => {});
+						if (remoteCtx && remoteCtx.state === "suspended") {
+							void remoteCtx.resume().catch(() => {});
+						}
+					});
+				}
+			});
 			const AudioCtx =
 				window.AudioContext ||
 				(window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-			if (AudioCtx && !remoteCtx) {
+			if ((remoteCtx || AudioCtx) && !remoteAnalyser) {
 				try {
-					remoteCtx = new AudioCtx();
+					if (!remoteCtx && AudioCtx) remoteCtx = new AudioCtx();
+					if (!remoteCtx) return;
 					const src = remoteCtx.createMediaStreamSource(remoteStream);
 					remoteAnalyser = remoteCtx.createAnalyser();
 					remoteAnalyser.fftSize = 256;
@@ -442,12 +457,19 @@ export async function startOpenAiWebRtcCall(options: {
 		} else if (type === "error") {
 			const message = msg.error?.message || "OpenAI Realtime error.";
 			options.onError(message);
+			teardown("error", true);
 		}
+	};
+
+	dc.onclose = () => {
+		if (closed) return;
+		options.onError("OpenAI Realtime connection closed. Try again.");
+		teardown("channel closed", true);
 	};
 
 	pc.onconnectionstatechange = () => {
 		if (closed) return;
-		if (pc.connectionState === "failed") {
+		if (pc.connectionState === "failed" || pc.connectionState === "closed") {
 			options.onError("OpenAI Realtime connection dropped. Check your network and try again.");
 			teardown("connection failed", true);
 		}

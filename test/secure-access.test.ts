@@ -213,3 +213,73 @@ test("createSecureAccess: onChange fires on state updates and a throwing listene
 	assert.equal(access.has(F.NAME), true, "throwing onChange keeps held Tailscale name");
 	assert.deepEqual(seen.at(-1), { state: "on", address: `https://${F.NAME}` });
 });
+
+test("createSecureAccess.poll: 1-strike grace for transient sleep-wake failure, 0 grace for exposed/ready-off, and keepSecureAccessFresh retries", async () => {
+	const r = recorder();
+	const access = createSecureAccess(r.deps);
+	assert.ok(access.poll);
+
+	// Establish `on` state
+	r.serve(F.ON);
+	await access.refresh();
+	assert.equal(access.has(F.NAME), true);
+
+	// 1st transient failure (error while macOS wakes): keeps `has()` and asks for retry
+	r.serve("not-json");
+	const first = await access.poll();
+	assert.equal(first.retry, true);
+	assert.equal(first.droppedFromOn, false);
+	assert.equal(access.has(F.NAME), true, "1st transient failure keeps Tailscale name");
+
+	// Recovers on retry -> stays `on` with zero lockout
+	r.serve(F.ON);
+	const recovered = await access.poll();
+	assert.equal(recovered.retry, false);
+	assert.equal(recovered.reply.state, "on");
+	assert.equal(access.has(F.NAME), true);
+
+	// 2 consecutive transient failures -> drops `has()` fail-closed on 2nd poll and signals droppedFromOn
+	r.serve("not-json");
+	assert.equal((await access.poll()).retry, true);
+	assert.equal(access.has(F.NAME), true);
+	const second = await access.poll();
+	assert.equal(second.retry, false);
+	assert.equal(second.droppedFromOn, true);
+	assert.equal(second.reply.state, "error");
+	assert.equal(access.has(F.NAME), false, "2nd consecutive transient failure drops name");
+
+	// Authoritative `exposed` (Funnel) or `ready-off` drops `has()` on the 1st poll (zero grace!)
+	r.serve(F.ON);
+	await access.refresh();
+	assert.equal(access.has(F.NAME), true);
+	r.serve(F.EXPOSED);
+	const exposed = await access.poll();
+	assert.equal(exposed.retry, false);
+	assert.equal(exposed.reply.state, "exposed");
+	assert.equal(access.has(F.NAME), false, "Funnel drops immediately with zero grace");
+
+	// keepSecureAccessFresh schedules fast retry when poll() returns retry: true
+	let polls = 0;
+	const mockAccess = {
+		has: () => true,
+		state: async () => ({ state: "on" as const, address: `https://${F.NAME}`, canTurnOff: true }),
+		refresh: async () => ({ state: "on" as const, address: `https://${F.NAME}`, canTurnOff: true }),
+		poll: async () => {
+			polls += 1;
+			return {
+				reply: { state: "on" as const, address: `https://${F.NAME}`, canTurnOff: true },
+				retry: polls === 1,
+				droppedFromOn: false,
+			};
+		},
+		turnOn: async () => ({ state: "on" as const, address: `https://${F.NAME}`, canTurnOff: true }),
+		turnOff: async () => ({ state: "ready-off" as const, canTurnOff: false }),
+	};
+	const stop = keepSecureAccessFresh(mockAccess, 60_000, 20);
+	try {
+		await within(2000, () => polls >= 2, "fast retry after transient poll");
+		assert.equal(polls, 2);
+	} finally {
+		stop();
+	}
+});

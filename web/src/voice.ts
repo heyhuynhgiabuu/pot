@@ -77,3 +77,25 @@ export function isSafariUserAgent(userAgent?: string): boolean {
 	if (/Chrome|Chromium|CriOS|Edg|EdgiOS|OPR|OPiOS|FxiOS|Firefox|Android/i.test(ua)) return false;
 	return /Safari/i.test(ua) || /iPhone|iPad|iPod/i.test(ua);
 }
+
+const LIVE_READY_KEY = "pibot.liveReady";
+
+/** Read whether the user has previously configured Live Voice on this origin (avoids mic prompt before picker). */
+export function loadLiveReadyHint(): boolean {
+	try {
+		return typeof localStorage !== "undefined" && localStorage.getItem(LIVE_READY_KEY) === "1";
+	} catch {
+		return false;
+	}
+}
+
+/** Persist or clear the Live Voice ready hint on this origin. */
+export function saveLiveReadyHint(ready: boolean): void {
+	try {
+		if (typeof localStorage === "undefined") return;
+		if (ready) localStorage.setItem(LIVE_READY_KEY, "1");
+		else localStorage.removeItem(LIVE_READY_KEY);
+	} catch {
+		// Ignore restricted storage / private-mode errors.
+	}
+}

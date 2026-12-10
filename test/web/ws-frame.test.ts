@@ -107,4 +107,11 @@ test("WsConnection rejects unmasked client frames (1002) and oversized frames (1
 	s2.emit("data", bigHeader);
 	assert.equal(c2.closed, true);
 	assert.equal(closed2?.code, 1009);
+
+	// Registering onClose after the connection is already closed invokes the listener immediately.
+	let lateClose: { code: number; reason: string } | undefined;
+	c2.onClose((code, reason) => {
+		lateClose = { code, reason };
+	});
+	assert.deepEqual(lateClose, { code: 1009, reason: "message too large" });
 });

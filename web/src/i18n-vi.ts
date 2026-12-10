@@ -1537,4 +1537,10 @@ export const VI_MESSAGES: Record<string, string> = {
 	// Library attach & drag-and-drop
 	"Attach to chat": "Đính kèm vào chat",
 	"Drop files to attach": "Thả tệp để đính kèm",
+
+	// Live voice, Safari audio & lazy chunk resilience
+	"Voice input": "Nhập bằng giọng nói",
+	"Live voice connection closed.": "Kết nối thoại trực tiếp đã đóng.",
+	"Tap to enable audio": "Chạm để bật âm thanh",
+	"Queued messages ({count}) couldn't load.": "Không tải được tin nhắn đang chờ ({count}).",
 };

@@ -54,10 +54,24 @@ export async function bootLocale(
 	loadMessages?: (lang: Locale) => Promise<Record<string, string> | undefined>,
 ): Promise<Locale> {
 	const next = loadLocalePref();
-	activeLocale = next;
 	const docEl = globals().document?.documentElement;
+	if (next === "vi" && loadMessages) {
+		try {
+			const loaded = await loadMessages(next);
+			activeLocale = next;
+			activeMessages = loaded ?? {};
+			if (docEl) docEl.lang = next;
+			return next;
+		} catch (error) {
+			activeLocale = "en";
+			activeMessages = {};
+			if (docEl) docEl.lang = "en";
+			throw error;
+		}
+	}
+	activeLocale = next;
+	activeMessages = {};
 	if (docEl) docEl.lang = next;
-	activeMessages = next === "vi" && loadMessages ? ((await loadMessages(next)) ?? {}) : {};
 	return next;
 }
 

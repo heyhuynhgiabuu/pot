@@ -3,8 +3,8 @@
 // (turns, steps, answer prose, bubbles) is Timeline.tsx, built from the pure model in turns.ts; this file owns the
 // header, scrolling, the empty state and the draft the starter chips fill.
 import {
+	Component,
 	type DragEvent,
-	lazy,
 	type ReactNode,
 	Suspense,
 	useContext,
@@ -30,6 +30,7 @@ import { firstSentence } from "./format.ts";
 import { tr } from "./i18n.ts";
 import { Avatar, AvatarsContext, Icon } from "./icons.tsx";
 import { JobCard } from "./Jobs.tsx";
+import { lazyScreen } from "./LazyBoundary.tsx";
 import { Lightbox } from "./lightbox.tsx";
 import {
 	attachmentForLightbox,
@@ -57,9 +58,83 @@ import { useChatScroll } from "./useChatScroll.ts";
 import { useComposeFill } from "./useComposeFill.ts";
 
 const STARTERS = ["What can you help me with?", "Help me plan my day", "Explain something to me"];
-const QueuedMessages = lazy(() =>
-	import("./QueuedMessages.tsx").then((mod) => ({ default: mod.QueuedMessages })),
+const [QueuedMessages, resetQueuedMessages] = lazyScreen(() =>
+	import("./QueuedMessages.tsx").then((mod) => mod.QueuedMessages),
 );
+
+type QueuedBoundaryProps = {
+	count: number;
+	resetKey: string;
+	onReset: () => void;
+	onReload?: () => void;
+	children: ReactNode;
+};
+
+type QueuedBoundaryState = {
+	failed: boolean;
+	prevKey: string;
+};
+
+/** Inline non-blocking error boundary for auto-mounted QueuedMessages (avoids Modal inside `inert` app shell). */
+export class QueuedBoundary extends Component<QueuedBoundaryProps, QueuedBoundaryState> {
+	override state: QueuedBoundaryState = { failed: false, prevKey: this.props.resetKey };
+
+	static getDerivedStateFromError(): Partial<QueuedBoundaryState> {
+		return { failed: true };
+	}
+
+	static getDerivedStateFromProps(
+		props: QueuedBoundaryProps,
+		state: QueuedBoundaryState,
+	): Partial<QueuedBoundaryState> | null {
+		if (props.count === 0 || props.resetKey !== state.prevKey) {
+			if (!state.failed && props.resetKey === state.prevKey) return null;
+			return { failed: false, prevKey: props.resetKey };
+		}
+		return null;
+	}
+
+	override componentDidUpdate(
+		_prevProps: QueuedBoundaryProps,
+		prevState: QueuedBoundaryState,
+	): void {
+		if (prevState.failed && !this.state.failed) this.props.onReset();
+	}
+
+	private handleRetry = (): void => {
+		this.props.onReset();
+		this.setState({ failed: false });
+	};
+
+	private handleReload = (): void => {
+		if (this.props.onReload) this.props.onReload();
+		else window.location.reload();
+	};
+
+	override render(): ReactNode {
+		if (this.props.count > 0 && this.state.failed) {
+			return (
+				<div className="queued-tray" role="alert">
+					<div className="note">
+						<span className="note-icon" aria-hidden="true">
+							<Icon name="alert" />
+						</span>
+						<p>{tr("Queued messages ({count}) couldn't load.", { count: this.props.count })}</p>
+						<div className="note-actions">
+							<button type="button" className="ghost small" onClick={this.handleRetry}>
+								{tr("Retry")}
+							</button>
+							<button type="button" className="ghost small" onClick={this.handleReload}>
+								{tr("Reload page")}
+							</button>
+						</div>
+					</div>
+				</div>
+			);
+		}
+		return this.props.children;
+	}
+}
 
 function ChatHeader(props: {
 	bot: BotInfo;
@@ -850,50 +925,56 @@ export function Chat(props: {
 						</div>
 					</div>
 				) : null}
-				{(chat.live.queued?.length ?? 0) > 0 ? (
-					<Suspense fallback={null}>
-						<QueuedMessages
-							slug={slug}
-							botName={botName}
-							items={chat.live.queued ?? []}
-							onSteer={async (item: QueuedMessageDto) => {
-								try {
-									await api.steerQueued(slug, item.id);
-								} catch (cause) {
-									if (cause instanceof UnauthorizedError) onUnauthorized();
-									else throw cause;
-								}
-							}}
-							onEdit={async (item: QueuedMessageDto) => {
-								try {
-									await api.deleteQueued(slug, item.id);
-								} catch (cause) {
-									if (cause instanceof UnauthorizedError) {
-										onUnauthorized();
-										return;
+				<QueuedBoundary
+					count={chat.live.queued?.length ?? 0}
+					resetKey={slug}
+					onReset={resetQueuedMessages}
+				>
+					{(chat.live.queued?.length ?? 0) > 0 ? (
+						<Suspense fallback={null}>
+							<QueuedMessages
+								slug={slug}
+								botName={botName}
+								items={chat.live.queued ?? []}
+								onSteer={async (item: QueuedMessageDto) => {
+									try {
+										await api.steerQueued(slug, item.id);
+									} catch (cause) {
+										if (cause instanceof UnauthorizedError) onUnauthorized();
+										else throw cause;
 									}
-									throw cause;
-								}
-								setText((prev) => (prev.trim() ? `${item.text}\n${prev}` : item.text));
-								if (item.attachments && item.attachments.length > 0) {
-									setRestoredAttachments((prev) => ({
-										items: item.attachments ?? [],
-										n: (prev?.n ?? 0) + 1,
-									}));
-								}
-								input.current?.focus();
-							}}
-							onDelete={async (item: QueuedMessageDto) => {
-								try {
-									await api.deleteQueued(slug, item.id);
-								} catch (cause) {
-									if (cause instanceof UnauthorizedError) onUnauthorized();
-									else throw cause;
-								}
-							}}
-						/>
-					</Suspense>
-				) : null}
+								}}
+								onEdit={async (item: QueuedMessageDto) => {
+									try {
+										await api.deleteQueued(slug, item.id);
+									} catch (cause) {
+										if (cause instanceof UnauthorizedError) {
+											onUnauthorized();
+											return;
+										}
+										throw cause;
+									}
+									setText((prev) => (prev.trim() ? `${item.text}\n${prev}` : item.text));
+									if (item.attachments && item.attachments.length > 0) {
+										setRestoredAttachments((prev) => ({
+											items: item.attachments ?? [],
+											n: (prev?.n ?? 0) + 1,
+										}));
+									}
+									input.current?.focus();
+								}}
+								onDelete={async (item: QueuedMessageDto) => {
+									try {
+										await api.deleteQueued(slug, item.id);
+									} catch (cause) {
+										if (cause instanceof UnauthorizedError) onUnauthorized();
+										else throw cause;
+									}
+								}}
+							/>
+						</Suspense>
+					) : null}
+				</QueuedBoundary>
 				<Composer
 					slug={slug}
 					botName={botName}

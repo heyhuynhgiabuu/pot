@@ -892,6 +892,13 @@ export async function startLiveVoiceBridge(options: {
 }): Promise<LiveVoiceBridgeHandle> {
 	const deps = options.deps ?? {};
 	const now = deps.now ?? Date.now;
+	let earlyClosed = false;
+	let onDisconnect: () => void = () => {
+		earlyClosed = true;
+	};
+	// Register once before any async lookup so an early client disconnect never leaks upstream sessions
+	// (and single-listener client mocks in tests stay compatible).
+	options.client.onClose(() => onDisconnect());
 	const record = await botBySlug(options.bot.harness, options.slug);
 	if (!record) {
 		options.client.sendJson({
@@ -928,6 +935,7 @@ export async function startLiveVoiceBridge(options: {
 			: discoverGeminiLiveModel(apiKey, deps),
 		readRecentLiveContext(options.bot, record.conversationId),
 	]);
+	if (earlyClosed) return { close() {} };
 	const setupPayload = buildGeminiSetupMessage({
 		botName: record.name || record.slug,
 		botRole: record.role,
@@ -1242,9 +1250,12 @@ export async function startLiveVoiceBridge(options: {
 		}
 	});
 
-	options.client.onClose(() => {
+	onDisconnect = () => {
 		teardown("client disconnected");
-	});
+	};
+	if (earlyClosed) {
+		teardown("client disconnected");
+	}
 
 	return {
 		close(reason = "shutdown") {

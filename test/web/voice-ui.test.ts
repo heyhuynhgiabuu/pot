@@ -634,3 +634,110 @@ test("startVoiceSession reuses pre-acquired streamPromise on Safari, releases tr
 		}
 	}
 });
+
+test("startVoiceSession cancel aborts in-flight transcribeVoice and suppresses stale updates; resumeWithTimeout never hangs", async () => {
+	const { resumeWithTimeout } = await import("../../web/src/voice-live-audio.ts");
+	// 1. resumeWithTimeout resolves promptly even when AudioContext.resume() never settles (Safari off-gesture).
+	const started = Date.now();
+	await resumeWithTimeout(
+		{
+			state: "suspended",
+			resume: () => new Promise<void>(() => {}),
+		},
+		25,
+	);
+	assert.ok(Date.now() - started < 500, "resumeWithTimeout must not hang forever");
+
+	// 2. Cancelling a server memo session during transcription aborts the fetch signal and suppresses onUpdate/onError.
+	const g = globalThis as unknown as {
+		window?: Record<string, unknown>;
+		MediaRecorder?: unknown;
+		navigator?: unknown;
+		fetch?: typeof globalThis.fetch;
+	};
+	const prevWindow = g.window;
+	const prevRecorder = g.MediaRecorder;
+	const prevNav = g.navigator;
+	const prevFetch = g.fetch;
+	try {
+		let capturedSignal: AbortSignal | undefined;
+		let resolveFetch!: (res: Response) => void;
+		g.fetch = ((_url: unknown, init?: RequestInit) => {
+			capturedSignal = init?.signal ?? undefined;
+			return new Promise<Response>((resolve) => {
+				resolveFetch = resolve;
+			});
+		}) as typeof globalThis.fetch;
+
+		class FakeRecorder {
+			state = "inactive";
+			mimeType = "audio/webm";
+			ondataavailable: ((e: { data?: Blob }) => void) | null = null;
+			onerror: (() => void) | null = null;
+			onstop: (() => void) | null = null;
+			start() {
+				this.state = "recording";
+			}
+			stop() {
+				this.state = "inactive";
+				this.ondataavailable?.({
+					data: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" }),
+				});
+				this.onstop?.();
+			}
+		}
+
+		g.window = { isSecureContext: true };
+		g.MediaRecorder = FakeRecorder;
+		Object.defineProperty(globalThis, "navigator", {
+			configurable: true,
+			value: {
+				mediaDevices: {
+					getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+				},
+			},
+		});
+
+		const updates: string[] = [];
+		const errors: string[] = [];
+		const handle = await startVoiceSession({
+			draft: "hello",
+			caret: 5,
+			status: {
+				engine: "groq",
+				available: [{ id: "groq", label: "Groq", kind: "cloud", model: "whisper-large-v3-turbo" }],
+				recommended: "groq",
+				maxBytes: 1024,
+			},
+			onUpdate: (next) => updates.push(next),
+			onState: () => {},
+			onError: (msg) => errors.push(msg),
+			onUnauthorized: () => {},
+		});
+		handle.stop();
+		assert.ok(capturedSignal, "transcribeVoice must receive an AbortSignal");
+		assert.equal(capturedSignal?.aborted, false);
+		handle.cancel();
+		assert.equal(capturedSignal?.aborted, true, "cancel() must abort in-flight transcribeVoice");
+
+		resolveFetch(
+			new Response(JSON.stringify({ text: "late transcript", engine: "groq" }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 20));
+		assert.deepEqual(updates, [], "cancelled transcription must never overwrite composer draft");
+		assert.deepEqual(errors, []);
+	} finally {
+		if (prevWindow === undefined) delete g.window;
+		else g.window = prevWindow;
+		if (prevRecorder === undefined) delete g.MediaRecorder;
+		else g.MediaRecorder = prevRecorder;
+		if (prevNav !== undefined) {
+			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+		}
+		if (prevFetch === undefined) delete g.fetch;
+		else g.fetch = prevFetch;
+	}
+});

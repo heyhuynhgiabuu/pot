@@ -32,22 +32,23 @@ const loadViMessages = async () => (await import("./i18n-vi.ts")).VI_MESSAGES;
 
 if (callbackPresetId(callbackNav.pathname) !== undefined) {
 	const root = document.getElementById("root");
-	void Promise.all([bootLocale(loadViMessages), finishOAuthCallback(callbackNav)]).then(
-		([, outcome]) => {
-			// Connected, cancelled and timed out go back to the app, which opens that app's page and says which (§7).
-			const presetId = callbackPresetId(callbackNav.pathname) as string;
-			if (rememberReturn(browserImportStorage(), presetId, outcome)) {
-				window.location.replace("/");
-				return;
-			}
-			const line = document.createElement("p");
-			line.textContent = OAUTH_CALLBACK_TEXT[outcome ?? "failed"];
-			const back = document.createElement("a");
-			back.href = "/";
-			back.textContent = "Back to Pot";
-			root?.replaceChildren(line, back);
-		},
-	);
+	void Promise.all([
+		bootLocale(loadViMessages).catch(() => undefined),
+		finishOAuthCallback(callbackNav),
+	]).then(([, outcome]) => {
+		// Connected, cancelled and timed out go back to the app, which opens that app's page and says which (§7).
+		const presetId = callbackPresetId(callbackNav.pathname) as string;
+		if (rememberReturn(browserImportStorage(), presetId, outcome)) {
+			window.location.replace("/");
+			return;
+		}
+		const line = document.createElement("p");
+		line.textContent = OAUTH_CALLBACK_TEXT[outcome ?? "failed"];
+		const back = document.createElement("a");
+		back.href = "/";
+		back.textContent = "Back to Pot";
+		root?.replaceChildren(line, back);
+	});
 } else {
 	const boot = bootImport(browserImportNav(), browserImportStorage());
 	if (boot.hop !== undefined) {
@@ -56,13 +57,16 @@ if (callbackPresetId(callbackNav.pathname) !== undefined) {
 	} else {
 		const root = document.getElementById("root");
 		if (!root) throw new Error("missing #root");
-		void bootLocale(loadViMessages).then(() => {
-			createRoot(root).render(<App />);
-			if (!__PI_BOT_DEV__) {
-				registerServiceWorker(navigator, window.isSecureContext, (run) =>
-					window.addEventListener("load", run, { once: true }),
-				);
-			}
-		});
+		void bootLocale(loadViMessages)
+			.catch(() => undefined)
+			.then(() => {
+				createRoot(root).render(<App />);
+				if (!__PI_BOT_DEV__) {
+					registerServiceWorker(navigator, window.isSecureContext, (run) => {
+						if (document.readyState === "complete") run();
+						else window.addEventListener("load", run, { once: true });
+					});
+				}
+			});
 	}
 }

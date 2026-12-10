@@ -201,6 +201,25 @@ export type LiveAudioIO = {
 	close(): void;
 };
 
+/** Resume a suspended AudioContext with a short cap so Safari never hangs indefinitely off-gesture. */
+export async function resumeWithTimeout(
+	ctx: Pick<AudioContextLike, "state" | "resume">,
+	timeoutMs = 250,
+): Promise<void> {
+	if (ctx.state !== "suspended") return;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			ctx.resume().catch(() => {}),
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, timeoutMs);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
 /**
  * Start full-duplex browser audio I/O for Live Voice:
  * - Captures mic at 16 kHz PCM16 with echo cancellation and emits base64 chunks via `onPcmChunk`.
@@ -211,18 +230,16 @@ export async function createLiveAudioIO(options: {
 	onError: (message: string) => void;
 	onSpeechActivity?: (active: boolean) => void;
 	onInputLevel?: (level: number) => void;
+	onPlaybackBlocked?: (resume: () => void) => void;
+	streamPromise?: Promise<MediaStreamLike>;
+	playbackCtx?: unknown;
 }): Promise<LiveAudioIO | undefined> {
 	const g = audioGlobals();
 	const AudioCtx = g.AudioContext ?? g.webkitAudioContext;
 	const getUserMedia = g.navigator?.mediaDevices?.getUserMedia;
-	if (!getUserMedia || !AudioCtx) {
-		options.onError("Live voice audio is not supported in this browser.");
-		return undefined;
-	}
-	let stream: MediaStreamLike;
-	try {
-		// Official Gemini Live mic constraints: keep autoGainControl ON so Bluetooth headsets stay loud & clear.
-		stream = await getUserMedia.call(g.navigator?.mediaDevices, {
+	const streamPromise =
+		options.streamPromise ??
+		getUserMedia?.call(g.navigator?.mediaDevices, {
 			audio: {
 				channelCount: 1,
 				sampleRate: { ideal: 16000 },
@@ -231,6 +248,14 @@ export async function createLiveAudioIO(options: {
 				autoGainControl: true,
 			},
 		});
+	if (!streamPromise || (!AudioCtx && !options.playbackCtx)) {
+		options.onError("Live voice audio is not supported in this browser.");
+		return undefined;
+	}
+	let stream: MediaStreamLike;
+	try {
+		// Official Gemini Live mic constraints: keep autoGainControl ON so Bluetooth headsets stay loud & clear.
+		stream = await streamPromise;
 	} catch (cause) {
 		options.onError(
 			cause instanceof Error && cause.name === "NotAllowedError"
@@ -240,17 +265,41 @@ export async function createLiveAudioIO(options: {
 		return undefined;
 	}
 
-	// Prefer native 16 kHz AudioContext so the browser's C++ sinc resampler handles anti-aliasing cleanly.
-	let captureCtx: AudioContextLike;
-	try {
-		captureCtx = new AudioCtx({ sampleRate: 16000 });
-	} catch {
-		captureCtx = new AudioCtx();
+	// Output context at native hardware rate (reusing gesture-unlocked context when provided).
+	const playbackCtx: AudioContextLike | undefined =
+		(options.playbackCtx as AudioContextLike | undefined) ??
+		(AudioCtx ? new AudioCtx() : undefined);
+	if (!playbackCtx) {
+		for (const track of stream.getTracks()) track.stop();
+		options.onError("Live voice audio is not supported in this browser.");
+		return undefined;
 	}
-	// Output context at native hardware rate; createBuffer(..., 24000) resamples cleanly to speakers/headset.
-	const playbackCtx = new AudioCtx();
-	if (captureCtx.state === "suspended") await captureCtx.resume().catch(() => {});
-	if (playbackCtx.state === "suspended") await playbackCtx.resume().catch(() => {});
+	await resumeWithTimeout(playbackCtx);
+	// Prefer native 16 kHz AudioContext so the browser's C++ sinc resampler handles anti-aliasing cleanly;
+	// if Safari leaves the new captureCtx suspended off-gesture, fall back to the running playbackCtx.
+	let captureCtx: AudioContextLike;
+	if (AudioCtx) {
+		try {
+			captureCtx = new AudioCtx({ sampleRate: 16000 });
+		} catch {
+			captureCtx = new AudioCtx();
+		}
+		await resumeWithTimeout(captureCtx);
+		if (captureCtx.state === "suspended" && playbackCtx.state === "running") {
+			void captureCtx.close().catch(() => {});
+			captureCtx = playbackCtx;
+		}
+	} else {
+		captureCtx = playbackCtx;
+	}
+	if (playbackCtx.state === "suspended") {
+		options.onPlaybackBlocked?.(() => {
+			void playbackCtx.resume().catch(() => {});
+			if (captureCtx !== playbackCtx && captureCtx.state === "suspended") {
+				void captureCtx.resume().catch(() => {});
+			}
+		});
+	}
 
 	const source = captureCtx.createMediaStreamSource(stream);
 	// 512 samples @ 16 kHz = 32 ms chunks (official 20–40 ms target); 2048 @ 48 kHz ≈ 42.6 ms fallback.
@@ -360,7 +409,7 @@ export async function createLiveAudioIO(options: {
 				// Ignore disconnect errors on teardown.
 			}
 			for (const track of stream.getTracks()) track.stop();
-			void captureCtx.close().catch(() => {});
+			if (captureCtx !== playbackCtx) void captureCtx.close().catch(() => {});
 			void playbackCtx.close().catch(() => {});
 		},
 	};
@@ -405,7 +454,7 @@ export async function playPreviewAudio(
 		options?.onEnded?.();
 		return { stop() {}, readLevel: () => 0 };
 	}
-	if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+	if (ctx.state === "suspended") await resumeWithTimeout(ctx);
 
 	let source: AudioBufferSourceLike | undefined;
 	if (mimeType.toLowerCase().includes("pcm") || mimeType.toLowerCase().includes("l16")) {

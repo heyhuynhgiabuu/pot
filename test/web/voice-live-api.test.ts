@@ -382,3 +382,83 @@ test("OpenAI Realtime HTTP routes: provider preference, preview, SDP proxy, brid
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("GET /api/voice/live/ws: early client disconnect during async bridge setup opens zero upstream sockets", async () => {
+	const dir = tempDir();
+	const bot = await openFauxBot(dir);
+	const auth = new Auth(loadOwnerKey(bot.stateDir), new SessionStore(bot.stateDir));
+	let upstreamCreated = 0;
+	let releaseDiscovery!: () => void;
+	const discoveryGate = new Promise<void>((resolve) => {
+		releaseDiscovery = resolve;
+	});
+	const web = await startWebServer({
+		bot,
+		auth,
+		host: "127.0.0.1",
+		port: 0,
+		liveVoiceDeps: {
+			fetch: async () => {
+				await discoveryGate;
+				return new Response(
+					JSON.stringify({
+						models: [
+							{
+								name: "models/gemini-2.5-flash-native-audio-preview-12-2025",
+								supportedGenerationMethods: ["bidiGenerateContent"],
+							},
+						],
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			},
+			createUpstreamSocket: () => {
+				upstreamCreated += 1;
+				return {
+					send() {},
+					onOpen() {},
+					onMessage() {},
+					onClose() {},
+					onError() {},
+					close() {},
+				};
+			},
+		},
+		log: () => {},
+	});
+	const cookie = await signIn(web);
+	const origin = `http://127.0.0.1:${web.port}`;
+	try {
+		writeFileSync(
+			modelAuthPath(bot.stateDir),
+			JSON.stringify({ google: { type: "api_key", key: "google-ws-early-close-key" } }),
+			{ mode: 0o600 },
+		);
+
+		type NodeWsCtor = new (url: string, init?: { headers?: Record<string, string> }) => WebSocket;
+		const NodeWs = globalThis.WebSocket as unknown as NodeWsCtor;
+		const ws = new NodeWs(
+			`ws://127.0.0.1:${web.port}/api/voice/live/ws?bot=${PRIMARY_SLUG}&voice=Zephyr`,
+			{ headers: { Origin: origin, Cookie: cookie } },
+		);
+		await new Promise<void>((resolve, reject) => {
+			ws.addEventListener("open", () => {
+				ws.close(1000, "bye early");
+			});
+			ws.addEventListener("close", () => resolve());
+			ws.addEventListener("error", () => reject(new Error("unexpected ws error")));
+		});
+		releaseDiscovery();
+		await new Promise((r) => setTimeout(r, 50));
+		assert.equal(
+			upstreamCreated,
+			0,
+			"early client disconnect must not open an upstream Gemini Live socket",
+		);
+	} finally {
+		releaseDiscovery();
+		await web.close();
+		await bot.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
