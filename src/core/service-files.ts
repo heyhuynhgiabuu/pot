@@ -4,8 +4,11 @@ import {
 	chmodSync,
 	closeSync,
 	existsSync,
+	fstatSync,
 	mkdirSync,
 	openSync,
+	readSync,
+	realpathSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -154,6 +157,111 @@ export function removeServiceFile(
 	return { filePath, removed: true };
 }
 
+/** Extract the configured `WorkingDirectory` path from a LaunchAgent plist or systemd unit file. */
+export function parseServiceWorkingDir(
+	platform: ServicePlatform,
+	content: string,
+): string | undefined {
+	if (platform === "darwin") {
+		const match = content.match(/<key>WorkingDirectory<\/key>\s*<string>([\s\S]*?)<\/string>/);
+		if (!match?.[1]) return undefined;
+		return unescapeXml(match[1].trim());
+	}
+	let inService = false;
+	for (const rawLine of content.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (line.startsWith("[") && line.endsWith("]")) {
+			inService = line === "[Service]";
+			continue;
+		}
+		if (!inService || !line.startsWith("WorkingDirectory=")) continue;
+		let value = line.slice("WorkingDirectory=".length).trim();
+		if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+			value = value.slice(1, -1).replaceAll('\\"', '"').replaceAll("\\\\", "\\");
+		}
+		return value ? value.replaceAll("%%", "%") : undefined;
+	}
+	return undefined;
+}
+
+/** True when an installed service file's `WorkingDirectory` resolves to `repoRoot`. */
+export function serviceMatchesRepo(
+	platform: ServicePlatform,
+	content: string,
+	repoRoot: string,
+): boolean {
+	const workingDir = parseServiceWorkingDir(platform, content);
+	if (!workingDir) return false;
+	return canonicalizePath(workingDir) === canonicalizePath(repoRoot);
+}
+
+/** Parse arguments for `pot service logs [-f|--follow] [-n|--lines <1..10000>]`. */
+export function parseServiceLogsArgs(
+	args: readonly string[],
+): { ok: true; follow: boolean; lines: number } | { ok: false; error: string } {
+	let follow = false;
+	let lines = 100;
+	for (let i = 0; i < args.length; i += 1) {
+		const arg = args[i] ?? "";
+		if (arg === "-f" || arg === "--follow") {
+			follow = true;
+			continue;
+		}
+		if (arg === "-n" || arg === "--lines") {
+			const next = args[i + 1];
+			if (next === undefined) return { ok: false, error: `Missing value for ${arg}.` };
+			const parsed = parsePositiveLineCount(next);
+			if (parsed === undefined) {
+				return { ok: false, error: `Invalid line count: ${next} (expected 1..10000).` };
+			}
+			lines = parsed;
+			i += 1;
+			continue;
+		}
+		if (arg.startsWith("-n=") || arg.startsWith("--lines=")) {
+			const raw = arg.slice(arg.indexOf("=") + 1);
+			const parsed = parsePositiveLineCount(raw);
+			if (parsed === undefined) {
+				return { ok: false, error: `Invalid line count: ${raw} (expected 1..10000).` };
+			}
+			lines = parsed;
+			continue;
+		}
+		return { ok: false, error: `Unknown option for 'pot service logs': ${arg}` };
+	}
+	return { ok: true, follow, lines };
+}
+
+/** Read at most the last `maxLines` lines from `logPath`, bounded to the final `maxBytes` bytes. */
+export function readLastLogLines(logPath: string, maxLines: number, maxBytes = 512 * 1024): string {
+	const fd = openSync(logPath, "r");
+	try {
+		const size = fstatSync(fd).size;
+		if (size === 0 || maxLines <= 0) return "";
+		const toRead = Math.min(size, Math.max(1, maxBytes));
+		const start = size - toRead;
+		const buf = Buffer.allocUnsafe(toRead);
+		let offset = 0;
+		while (offset < toRead) {
+			const n = readSync(fd, buf, offset, toRead - offset, start + offset);
+			if (n <= 0) break;
+			offset += n;
+		}
+		let text = buf.subarray(0, offset).toString("utf8");
+		// Drop a potentially split leading line when the file exceeded `maxBytes`.
+		if (start > 0) {
+			const firstNl = text.indexOf("\n");
+			text = firstNl >= 0 ? text.slice(firstNl + 1) : "";
+		}
+		const trimmed = text.endsWith("\n") ? text.slice(0, -1) : text;
+		if (!trimmed) return "";
+		const parts = trimmed.split("\n");
+		return `${parts.slice(-maxLines).join("\n")}\n`;
+	} finally {
+		closeSync(fd);
+	}
+}
+
 const BASE_ENV_KEYS = new Set(["PATH", "PI_BOT_DATA", "PI_BOT_HOST", "PI_BOT_PORT"]);
 
 function assertNoControl(value: string, label: string): void {
@@ -203,6 +311,31 @@ function escapeXml(value: string): string {
 		.replaceAll(">", "&gt;")
 		.replaceAll('"', "&quot;")
 		.replaceAll("'", "&apos;");
+}
+
+function unescapeXml(value: string): string {
+	return value
+		.replaceAll("&apos;", "'")
+		.replaceAll("&quot;", '"')
+		.replaceAll("&gt;", ">")
+		.replaceAll("&lt;", "<")
+		.replaceAll("&amp;", "&");
+}
+
+function canonicalizePath(target: string): string {
+	const resolved = path.resolve(target);
+	try {
+		return realpathSync(resolved);
+	} catch {
+		return resolved;
+	}
+}
+
+function parsePositiveLineCount(raw: string): number | undefined {
+	if (!/^\d+$/.test(raw)) return undefined;
+	const n = Number(raw);
+	if (!Number.isSafeInteger(n) || n < 1 || n > 10_000) return undefined;
+	return n;
 }
 
 function escapeSystemdPercent(value: string): string {

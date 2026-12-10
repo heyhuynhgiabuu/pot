@@ -1,19 +1,33 @@
 // Unit tests for user-level background service definitions (M11, src/core/service-files.ts):
 // macOS LaunchAgent plist XML escaping, Linux systemd --user quoting, 0600 log / 0700 state permissions, and removal.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
 	installServiceFiles,
 	LAUNCHD_LABEL,
+	parseServiceLogsArgs,
+	parseServiceWorkingDir,
+	readLastLogLines,
 	removeServiceFile,
 	renderLaunchdPlist,
 	renderSystemdUnit,
 	SYSTEMD_UNIT,
 	serviceFilePath,
 	serviceLogPath,
+	serviceMatchesRepo,
 } from "../src/core/service-files.ts";
 
 test("serviceFilePath returns user-level LaunchAgents plist on macOS and systemd user unit on Linux", () => {
@@ -125,6 +139,166 @@ test("installServiceFiles respects dryRun, writes 0700 state dir + 0600 server.l
 			false,
 			"second removal is idempotent",
 		);
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
+	}
+});
+
+test("parseServiceWorkingDir and serviceMatchesRepo round-trip XML and systemd % escaping", () => {
+	const macRepo = `/Users/a&b/pot <"test">'s`;
+	const plist = renderLaunchdPlist({
+		repoRoot: macRepo,
+		dataDir: "/Users/a&b/data",
+		nodePath: "/usr/bin/node",
+		pathEnv: "/usr/bin:/bin",
+	});
+	assert.equal(parseServiceWorkingDir("darwin", plist), macRepo);
+	assert.equal(serviceMatchesRepo("darwin", plist, macRepo), true);
+	assert.equal(serviceMatchesRepo("darwin", plist, "/Users/a&b/other"), false);
+
+	const linuxRepo = `/home/alice/my "pot" 100%`;
+	const unit = renderSystemdUnit({
+		repoRoot: linuxRepo,
+		dataDir: "/home/alice/data",
+		nodePath: "/usr/bin/node",
+		pathEnv: "/usr/bin:/bin",
+	});
+	assert.equal(parseServiceWorkingDir("linux", unit), linuxRepo);
+	assert.equal(serviceMatchesRepo("linux", unit, linuxRepo), true);
+	assert.equal(serviceMatchesRepo("linux", unit, "/home/alice/other"), false);
+});
+
+test("parseServiceLogsArgs and readLastLogLines handle flags, invalid input, and byte-capped tailing", () => {
+	assert.deepEqual(parseServiceLogsArgs([]), { ok: true, follow: false, lines: 100 });
+	assert.deepEqual(parseServiceLogsArgs(["-f", "-n", "25"]), {
+		ok: true,
+		follow: true,
+		lines: 25,
+	});
+	assert.deepEqual(parseServiceLogsArgs(["--follow", "--lines=500"]), {
+		ok: true,
+		follow: true,
+		lines: 500,
+	});
+	assert.equal(parseServiceLogsArgs(["-n"]).ok, false);
+	assert.equal(parseServiceLogsArgs(["-n", "0"]).ok, false);
+	assert.equal(parseServiceLogsArgs(["-n", "abc"]).ok, false);
+	assert.equal(parseServiceLogsArgs(["--lines=99999"]).ok, false);
+	assert.equal(parseServiceLogsArgs(["--bogus"]).ok, false);
+
+	const temp = mkdtempSync(path.join(os.tmpdir(), "pibot-service-logs-"));
+	try {
+		const empty = path.join(temp, "empty.log");
+		writeFileSync(empty, "");
+		assert.equal(readLastLogLines(empty, 10), "");
+
+		const logFile = path.join(temp, "server.log");
+		writeFileSync(logFile, "line1\nline2\nline3\nline4\n");
+		assert.equal(readLastLogLines(logFile, 2), "line3\nline4\n");
+		assert.equal(readLastLogLines(logFile, 10), "line1\nline2\nline3\nline4\n");
+		// When capped to fewer bytes than total size, the partial first line is dropped cleanly.
+		assert.equal(readLastLogLines(logFile, 10, 14), "line3\nline4\n");
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
+	}
+});
+
+test("service-cli.ts restart, restart --if-running, and logs work end-to-end with stubbed service manager", () => {
+	if (process.platform !== "darwin" && process.platform !== "linux") return;
+	const platform = process.platform;
+	const temp = mkdtempSync(path.join(os.tmpdir(), "pibot-service-cli-"));
+	try {
+		const homeDir = path.join(temp, "home");
+		const dataDir = path.join(temp, "data");
+		const binDir = path.join(temp, "bin");
+		const callLog = path.join(temp, "calls.log");
+		mkdirSync(homeDir, { recursive: true });
+		mkdirSync(binDir, { recursive: true });
+
+		// Create a fake launchctl (macOS) or systemctl (Linux) that logs calls and honors FAKE_ACTIVE=1.
+		const toolName = platform === "darwin" ? "launchctl" : "systemctl";
+		const stubPath = path.join(binDir, toolName);
+		writeFileSync(
+			stubPath,
+			`#!/bin/sh
+echo "$0 $*" >> ${JSON.stringify(callLog)}
+if [ "$1" = "list" ] || [ "$2" = "is-active" ]; then
+	if [ "\${FAKE_ACTIVE:-0}" = "1" ]; then
+		echo "active"
+		exit 0
+	fi
+	exit 3
+fi
+exit 0
+`,
+		);
+		chmodSync(stubPath, 0o755);
+
+		const repoRoot = path.resolve(".");
+		const runCli = (cliArgs: string[], extraEnv: Record<string, string> = {}) =>
+			spawnSync(process.execPath, [path.join(repoRoot, "scripts", "service-cli.ts"), ...cliArgs], {
+				encoding: "utf8",
+				env: {
+					...process.env,
+					HOME: homeDir,
+					PI_BOT_DATA: dataDir,
+					PATH: `${binDir}:${process.env.PATH ?? ""}`,
+					...extraEnv,
+				},
+			});
+
+		// 1. Not installed: restart fails (1), restart --if-running skips (2), logs fails (1).
+		const notInstalledRestart = runCli(["restart"]);
+		assert.equal(notInstalledRestart.status, 1);
+		assert.match(notInstalledRestart.stderr, /not installed/i);
+		assert.equal(runCli(["restart", "--if-running"]).status, 2);
+		assert.equal(runCli(["logs"]).status, 1);
+		assert.equal(runCli(["logs", "-n", "nope"]).status, 1);
+
+		// 2. Installed for a DIFFERENT repo: restart --if-running skips (2) even when active.
+		installServiceFiles({
+			platform,
+			homeDir,
+			spec: {
+				repoRoot: path.join(temp, "other-checkout"),
+				dataDir,
+				nodePath: process.execPath,
+				pathEnv: process.env.PATH ?? "/usr/bin:/bin",
+			},
+		});
+		assert.equal(runCli(["restart", "--if-running"], { FAKE_ACTIVE: "1" }).status, 2);
+
+		// 3. Installed for THIS repo: logs -n 2 returns last 2 lines; --if-running skips when inactive, restarts when active.
+		const installed = installServiceFiles({
+			platform,
+			homeDir,
+			spec: {
+				repoRoot,
+				dataDir,
+				nodePath: process.execPath,
+				pathEnv: process.env.PATH ?? "/usr/bin:/bin",
+			},
+		});
+		writeFileSync(installed.logPath, "alpha\nbeta\ngamma\n");
+		const logsRes = runCli(["logs", "-n", "2"]);
+		assert.equal(logsRes.status, 0, logsRes.stderr);
+		assert.equal(logsRes.stdout, "beta\ngamma\n");
+
+		assert.equal(runCli(["restart", "--if-running"], { FAKE_ACTIVE: "0" }).status, 2);
+
+		const autoRestart = runCli(["restart", "--if-running"], { FAKE_ACTIVE: "1" });
+		assert.equal(autoRestart.status, 0, autoRestart.stderr);
+		assert.match(autoRestart.stdout, /Restarted Pot background service/);
+
+		const explicitRestart = runCli(["restart"], { FAKE_ACTIVE: "1" });
+		assert.equal(explicitRestart.status, 0, explicitRestart.stderr);
+		const recorded = readFileSync(callLog, "utf8");
+		if (platform === "darwin") {
+			assert.match(recorded, /kickstart -k gui\/\d+\/com\.pot\.pibot/);
+		} else {
+			assert.match(recorded, /--user daemon-reload/);
+			assert.match(recorded, /--user restart pot\.service/);
+		}
 	} finally {
 		rmSync(temp, { recursive: true, force: true });
 	}

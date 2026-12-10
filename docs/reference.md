@@ -11,10 +11,10 @@ One-command install (works outside a checkout; installs into `~/.local/share/pi-
 sh scripts/bootstrap.sh [--start] [--no-bin]
 pot start [--no-open]              # builds UI if missing, runs src/server.ts, opens one-time link in browser
 pot login [--open] [--token-only]  # mint a fresh one-time sign-in link without restarting Pot
-pot update                         # runs scripts/update.sh against the installed checkout
+pot update [--no-restart]          # runs scripts/update.sh against the installed checkout (restarts daemon if running here)
 pot doctor                         # prints version, Node, sandbox preflight, UI build, and service status
 pot service install [--dry-run]    # writes user-level LaunchAgent (macOS) or systemd --user unit (Linux), 0600 log
-pot service uninstall | status
+pot service restart | logs [-f] [-n <lines>] | uninstall | status
 ```
 
 Environment overrides for `scripts/bootstrap.sh`: `PI_BOT_HOME` (default `~/.local/share/pi-bot`), `PI_BOT_BIN_DIR` (default `~/.local/bin`), `PI_BOT_DATA`, `PI_BOT_REPO`, `PI_BOT_REF`. Re-running `bootstrap.sh` on a clean checkout fast-forwards it; dirty checkouts and non-empty non-git directories are refused safely.
@@ -42,8 +42,8 @@ What `scripts/install.sh` does **not** do:
 What `scripts/update.sh` does and does **not** do:
 
 - Refuses to run if the git working tree is dirty (never stashes, resets, or discards local files).
-- Runs `git pull --ff-only`, `npm ci --ignore-scripts`, `npm run build:ui` and the same guest image check as install, prints the old -> new commit, and reminds you to restart the server (`npm run serve`).
-- Does **not** restart a running server or auto-apply updates from the server.
+- Runs `git pull --ff-only`, `npm ci --ignore-scripts`, `npm run build:ui` and the same guest image check as install, prints the old -> new commit, and restarts the background service automatically if it is installed for this checkout and currently running (pass `--no-restart` to skip).
+- Does **not** restart a manually started foreground terminal server or auto-apply updates from the server.
 
 ## Language (M6)
 
