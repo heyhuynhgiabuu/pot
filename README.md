@@ -61,9 +61,10 @@ Neither `bootstrap.sh` nor `install.sh` ever runs `sudo` or installs system pack
 ```sh
 pot start                          # start Pot and open the one-time sign-in link
 pot login [--open] [--token-only]  # mint a fresh one-time sign-in link without restarting Pot
-pot update                         # fast-forward pull, reinstall, rebuild UI
+pot update [--no-restart]          # fast-forward pull, reinstall, rebuild UI, and restart daemon if running
 pot doctor                         # check Node, VM/sandbox preflight, UI build, and service status
-pot service install                # run in the background (launchd on macOS, systemd --user on Linux)
+pot service install | restart | logs -f
+                                   # run in the background (launchd on macOS, systemd --user on Linux)
 pot backup <dest-dir>              # online-safe SQLite & workspace snapshot (secrets excluded by default)
 pot restore <backup-dir>           # restore a snapshot while Pot is stopped (--force rotates existing data)
 pot vm status | reset <slug>|--all # check VM base-image version or reset a bot's Linux disk (keeps workspace & chat)

@@ -1,17 +1,20 @@
-// CLI entry for `pot service install|uninstall|status` (M11): manages user-level macOS LaunchAgent / Linux systemd --user.
+// CLI entry for `pot service install|restart|logs|uninstall|status` (M11): manages user-level macOS LaunchAgent / Linux systemd --user.
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	installServiceFiles,
 	LAUNCHD_LABEL,
+	parseServiceLogsArgs,
+	readLastLogLines,
 	removeServiceFile,
 	type ServicePlatform,
 	SYSTEMD_UNIT,
 	serviceFilePath,
 	serviceLogPath,
+	serviceMatchesRepo,
 } from "../src/core/service-files.ts";
 import { publicBaseUrl } from "../src/web/config.ts";
 
@@ -44,7 +47,9 @@ function runCommand(cmd: string, args: string[]): { ok: boolean; stdout: string;
 }
 
 function usage(): void {
-	console.log("Usage: pot service <install [--dry-run] | uninstall | status>");
+	console.log(
+		"Usage: pot service <install [--dry-run] | restart | logs [-f] [-n <lines>] | uninstall | status>",
+	);
 }
 
 const args = process.argv.slice(2);
@@ -139,6 +144,102 @@ if (sub === "install") {
 		`  systemctl --user daemon-reload && systemctl --user enable ${SYSTEMD_UNIT} && systemctl --user restart ${SYSTEMD_UNIT}`,
 	);
 	process.exit(1);
+}
+
+if (sub === "restart") {
+	const ifRunning = args.includes("--if-running");
+	const filePath = serviceFilePath(platform, homeDir);
+	if (!existsSync(filePath)) {
+		if (ifRunning) process.exit(2);
+		console.error(
+			`Pot background service is not installed (${filePath}). Run 'pot service install' first.`,
+		);
+		process.exit(1);
+	}
+	if (ifRunning) {
+		const content = readFileSync(filePath, "utf8");
+		if (!serviceMatchesRepo(platform, content, REPO_ROOT)) {
+			process.exit(2);
+		}
+		const running =
+			platform === "darwin"
+				? runCommand("launchctl", ["list", LAUNCHD_LABEL]).ok
+				: runCommand("systemctl", ["--user", "is-active", SYSTEMD_UNIT]).ok;
+		if (!running) process.exit(2);
+	}
+	if (platform === "darwin") {
+		const uid = process.getuid?.();
+		let lastErr = "";
+		if (uid !== undefined) {
+			const kicked = runCommand("launchctl", ["kickstart", "-k", `gui/${uid}/${LAUNCHD_LABEL}`]);
+			if (kicked.ok) {
+				console.log("Restarted Pot background service (launchd).");
+				process.exit(0);
+			}
+			lastErr = kicked.stderr;
+			if (!ifRunning) {
+				const boot = runCommand("launchctl", ["bootstrap", `gui/${uid}`, filePath]);
+				if (boot.ok) {
+					console.log("Started Pot background service (launchd).");
+					process.exit(0);
+				}
+				if (boot.stderr) lastErr = boot.stderr;
+			}
+		}
+		if (!ifRunning) {
+			const loaded = runCommand("launchctl", ["load", "-w", filePath]);
+			if (loaded.ok) {
+				console.log("Started Pot background service (launchd).");
+				process.exit(0);
+			}
+			if (loaded.stderr) lastErr = loaded.stderr;
+		}
+		if (lastErr) console.error(lastErr);
+		console.error("Could not restart LaunchAgent automatically. Run manually:");
+		console.error(`  launchctl kickstart -k gui/$(id -u)/${LAUNCHD_LABEL}`);
+		process.exit(1);
+	}
+	const reloaded = runCommand("systemctl", ["--user", "daemon-reload"]);
+	const restarted = reloaded.ok
+		? runCommand("systemctl", ["--user", "restart", SYSTEMD_UNIT])
+		: reloaded;
+	if (restarted.ok) {
+		console.log("Restarted Pot background service (systemd --user).");
+		process.exit(0);
+	}
+	if (restarted.stderr) console.error(restarted.stderr);
+	console.error("Could not restart systemd --user service automatically. Run manually:");
+	console.error(`  systemctl --user daemon-reload && systemctl --user restart ${SYSTEMD_UNIT}`);
+	process.exit(1);
+}
+
+if (sub === "logs") {
+	if (args.includes("--help") || args.includes("-h")) {
+		console.log("Usage: pot service logs [-f] [-n <lines>]");
+		process.exit(0);
+	}
+	const parsed = parseServiceLogsArgs(args.slice(1));
+	if (!parsed.ok) {
+		console.error(parsed.error);
+		console.error("Usage: pot service logs [-f] [-n <lines>]");
+		process.exit(1);
+	}
+	const logPath = serviceLogPath(dataDir);
+	if (!existsSync(logPath)) {
+		console.error(
+			`No server log found at ${logPath}. Start the background service with 'pot service install'.`,
+		);
+		process.exit(1);
+	}
+	if (parsed.follow) {
+		const res = spawnSync("tail", ["-n", String(parsed.lines), "-f", "--", logPath], {
+			stdio: "inherit",
+		});
+		if (res.signal === "SIGINT" || res.signal === "SIGTERM") process.exit(0);
+		process.exit(res.status ?? 1);
+	}
+	process.stdout.write(readLastLogLines(logPath, parsed.lines));
+	process.exit(0);
 }
 
 if (sub === "uninstall") {

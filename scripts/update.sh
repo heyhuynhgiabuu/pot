@@ -1,7 +1,24 @@
 #!/bin/sh
 # Manual update script for pi-bot (M11): refuses on a dirty tree, fast-forward pulls,
-# reinstalls dependencies, rebuilds the UI, prints old->new commit, and reminds to restart.
+# reinstalls dependencies, rebuilds the UI, prints old->new commit, and restarts the daemon if running here.
 set -eu
+
+NO_RESTART=0
+for arg in "$@"; do
+	case "$arg" in
+		--no-restart)
+			NO_RESTART=1
+			;;
+		--help|-h)
+			echo "Usage: pot update [--no-restart]"
+			exit 0
+			;;
+		*)
+			echo "Unknown option for 'pot update': $arg" >&2
+			exit 1
+			;;
+	esac
+done
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd -P)
@@ -86,4 +103,17 @@ if [ "$OLD_FULL" = "$NEW_FULL" ]; then
 else
 	echo "Updated: $OLD_SHORT -> $NEW_SHORT"
 fi
-echo "Reminder: if the pi-bot server is running, restart it (stop it and run npm run serve) so the updated backend takes effect."
+if [ "$NO_RESTART" -eq 1 ]; then
+	echo "Skipped background service restart (--no-restart). Run 'pot service restart' when ready."
+else
+	restart_rc=0
+	node "$REPO_ROOT/scripts/service-cli.ts" restart --if-running || restart_rc=$?
+	if [ "$restart_rc" -eq 0 ]; then
+		:
+	elif [ "$restart_rc" -eq 2 ]; then
+		echo "Reminder: if Pot is running in a terminal, restart it (Ctrl+C and 'pot start'), or run 'pot service restart' for the background service."
+	else
+		echo "Warning: update finished, but restarting the background service failed. Run 'pot service restart' manually." >&2
+		exit 1
+	fi
+fi
