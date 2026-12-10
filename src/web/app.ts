@@ -525,7 +525,15 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		{
 			method: "GET",
 			pattern: new RegExp(`^/api/bots/${SLUG}/browser/stream$`),
-			handler: ({ req, res, params }) => browserStreamApi(bot, params[0] as string, req, res),
+			handler: ({ req, res, params }) => {
+				if (registry.full) throw new HttpError(503, "too many open streams");
+				const session = cookieValue(req.headers.cookie, SESSION_COOKIE);
+				return browserStreamApi(bot, params[0] as string, req, res, {
+					registry,
+					heartbeatMs,
+					signedIn: () => auth.verifySession(session),
+				});
+			},
 		},
 		{
 			method: "GET",
@@ -1346,6 +1354,10 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 
 	const activeLiveVoice = new Set<LiveVoiceBridgeHandle>();
 	server.on("upgrade", (req, socket, head) => {
+		if (secureAccess && "tailscale-funnel-request" in req.headers) {
+			rejectWebSocketUpgrade(socket, 403, "requests through Tailscale Funnel are refused");
+			return;
+		}
 		const hostname = hostnameOf(req.headers.host ?? "");
 		if (!hostname || !allowedName(hostname)) {
 			rejectWebSocketUpgrade(socket, 403, "host not allowed");

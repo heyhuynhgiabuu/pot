@@ -221,3 +221,106 @@ export async function resolveContainedWorkspaceFile(
 	}
 	return { realPath: realFile, size: info.size };
 }
+
+/**
+ * Copy a workspace-relative regular file into a server-owned staging path (`destFilePath`) with full symlink-refusal
+ * and TOCTOU protection: walks every segment with `lstat`, verifies `realpath` containment, opens the leaf with
+ * `O_RDONLY | O_NOFOLLOW`, verifies `(dev, ino)` and `<= LIBRARY_MAX_FILE_BYTES`, and writes `destFilePath` with
+ * `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW` (mode `0600`).
+ */
+export async function stageContainedWorkspaceFile(
+	workspaceDir: string,
+	relative: string,
+	destFilePath: string,
+): Promise<{ size: number; basename: string }> {
+	const segments = checkRelativePath(relative);
+	const notFound = () => new LibraryError("not-found", "no such file in the workspace");
+	const resolvedRoot = path.resolve(workspaceDir);
+	let realRoot: string;
+	try {
+		const rootInfo = await lstat(resolvedRoot);
+		if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw notFound();
+		realRoot = await realpath(resolvedRoot);
+	} catch (error) {
+		throw error instanceof LibraryError ? error : notFound();
+	}
+
+	// Refuse any symlink along every path segment before opening the leaf.
+	let current = resolvedRoot;
+	for (let i = 0; i < segments.length - 1; i++) {
+		current = path.join(current, segments[i] as string);
+		try {
+			const dirInfo = await lstat(current);
+			if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw notFound();
+		} catch (error) {
+			throw error instanceof LibraryError ? error : notFound();
+		}
+	}
+
+	const lexical = path.resolve(resolvedRoot, ...segments);
+	if (!lexical.startsWith(resolvedRoot + path.sep)) {
+		throw new LibraryError("bad-path", "path leaves the workspace");
+	}
+	let info: Awaited<ReturnType<typeof lstat>>;
+	let realFile: string;
+	try {
+		info = await lstat(lexical);
+		if (!info.isFile() || info.isSymbolicLink()) throw notFound();
+		realFile = await realpath(lexical);
+	} catch (error) {
+		throw error instanceof LibraryError ? error : notFound();
+	}
+	if (!realFile.startsWith(realRoot + path.sep)) throw notFound();
+	if (info.size > LIBRARY_MAX_FILE_BYTES) {
+		throw new LibraryError("too-large", "that file is too big to upload (over 20 MiB)");
+	}
+
+	let srcHandle: Awaited<ReturnType<typeof open>>;
+	try {
+		srcHandle = await open(realFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+	} catch {
+		throw notFound();
+	}
+	let dstHandle: Awaited<ReturnType<typeof open>> | undefined;
+	try {
+		const opened = await srcHandle.stat();
+		if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) {
+			throw notFound();
+		}
+		if (opened.size > LIBRARY_MAX_FILE_BYTES) {
+			throw new LibraryError("too-large", "that file is too big to upload (over 20 MiB)");
+		}
+		dstHandle = await open(
+			destFilePath,
+			constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+			0o600,
+		);
+		const buf = Buffer.allocUnsafe(64 * 1024);
+		let total = 0;
+		for (;;) {
+			const { bytesRead } = await srcHandle.read(buf, 0, buf.length, null);
+			if (bytesRead === 0) break;
+			total += bytesRead;
+			if (total > LIBRARY_MAX_FILE_BYTES) {
+				throw new LibraryError("too-large", "that file is too big to upload (over 20 MiB)");
+			}
+			let written = 0;
+			while (written < bytesRead) {
+				const res = await dstHandle.write(buf, written, bytesRead - written);
+				written += res.bytesWritten;
+			}
+		}
+		return { size: total, basename: segments[segments.length - 1] as string };
+	} catch (error) {
+		if (dstHandle) {
+			await dstHandle.close().catch(() => {});
+			dstHandle = undefined;
+			const { unlink } = await import("node:fs/promises");
+			await unlink(destFilePath).catch(() => {});
+		}
+		throw error;
+	} finally {
+		await srcHandle.close().catch(() => {});
+		if (dstHandle) await dstHandle.close().catch(() => {});
+	}
+}

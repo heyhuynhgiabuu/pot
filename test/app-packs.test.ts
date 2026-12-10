@@ -139,6 +139,29 @@ test("parseAppPackManifest rejects invalid schemas, foreign origins, forbidden h
 			AppPackError,
 		);
 	}
+	// http-declarative tool with access: "read" must use GET (never POST/DELETE/PUT/PATCH)
+	for (const method of ["POST", "DELETE", "PUT", "PATCH"] as const) {
+		assert.throws(
+			() =>
+				parseAppPackManifest(
+					{
+						...validDeclarative,
+						tools: [
+							{
+								...validDeclarative.tools[0],
+								access: "read",
+								request: {
+									...validDeclarative.tools[0].request,
+									method,
+								},
+							},
+						],
+					},
+					"acme",
+				),
+			AppPackError,
+		);
+	}
 	// MCP allowWrite: true without readTools
 	assert.throws(
 		() =>

@@ -749,3 +749,59 @@ test("sign-in form: a long hidden state token (__VIEWSTATE) is kept", () => {
 	assert.deepEqual(form.hidden, [["__VIEWSTATE", state]]);
 	assert.equal(form.usernameField, "u");
 });
+
+test("Vault API: updating or deleting a login clears matching persisted browser cookies without launching Chrome", async () => {
+	await withServer(async (h) => {
+		const sessionDir = path.join(h.dataDir, "state", "browser-sessions");
+		mkdirSync(sessionDir, { recursive: true });
+		const sessionFile = path.join(sessionDir, "pi.json");
+		const writeCookies = () =>
+			writeFileSync(
+				sessionFile,
+				JSON.stringify({
+					version: 1,
+					savedAt: Date.now(),
+					cookies: [
+						{ name: "sid", value: "v1", domain: ".example.com", path: "/" },
+						{ name: "other", value: "v2", domain: "keep.example.org", path: "/" },
+					],
+				}),
+				{ mode: 0o600 },
+			);
+
+		const created = await h.post("/api/vault/logins", {
+			websites: ["example.com"],
+			username: "me",
+			password: PASSWORD,
+		});
+		assert.equal(created.status, 200);
+		const id = created.json.item.id as string;
+
+		// Update login -> strips example.com cookies, keeps keep.example.org
+		writeCookies();
+		const updated = await h.request("PUT", `/api/vault/logins/${id}`, {
+			body: { websites: ["example.com"], username: "me", password: VALUE },
+		});
+		assert.equal(updated.status, 200);
+		const afterUpdate = JSON.parse(readFileSync(sessionFile, "utf8")) as {
+			cookies: Array<{ domain: string }>;
+		};
+		assert.deepEqual(
+			afterUpdate.cookies.map((c) => c.domain),
+			["keep.example.org"],
+		);
+
+		// Delete login -> strips example.com cookies again, keeps keep.example.org
+		writeCookies();
+		const updatedId = updated.json.item.id as string;
+		const deleted = await h.request("DELETE", `/api/vault/items/${updatedId}`);
+		assert.equal(deleted.status, 200);
+		const afterDelete = JSON.parse(readFileSync(sessionFile, "utf8")) as {
+			cookies: Array<{ domain: string }>;
+		};
+		assert.deepEqual(
+			afterDelete.cookies.map((c) => c.domain),
+			["keep.example.org"],
+		);
+	});
+});

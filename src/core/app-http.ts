@@ -325,6 +325,8 @@ export type ExecuteAppHttpOptions = {
 	getAuth: () => Promise<ConnectorSecret>;
 	getRedactionSecrets: () => Promise<readonly ConnectorSecret[]>;
 	allowedMethods?: readonly AppHttpMethod[];
+	/** Allow loopback origins (`127.0.0.1`, `::1`, `localhost`) to bypass `guardedRequest`. Defaults to `false` (fail-closed). */
+	allowLoopback?: boolean;
 	timeoutMs?: number;
 	maxBytes?: number;
 	fetch?: WebFetchFn;
@@ -439,7 +441,7 @@ export async function executeAppHttpRequest(
 	let response: Response;
 	try {
 		const host = url.hostname.toLowerCase();
-		if (LOOPBACK_HOSTS.has(host)) {
+		if (options.allowLoopback === true && LOOPBACK_HOSTS.has(host)) {
 			const fn: WebFetchFn = options.fetch ?? ((input, init) => fetch(input, init));
 			response = await fn(url.toString(), {
 				method: request.method,
@@ -554,7 +556,7 @@ export function buildDeclarativeAppExtension(
 				description: declarativeToolDescription(tool, mode),
 				parameters: normalizeMcpInputSchema(tool.inputSchema),
 				callers: ["tools"],
-				...(mode === "read" ? { replay: "safe" as const } : {}),
+				...(mode === "read" && tool.request.method === "GET" ? { replay: "safe" as const } : {}),
 				execute: async (rawArgs) => {
 					// Fail closed if a custom pack was modified or revoked on disk after load.
 					if (pack.source === "custom" && !appPacks.verifyHash(pack.id, pack.hash)) {
@@ -568,9 +570,9 @@ export function buildDeclarativeAppExtension(
 							isError: true,
 						};
 					}
-					// Never allow a write tool downgraded to "read" to issue a mutating HTTP method.
+					// Any tool configured as "read" is strictly restricted to GET/HEAD.
 					const allowedMethods: readonly AppHttpMethod[] | undefined =
-						mode === "read" && tool.access === "write" ? ["GET", "HEAD"] : undefined;
+						mode === "read" ? ["GET", "HEAD"] : undefined;
 
 					const args = (
 						rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs : {}
@@ -600,6 +602,7 @@ export function buildDeclarativeAppExtension(
 							},
 							getAuth: options.getAuth,
 							getRedactionSecrets: options.getRedactionSecrets,
+							allowLoopback: true,
 							...(allowedMethods ? { allowedMethods } : {}),
 							...(tool.response?.maxBytes !== undefined
 								? { maxBytes: tool.response.maxBytes }

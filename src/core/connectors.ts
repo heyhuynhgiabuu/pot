@@ -1552,7 +1552,22 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				clock(),
 			);
 			if (granted) return undefined;
+			// Always redact secret-looking arguments before persisting any approval card or auto-allow record
+			// (for every mode, not only `review`). `hash` stays on the raw arguments so `takeConnectorGrant` matches on retry.
 			let cardArgsText = argsText;
+			const secretKind = argsLookLikeSecret(call.arguments) ?? looksLikeSecret(argsText);
+			if (secretKind !== undefined) {
+				try {
+					const redacted = redactSecretArgs(call.arguments);
+					const preview = argsPreview(redacted);
+					cardArgsText =
+						argsLookLikeSecret(redacted) === undefined && looksLikeSecret(preview) === undefined
+							? preview
+							: `[redacted: arguments look like ${secretKind}]`;
+				} catch {
+					cardArgsText = `[redacted: arguments look like ${secretKind}]`;
+				}
+			}
 			let rule: Approval["rule"];
 			if (target.mode === "review") {
 				let argsJson: string | undefined;
@@ -1568,20 +1583,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 					if (permissions.allowRules.length === 0) return { kind: "card" as const };
 					if (argsJson === undefined || argsJson.length > RULE_JUDGE_ARGS_MAX)
 						return { kind: "card" as const };
-					const secretKind = argsLookLikeSecret(call.arguments);
-					if (secretKind !== undefined) {
-						try {
-							const redacted = redactSecretArgs(call.arguments);
-							const preview = argsPreview(redacted);
-							cardArgsText =
-								argsLookLikeSecret(redacted) === undefined && looksLikeSecret(preview) === undefined
-									? preview
-									: `[redacted: arguments look like ${secretKind}]`;
-						} catch {
-							cardArgsText = `[redacted: arguments look like ${secretKind}]`;
-						}
-						return { kind: "card" as const };
-					}
+					if (secretKind !== undefined) return { kind: "card" as const };
 					if (isReviewBurstCapped(burstKey, clock())) return { kind: "card" as const };
 					if (
 						hasRuleClaim(
@@ -1609,7 +1611,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 							callId: call.id,
 							server: target.server,
 							tool: target.tool,
-							argsText,
+							argsText: cardArgsText,
 							argsHash: hash,
 							rule: { kind: "matched", text: verdict.rule.text },
 							at: now,

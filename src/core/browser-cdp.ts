@@ -3,14 +3,23 @@
 // in-process DNS-pinned SSRF proxy (`browser-proxy.ts`), isolates each bot in its own `BrowserContext`, persists
 // per-bot cookies at `0600` (`browser-sessions.ts`), and shuts down automatically after an idle period.
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
 	accessSync,
+	chmodSync,
+	closeSync,
 	constants,
 	existsSync,
+	fstatSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
-	renameSync,
+	openSync,
+	readSync,
+	realpathSync,
 	rmSync,
+	unlinkSync,
+	writeSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,6 +34,8 @@ import type {
 import type { CdpAxNode } from "./browser-ax.ts";
 import { type BrowserProxy, type BrowserProxyOptions, startBrowserProxy } from "./browser-proxy.ts";
 import type { BrowserCookie, BrowserSessionStore } from "./browser-sessions.ts";
+import { stageContainedWorkspaceFile } from "./library.ts";
+import { hostMatchesWebsites } from "./registrable-domain.ts";
 import type { DnsResolver } from "./web.ts";
 
 export type {
@@ -83,6 +94,8 @@ export type BrowserActivePage = {
 export type BrowserElementMeta = {
 	readonly tag: string;
 	readonly type?: string;
+	readonly role?: string;
+	readonly isContentEditable?: boolean;
 	readonly isSubmit: boolean;
 	readonly inForm: boolean;
 	readonly isSearch: boolean;
@@ -145,6 +158,8 @@ export type BrowserEngine = {
 	screenshot(botKey: string, options?: { signal?: AbortSignal }): Promise<BrowserScreenshot>;
 	activePage(botKey: string): Promise<BrowserActivePage | undefined>;
 	inspectElement(botKey: string, backendDOMNodeId: number): Promise<BrowserElementMeta>;
+	/** Inspect the currently focused DOM element (walking open shadow roots) for `press` without `ref`. */
+	inspectActiveElement?(botKey: string): Promise<BrowserElementMeta | undefined>;
 	act(
 		botKey: string,
 		command: BrowserActCommand,
@@ -153,7 +168,10 @@ export type BrowserEngine = {
 	fillLogin(
 		botKey: string,
 		credentials: { username: string; password: string },
+		options?: { expectedOrigin?: string },
 	): Promise<BrowserFillLoginResult>;
+	/** Copy a workspace-contained file into a server-owned temp dir outside `/workspace` before upload. */
+	stageUploadFile?(botKey: string, workspaceDir: string, relativePath: string): Promise<string>;
 	upload(
 		botKey: string,
 		backendDOMNodeId: number,
@@ -190,6 +208,8 @@ export type BrowserEngine = {
 	): Promise<void>;
 	closeBot(botKey: string): Promise<void>;
 	clearBotData(botKey: string): Promise<boolean>;
+	/** Evict cookies matching `websites` from persisted sessions and (if already running) live Chrome contexts. */
+	forgetWebsites?(websites: readonly string[]): Promise<void>;
 	activeBots(): number;
 	close(): Promise<void>;
 };
@@ -458,6 +478,9 @@ type TabState = {
 	title: string;
 };
 
+const MAX_STAGED_UPLOADS = 8;
+const MAX_STAGED_UPLOAD_BYTES = 64 * 1024 * 1024;
+
 type BotContextState = {
 	browserContextId: string;
 	tabs: TabState[];
@@ -474,6 +497,9 @@ type BotContextState = {
 	latestFrame?: { seq: number; bytes: Buffer; width: number; height: number };
 	screencastSessionId?: string;
 	screencastUnsub?: () => void;
+	downloadStagingDir?: string;
+	uploadStagingDir?: string;
+	uploadEntries: { dir: string; bytes: number }[];
 };
 
 type RunningChrome = {
@@ -520,6 +546,53 @@ function mapCdpCookies(raw: unknown): BrowserCookie[] {
 	return out;
 }
 
+const ELEMENT_META_FN = `function() {
+	const tag = (this.tagName || "").toLowerCase();
+	const type = typeof this.type === "string" ? this.type.toLowerCase() : undefined;
+	const form = this.form || (typeof this.closest === "function" ? this.closest("form") : null);
+	const resolveAttr = (el, attr) => {
+		if (!el || typeof el.getAttribute !== "function") return undefined;
+		const raw = Element.prototype.getAttribute.call(el, attr);
+		if (typeof raw !== "string" || raw.trim() === "") return undefined;
+		try {
+			return new URL(raw, document.baseURI).href;
+		} catch {
+			return raw;
+		}
+	};
+	const formAction = resolveAttr(this, "formaction") || resolveAttr(form, "action");
+	const isSubmit = (tag === "input" && (type === "submit" || type === "image")) ||
+		(tag === "button" && (!type || type === "submit") && Boolean(form));
+	const role = typeof this.getAttribute === "function" ? (this.getAttribute("role") || "").toLowerCase() : "";
+	const isSearch = type === "search" || role === "searchbox" ||
+		(form && (Element.prototype.getAttribute.call(form, "role") || "").toLowerCase() === "search");
+	const isContentEditable = Boolean(this.isContentEditable);
+	const label = (
+		(typeof this.getAttribute === "function" && this.getAttribute("aria-label")) ||
+		(typeof this.innerText === "string" && this.innerText) ||
+		(typeof this.value === "string" && (tag === "input" && (type === "submit" || type === "button") ? this.value : "")) ||
+		(typeof this.title === "string" && this.title) ||
+		""
+	).replace(/\\s+/g, " ").trim().slice(0, 120);
+	return { tag, type, role, isContentEditable, isSubmit, inForm: Boolean(form), isSearch: Boolean(isSearch), formAction, label };
+}`;
+
+function parseElementMeta(value: Partial<BrowserElementMeta> | undefined): BrowserElementMeta {
+	return {
+		tag: typeof value?.tag === "string" ? value.tag : "",
+		...(typeof value?.type === "string" ? { type: value.type } : {}),
+		...(typeof value?.role === "string" && value.role !== "" ? { role: value.role } : {}),
+		...(typeof value?.isContentEditable === "boolean"
+			? { isContentEditable: value.isContentEditable }
+			: {}),
+		isSubmit: Boolean(value?.isSubmit),
+		inForm: Boolean(value?.inForm),
+		isSearch: Boolean(value?.isSearch),
+		...(typeof value?.formAction === "string" ? { formAction: value.formAction } : {}),
+		label: typeof value?.label === "string" ? value.label : "",
+	};
+}
+
 /** Create the lazy Raw-CDP browser engine backed by system Chrome/Chromium and the in-process SSRF proxy. */
 export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserEngine {
 	const maxContexts = options.maxContexts ?? DEFAULT_MAX_CONTEXTS;
@@ -538,7 +611,122 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 	const frameSubscribers = new Map<string, Set<(frame: BrowserFrameEvent) => void>>();
 	const preferredViewports = new Map<string, { width: number; height: number; dpr: number }>();
 	const downloadsByBot = new Map<string, BrowserDownloadItem[]>();
-	const downloadTargetByGuid = new Map<string, { botKey: string; downloadDir: string }>();
+	const downloadTargetByGuid = new Map<
+		string,
+		{ botKey: string; stagingDir: string; workspaceDir: string }
+	>();
+	let uploadSeq = 0;
+
+	const cleanupStagingDirs = (state: BotContextState): void => {
+		if (state.downloadStagingDir) {
+			rmSync(state.downloadStagingDir, { recursive: true, force: true });
+			state.downloadStagingDir = undefined;
+		}
+		if (state.uploadStagingDir) {
+			rmSync(state.uploadStagingDir, { recursive: true, force: true });
+			state.uploadStagingDir = undefined;
+		}
+		state.uploadEntries = [];
+	};
+
+	/** Copy a staged Chrome download into `<workspaceDir>/downloads/<name>` with strict symlink & (dev, ino) checks. */
+	const copyStagedDownloadToWorkspace = (
+		stagedPath: string,
+		workspaceDir: string,
+		suggested: string,
+	): string => {
+		const resolvedWorkspace = path.resolve(workspaceDir);
+		const wsInfo = lstatSync(resolvedWorkspace);
+		if (!wsInfo.isDirectory() || wsInfo.isSymbolicLink()) {
+			throw new Error("workspace is not a regular directory");
+		}
+		const realWorkspace = realpathSync(resolvedWorkspace);
+		const downloadsDir = path.join(realWorkspace, "downloads");
+		if (existsSync(downloadsDir)) {
+			const dlInfo = lstatSync(downloadsDir);
+			if (!dlInfo.isDirectory() || dlInfo.isSymbolicLink()) {
+				throw new Error("downloads path is a symlink or not a directory");
+			}
+		} else {
+			mkdirSync(downloadsDir, { mode: 0o755 });
+		}
+		const realDownloads = realpathSync(downloadsDir);
+		if (realDownloads !== path.join(realWorkspace, "downloads")) {
+			throw new Error("downloads directory escaped workspace");
+		}
+		const dlDirStat = lstatSync(realDownloads);
+		if (!dlDirStat.isDirectory() || dlDirStat.isSymbolicLink()) {
+			throw new Error("downloads directory replaced by symlink");
+		}
+
+		const ext = path.extname(suggested);
+		const stem = ext ? suggested.slice(0, -ext.length) : suggested;
+		let srcFd: number | undefined;
+		let dstFd: number | undefined;
+		let chosenName = suggested;
+		let destPath = "";
+		try {
+			srcFd = openSync(stagedPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+			const srcStat = fstatSync(srcFd);
+			if (!srcStat.isFile()) throw new Error("staged download is not a regular file");
+
+			for (let n = 0; n < 50; n++) {
+				chosenName = n === 0 ? suggested : `${stem}-${n}${ext}`;
+				destPath = path.join(realDownloads, chosenName);
+				try {
+					dstFd = openSync(
+						destPath,
+						constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+						0o644,
+					);
+					break;
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+					throw error;
+				}
+			}
+			if (dstFd === undefined) throw new Error("could not allocate download filename");
+
+			const buf = Buffer.allocUnsafe(64 * 1024);
+			for (;;) {
+				const n = readSync(srcFd, buf, 0, buf.length, null);
+				if (n === 0) break;
+				let offset = 0;
+				while (offset < n) {
+					offset += writeSync(dstFd, buf, offset, n - offset);
+				}
+			}
+
+			// Verify destination path still points to the exact file we created inside downloadsDir.
+			const dstStat = fstatSync(dstFd);
+			const afterStat = lstatSync(destPath);
+			if (afterStat.dev !== dstStat.dev || afterStat.ino !== dstStat.ino) {
+				throw new Error("download destination changed during copy");
+			}
+			return chosenName;
+		} catch (error) {
+			if (dstFd !== undefined && destPath) {
+				try {
+					const fdStat = fstatSync(dstFd);
+					const pathStat = lstatSync(destPath);
+					if (pathStat.dev === fdStat.dev && pathStat.ino === fdStat.ino) {
+						unlinkSync(destPath);
+					}
+				} catch {
+					// Best-effort cleanup.
+				}
+			}
+			throw error;
+		} finally {
+			if (srcFd !== undefined) closeSync(srcFd);
+			if (dstFd !== undefined) closeSync(dstFd);
+			try {
+				unlinkSync(stagedPath);
+			} catch {
+				// Best-effort cleanup of staged file.
+			}
+		}
+	};
 
 	const sanitizeDownloadName = (raw: string): string => {
 		const base = path
@@ -713,7 +901,10 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			for (const [botKey, state] of bots) {
 				stopBotScreencast(state);
 				await persistBotCookies(current, botKey, state);
+				cleanupStagingDirs(state);
 			}
+		} else {
+			for (const state of bots.values()) cleanupStagingDirs(state);
 		}
 		running = undefined;
 		bots.clear();
@@ -838,8 +1029,13 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 				}
 				if (!ownerKey && bots.size === 1) ownerKey = [...bots.keys()][0];
 				if (!ownerKey || !workspaceFor) return;
-				const downloadDir = path.join(workspaceFor(ownerKey), "downloads");
-				downloadTargetByGuid.set(guid, { botKey: ownerKey, downloadDir });
+				const ownerState = bots.get(ownerKey);
+				if (!ownerState?.downloadStagingDir) return;
+				downloadTargetByGuid.set(guid, {
+					botKey: ownerKey,
+					stagingDir: ownerState.downloadStagingDir,
+					workspaceDir: workspaceFor(ownerKey),
+				});
 				recordDownload(ownerKey, {
 					guid,
 					filename: suggested,
@@ -857,7 +1053,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 				const prev = list?.find((item) => item.guid === guid);
 				if (!prev) return;
 				const rawState = params.state;
-				const state: BrowserDownloadItem["state"] =
+				let state: BrowserDownloadItem["state"] =
 					rawState === "completed" || rawState === "canceled" ? rawState : "inProgress";
 				const receivedBytes =
 					typeof params.receivedBytes === "number" ? params.receivedBytes : prev.receivedBytes;
@@ -865,25 +1061,33 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 					typeof params.totalBytes === "number" ? params.totalBytes : prev.totalBytes;
 				let filename = prev.filename;
 				let relativePath = prev.relativePath;
+				const stagedFile = path.join(target.stagingDir, guid);
 				if (state === "completed") {
-					const src = path.join(target.downloadDir, guid);
-					if (existsSync(src)) {
-						let candidate = filename;
-						const ext = path.extname(filename);
-						const stem = ext ? filename.slice(0, -ext.length) : filename;
-						for (let n = 1; existsSync(path.join(target.downloadDir, candidate)) && n < 50; n++) {
-							candidate = `${stem}-${n}${ext}`;
-						}
+					if (existsSync(stagedFile)) {
 						try {
-							renameSync(src, path.join(target.downloadDir, candidate));
-							filename = candidate;
-							relativePath = `downloads/${candidate}`;
+							const copied = copyStagedDownloadToWorkspace(
+								stagedFile,
+								target.workspaceDir,
+								filename,
+							);
+							filename = copied;
+							relativePath = `downloads/${copied}`;
 						} catch {
-							relativePath = `downloads/${guid}`;
+							// Fail closed (e.g. symlink planted at /workspace/downloads): do not expose guid path.
+							state = "canceled";
+							relativePath = undefined;
 						}
+					} else {
+						state = "canceled";
+						relativePath = undefined;
 					}
 					downloadTargetByGuid.delete(guid);
 				} else if (state === "canceled") {
+					try {
+						unlinkSync(stagedFile);
+					} catch {
+						// Best-effort cleanup of partial staged download.
+					}
 					downloadTargetByGuid.delete(guid);
 				}
 				recordDownload(target.botKey, {
@@ -979,18 +1183,22 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			throw new Error("CDP Target.createBrowserContext returned no browserContextId");
 		}
 		await restoreBotCookies(chrome, botKey, browserContextId);
+		let downloadStagingDir: string | undefined;
 		if (workspaceFor && !botKey.startsWith("conv:")) {
 			try {
-				const downloadPath = path.join(workspaceFor(botKey), "downloads");
-				mkdirSync(downloadPath, { recursive: true });
+				downloadStagingDir = mkdtempSync(path.join(os.tmpdir(), "pibot-browser-dl-"));
+				chmodSync(downloadStagingDir, 0o700);
 				await chrome.client.send("Browser.setDownloadBehavior", {
 					behavior: "allowAndName",
-					downloadPath,
+					downloadPath: downloadStagingDir,
 					browserContextId,
 					eventsEnabled: true,
 				});
 			} catch {
-				// Best-effort download behavior configuration.
+				if (downloadStagingDir) {
+					rmSync(downloadStagingDir, { recursive: true, force: true });
+					downloadStagingDir = undefined;
+				}
 			}
 		}
 		const pref = preferredViewports.get(botKey);
@@ -1007,12 +1215,15 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			fillingLogin: false,
 			control: false,
 			frameSeq: 0,
+			...(downloadStagingDir ? { downloadStagingDir } : {}),
+			uploadEntries: [],
 		};
 		bots.set(botKey, state);
 		try {
 			await openTab(chrome, state);
 		} catch (error) {
 			bots.delete(botKey);
+			cleanupStagingDirs(state);
 			await chrome.client
 				.send("Target.disposeBrowserContext", { browserContextId })
 				.catch(() => {});
@@ -1294,39 +1505,37 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 				"Runtime.callFunctionOn",
 				{
 					objectId,
-					functionDeclaration: `function() {
-						const tag = (this.tagName || "").toLowerCase();
-						const type = typeof this.type === "string" ? this.type.toLowerCase() : undefined;
-						const form = this.form || (typeof this.closest === "function" ? this.closest("form") : null);
-						const formAction = form && typeof form.action === "string" && form.action ? form.action : undefined;
-						const isSubmit = (tag === "input" && (type === "submit" || type === "image")) ||
-							(tag === "button" && (!type || type === "submit") && Boolean(form));
-						const role = typeof this.getAttribute === "function" ? (this.getAttribute("role") || "").toLowerCase() : "";
-						const isSearch = type === "search" || role === "searchbox" ||
-							(form && (form.getAttribute("role") || "").toLowerCase() === "search");
-						const label = (
-							(typeof this.getAttribute === "function" && this.getAttribute("aria-label")) ||
-							(typeof this.innerText === "string" && this.innerText) ||
-							(typeof this.value === "string" && (tag === "input" && (type === "submit" || type === "button") ? this.value : "")) ||
-							(typeof this.title === "string" && this.title) ||
-							""
-						).replace(/\\s+/g, " ").trim().slice(0, 120);
-						return { tag, type, isSubmit, inForm: Boolean(form), isSearch: Boolean(isSearch), formAction, label };
-					}`,
+					functionDeclaration: ELEMENT_META_FN,
 					returnByValue: true,
 				},
 				tab.sessionId,
 			);
-			const value = (res.result as { value?: Partial<BrowserElementMeta> })?.value;
-			return {
-				tag: typeof value?.tag === "string" ? value.tag : "",
-				...(typeof value?.type === "string" ? { type: value.type } : {}),
-				isSubmit: Boolean(value?.isSubmit),
-				inForm: Boolean(value?.inForm),
-				isSearch: Boolean(value?.isSearch),
-				...(typeof value?.formAction === "string" ? { formAction: value.formAction } : {}),
-				label: typeof value?.label === "string" ? value.label : "",
-			};
+			return parseElementMeta(
+				(res.result as { value?: Partial<BrowserElementMeta> } | undefined)?.value,
+			);
+		},
+
+		async inspectActiveElement(botKey) {
+			const chrome = await ensureChrome();
+			const { tab } = getActiveTab(botKey);
+			const res = await chrome.client.send(
+				"Runtime.evaluate",
+				{
+					expression: `(() => {
+						let el = document.activeElement;
+						while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+							el = el.shadowRoot.activeElement;
+						}
+						if (!el) return null;
+						return (${ELEMENT_META_FN}).call(el);
+					})()`,
+					returnByValue: true,
+				},
+				tab.sessionId,
+			);
+			const raw = (res.result as { value?: Partial<BrowserElementMeta> | null } | undefined)?.value;
+			if (!raw || typeof raw !== "object") return undefined;
+			return parseElementMeta(raw);
 		},
 
 		async act(botKey, command, callOptions) {
@@ -1376,30 +1585,60 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 					break;
 				}
 				case "type": {
-					await chrome.client
-						.send("DOM.focus", { backendNodeId: command.backendDOMNodeId }, tab.sessionId)
-						.catch(() => {});
-					const { x, y } = await elementCenter(
+					const objectId = await resolveObjectId(
 						chrome.client,
 						tab.sessionId,
 						command.backendDOMNodeId,
 					);
-					await chrome.client.send(
-						"Input.dispatchMouseEvent",
-						{ type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 },
+					const editableCheck = await chrome.client.send(
+						"Runtime.callFunctionOn",
+						{
+							objectId,
+							functionDeclaration: `function() {
+								if (!this || this.disabled || this.readOnly) return { ok: false, reason: "element is disabled or read-only" };
+								const tag = (this.tagName || "").toLowerCase();
+								if (tag === "button" || tag === "a") return { ok: false, reason: "cannot type into a button or link" };
+								if (typeof this.closest === "function" && this.closest("button, a[href]")) {
+									return { ok: false, reason: "cannot type into an element inside a button or link" };
+								}
+								if (tag === "textarea") return { ok: true };
+								if (tag === "input") {
+									const t = (this.type || "text").toLowerCase();
+									const nonText = new Set(["button", "submit", "reset", "image", "checkbox", "radio", "file", "hidden", "range", "color"]);
+									if (nonText.has(t)) return { ok: false, reason: "cannot type into input[type=" + t + "]" };
+									return { ok: true };
+								}
+								if (this.isContentEditable) return { ok: true };
+								return { ok: false, reason: "target element <" + (tag || "unknown") + "> is not editable" };
+							}`,
+							returnByValue: true,
+						},
 						tab.sessionId,
 					);
-					await chrome.client.send(
-						"Input.dispatchMouseEvent",
-						{ type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 },
-						tab.sessionId,
-					);
-					if (command.clear) {
-						const objectId = await resolveObjectId(
-							chrome.client,
-							tab.sessionId,
-							command.backendDOMNodeId,
+					const checkVal = (
+						editableCheck.result as { value?: { ok?: boolean; reason?: string } } | undefined
+					)?.value;
+					if (!checkVal?.ok) {
+						throw new Error(
+							`Refused type action: ${checkVal?.reason ?? "target is not editable"}.`,
 						);
+					}
+					// Focus via DOM.focus + element.focus() only — never dispatch synthetic mouse clicks on type.
+					await chrome.client
+						.send("DOM.focus", { backendNodeId: command.backendDOMNodeId }, tab.sessionId)
+						.catch(() => {});
+					await chrome.client
+						.send(
+							"Runtime.callFunctionOn",
+							{
+								objectId,
+								functionDeclaration:
+									"function() { if (typeof this.focus === 'function') this.focus(); }",
+							},
+							tab.sessionId,
+						)
+						.catch(() => {});
+					if (command.clear) {
 						await clearInputObject(chrome.client, tab.sessionId, objectId);
 					}
 					if (command.text.length > 0) {
@@ -1522,11 +1761,68 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			};
 		},
 
-		async fillLogin(botKey, credentials) {
+		async fillLogin(botKey, credentials, fillOptions) {
 			const chrome = await ensureChrome();
 			const { state, tab } = getActiveTab(botKey);
+			const expectedOrigin = fillOptions?.expectedOrigin;
 			state.fillingLogin = true;
 			try {
+				const verifyFillTarget = async (passwordObjectId: string): Promise<void> => {
+					const check = await chrome.client.send(
+						"Runtime.callFunctionOn",
+						{
+							objectId: passwordObjectId,
+							functionDeclaration: `function(expectedOrigin) {
+								if (!this || !this.isConnected) return { ok: false, reason: "password field detached from page" };
+								let liveUrl;
+								try { liveUrl = new URL(window.location.href); } catch { return { ok: false, reason: "invalid page URL" }; }
+								if (expectedOrigin && (liveUrl.origin !== expectedOrigin || liveUrl.protocol !== "https:")) {
+									return { ok: false, reason: "page origin changed or is not HTTPS before filling login" };
+								}
+								const form = this.form || (typeof this.closest === "function" ? this.closest("form") : null);
+								if (form) {
+									const checkTarget = (raw, label) => {
+										if (typeof raw !== "string" || raw.trim() === "") return null;
+										let resolved;
+										try { resolved = new URL(raw, document.baseURI); } catch { return label + " is not a valid URL"; }
+										if (liveUrl.protocol === "https:" && resolved.protocol !== "https:") {
+											return label + " must use HTTPS";
+										}
+										if (resolved.origin !== liveUrl.origin) {
+											return label + " targets a different origin (" + resolved.origin + ")";
+										}
+										return null;
+									};
+									const formErr = checkTarget(Element.prototype.getAttribute.call(form, "action"), "form action");
+									if (formErr) return { ok: false, reason: formErr };
+									const formId = Element.prototype.getAttribute.call(form, "id");
+									const actionElems = Array.from(Element.prototype.querySelectorAll.call(form, "[formaction]"));
+									if (formId) {
+										for (const el of document.querySelectorAll("[formaction][form]")) {
+											if (Element.prototype.getAttribute.call(el, "form") === formId) {
+												actionElems.push(el);
+											}
+										}
+									}
+									for (const el of actionElems) {
+										const faErr = checkTarget(Element.prototype.getAttribute.call(el, "formaction"), "formaction");
+										if (faErr) return { ok: false, reason: faErr };
+									}
+								}
+								return { ok: true };
+							}`,
+							arguments: [{ value: expectedOrigin ?? "" }],
+							returnByValue: true,
+						},
+						tab.sessionId,
+					);
+					const val = (check.result as { value?: { ok?: boolean; reason?: string } } | undefined)
+						?.value;
+					if (!val?.ok) {
+						throw new Error(`Refused fill_login: ${val?.reason ?? "unsafe login form target"}.`);
+					}
+				};
+
 				// Locate visible password + username inputs server-side; credentials are NEVER interpolated into JS.
 				const pwEval = await chrome.client.send(
 					"Runtime.evaluate",
@@ -1548,6 +1844,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 				if (!pwObj?.objectId || pwObj.subtype === "null") {
 					throw new Error("No visible password field found on this page.");
 				}
+				await verifyFillTarget(pwObj.objectId);
 
 				const userEval = await chrome.client.send(
 					"Runtime.callFunctionOn",
@@ -1582,9 +1879,12 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 					filledUsername = true;
 				}
 
+				// Re-verify live origin, attachment, and form action right before typing password and pressing Enter.
+				await verifyFillTarget(pwObj.objectId);
 				await chrome.client.send("DOM.focus", { objectId: pwObj.objectId }, tab.sessionId);
 				await clearInputObject(chrome.client, tab.sessionId, pwObj.objectId);
 				await chrome.client.send("Input.insertText", { text: credentials.password }, tab.sessionId);
+				await verifyFillTarget(pwObj.objectId);
 				await dispatchKey(chrome.client, tab.sessionId, "Enter");
 				await sleep(300);
 
@@ -1604,9 +1904,46 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			}
 		},
 
+		async stageUploadFile(botKey, workspaceDir, relativePath) {
+			const { state } = getActiveTab(botKey);
+			if (!state.uploadStagingDir) {
+				state.uploadStagingDir = mkdtempSync(path.join(os.tmpdir(), "pibot-browser-up-"));
+				chmodSync(state.uploadStagingDir, 0o700);
+			}
+			const subDir = path.join(
+				state.uploadStagingDir,
+				`${++uploadSeq}-${randomBytes(4).toString("hex")}`,
+			);
+			mkdirSync(subDir, { mode: 0o700 });
+			const baseName = path.basename(relativePath);
+			const destPath = path.join(subDir, baseName);
+			try {
+				const { size } = await stageContainedWorkspaceFile(workspaceDir, relativePath, destPath);
+				state.uploadEntries.push({ dir: subDir, bytes: size });
+				let totalBytes = state.uploadEntries.reduce((sum, entry) => sum + entry.bytes, 0);
+				while (
+					state.uploadEntries.length > MAX_STAGED_UPLOADS ||
+					(state.uploadEntries.length > 1 && totalBytes > MAX_STAGED_UPLOAD_BYTES)
+				) {
+					const oldest = state.uploadEntries.shift();
+					if (!oldest) break;
+					totalBytes -= oldest.bytes;
+					rmSync(oldest.dir, { recursive: true, force: true });
+				}
+				return destPath;
+			} catch (error) {
+				rmSync(subDir, { recursive: true, force: true });
+				throw error;
+			}
+		},
+
 		async upload(botKey, backendDOMNodeId, absoluteFilePath) {
 			const chrome = await ensureChrome();
 			const { state, tab } = getActiveTab(botKey);
+			const leafStat = lstatSync(absoluteFilePath);
+			if (!leafStat.isFile() || leafStat.isSymbolicLink()) {
+				throw new Error("Refused upload: target path is a symlink or not a regular file.");
+			}
 			const objectId = await resolveObjectId(chrome.client, tab.sessionId, backendDOMNodeId);
 			const check = await chrome.client.send(
 				"Runtime.callFunctionOn",
@@ -1668,6 +2005,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 				await chrome.client
 					.send("Target.disposeBrowserContext", { browserContextId: state.browserContextId })
 					.catch(() => {});
+				cleanupStagingDirs(state);
 				bots.delete(botKey);
 				scheduleIdleShutdown();
 				return { tabs: [], closed: tabId };
@@ -1988,6 +2326,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 					.send("Target.disposeBrowserContext", { browserContextId: state.browserContextId })
 					.catch(() => {});
 			}
+			cleanupStagingDirs(state);
 			scheduleIdleShutdown();
 		},
 
@@ -2002,9 +2341,49 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 						.send("Target.disposeBrowserContext", { browserContextId: state.browserContextId })
 						.catch(() => {});
 				}
+				cleanupStagingDirs(state);
 				scheduleIdleShutdown();
 			}
 			return sessionStore ? sessionStore.clear(botKey) : false;
+		},
+
+		async forgetWebsites(websites) {
+			if (websites.length === 0) return;
+			sessionStore?.forgetWebsites(websites);
+			// Only touch live Chrome if it is already running — never launch Chrome on a Vault delete/update.
+			if (!running || running.child.exitCode !== null) return;
+			for (const [botKey, state] of bots) {
+				try {
+					const res = await running.client.send("Storage.getCookies", {
+						browserContextId: state.browserContextId,
+					});
+					const cookies = mapCdpCookies(res.cookies);
+					const matching = cookies.filter((cookie) => {
+						const host = cookie.domain.replace(/^\.+/, "").toLowerCase();
+						return Boolean(host && hostMatchesWebsites(host, websites));
+					});
+					if (matching.length === 0) continue;
+					const firstTab = state.tabs[0];
+					if (firstTab) {
+						for (const cookie of matching) {
+							await running.client
+								.send(
+									"Network.deleteCookies",
+									{
+										name: cookie.name,
+										domain: cookie.domain,
+										...(cookie.path ? { path: cookie.path } : {}),
+									},
+									firstTab.sessionId,
+								)
+								.catch(() => {});
+						}
+					}
+					await persistBotCookies(running, botKey, state);
+				} catch {
+					// Best-effort live cookie eviction.
+				}
+			}
 		},
 
 		activeBots() {

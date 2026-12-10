@@ -1,7 +1,16 @@
 // Atomic `0600` persistent per-bot browser cookie storage (docs/browser-design.md Slice 2).
 // Stored under `<dataDir>/state/browser-sessions/<slug>.json`; never logs or exposes cookie values.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import path from "node:path";
+import { hostMatchesWebsites } from "./registrable-domain.ts";
 
 /** Subset of CDP `Network.CookieParam` persisted across browser restarts. */
 export type BrowserCookie = {
@@ -34,6 +43,8 @@ export type BrowserSessionStore = {
 	clear(slug: string): boolean;
 	/** Whether `slug` currently has a saved session file on disk. */
 	hasData(slug: string): boolean;
+	/** Remove all saved cookies matching any host in `websites` across every bot session file on disk. */
+	forgetWebsites(websites: readonly string[]): void;
 };
 
 const VALID_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -137,6 +148,30 @@ export function createBrowserSessionStore(
 		hasData(slug) {
 			if (!VALID_SLUG_RE.test(slug)) return false;
 			return existsSync(fileFor(slug));
+		},
+
+		forgetWebsites(websites) {
+			if (websites.length === 0) return;
+			let entries: string[];
+			try {
+				entries = readdirSync(dir);
+			} catch {
+				return;
+			}
+			for (const name of entries) {
+				if (!name.endsWith(".json")) continue;
+				const slug = name.slice(0, -".json".length);
+				if (!VALID_SLUG_RE.test(slug)) continue;
+				const loaded = this.load(slug);
+				if (!loaded) continue;
+				const kept = loaded.cookies.filter((cookie) => {
+					const host = cookie.domain.replace(/^\.+/, "").toLowerCase();
+					return !host || !hostMatchesWebsites(host, websites);
+				});
+				if (kept.length !== loaded.cookies.length) {
+					this.save(slug, kept);
+				}
+			}
 		},
 	};
 }

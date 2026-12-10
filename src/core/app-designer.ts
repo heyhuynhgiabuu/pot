@@ -58,6 +58,7 @@ import type { Approval } from "./approval-store.ts";
 import type { Approvals } from "./approvals.ts";
 import { botForConversation } from "./bots.ts";
 import { redactWithAll } from "./connector-auth.ts";
+import type { ConnectorSecret } from "./connector-vault.ts";
 import { DEFAULT_ACCOUNT, isValidAccount } from "./connector-vault.ts";
 import type { Connectors } from "./connectors.ts";
 import { JobMetaDoc } from "./job-store.ts";
@@ -240,10 +241,29 @@ export function createAppDesigner(options: {
 		return undefined;
 	}
 
+	function sameOriginSet(a: readonly string[], b: readonly string[]): boolean {
+		if (a.length !== b.length) return false;
+		const setA = new Set(a);
+		return b.every((origin) => setA.has(origin));
+	}
+
+	function shouldWipeVaultOnUpdate(
+		prev: LoadedAppPack | undefined,
+		next: AppPackManifest,
+	): boolean {
+		if (prev?.source !== "custom") return false;
+		if (!prev.manifest) return true;
+		return (
+			!sameOriginSet(prev.manifest.origins, next.origins) ||
+			JSON.stringify(prev.manifest.auth) !== JSON.stringify(next.auth)
+		);
+	}
+
 	async function runDryRun(
 		manifest: HttpDeclarativeAppPackManifest | HttpScriptAppPackManifest,
 		handlerCode: string | undefined,
 		dryRun: { tool: string; argsJson?: string; account?: string },
+		existing: LoadedAppPack | undefined,
 	): Promise<
 		| { ok: true; sample: string }
 		| { ok: false; phase: "needs-credential" | "dry-run"; error: string }
@@ -275,10 +295,40 @@ export function createAppDesigner(options: {
 		}
 
 		const serverName = presetServerName(manifest.id);
-		const getAuth = () => connectors.vault.read(serverName, account);
-		const getRedactionSecrets = async () => [await connectors.vault.read(serverName, account)];
+		let allowedOrigins: readonly string[] = manifest.origins;
+		let getAuth: () => Promise<ConnectorSecret> = async () => ({ state: "missing" });
+		let getRedactionSecrets: () => Promise<readonly ConnectorSecret[]> = async () => [];
 
 		if (manifest.auth.kind !== "none") {
+			// Never read or send Vault credentials during an unapproved dry-run unless the pack is already an
+			// approved custom pack with matching auth kind and every requested origin was already approved.
+			if (
+				existing?.source !== "custom" ||
+				existing.integrity !== "approved" ||
+				!existing.manifest ||
+				existing.manifest.auth.kind === "none" ||
+				existing.manifest.auth.kind !== manifest.auth.kind
+			) {
+				return {
+					ok: false,
+					phase: "dry-run",
+					error:
+						"dry-run with saved credentials is only allowed for already-approved custom app packs; propose the pack without dryRun first so the owner can approve it and save credentials",
+				};
+			}
+			const approvedOrigins = new Set(existing.manifest.origins);
+			if (!manifest.origins.every((origin) => approvedOrigins.has(origin))) {
+				return {
+					ok: false,
+					phase: "dry-run",
+					error:
+						"dry-run with saved credentials is only allowed for already-approved origins of an installed custom app pack",
+				};
+			}
+			allowedOrigins = existing.manifest.origins;
+			getAuth = () => connectors.vault.read(serverName, account);
+			getRedactionSecrets = async () => [await connectors.vault.read(serverName, account)];
+
 			const secret = await getAuth();
 			if (secret.state === "missing") {
 				return {
@@ -301,11 +351,11 @@ export function createAppDesigner(options: {
 					error: `dryRun.tool "${dryRun.tool}" is not declared in manifest.tools`,
 				};
 			}
-			if (spec.request.method !== "GET") {
+			if (spec.access !== "read" || spec.request.method !== "GET") {
 				return {
 					ok: false,
 					phase: "dry-run",
-					error: `dryRun only allows read-only GET endpoints (got ${spec.request.method})`,
+					error: `dryRun only allows read-only GET endpoints (got access=${spec.access}, method=${spec.request.method})`,
 				};
 			}
 			try {
@@ -319,7 +369,7 @@ export function createAppDesigner(options: {
 						: undefined;
 				const res = await executeAppHttpRequest({
 					serverName,
-					origins: manifest.origins,
+					origins: allowedOrigins,
 					auth: manifest.auth,
 					request: {
 						method: spec.request.method,
@@ -332,6 +382,7 @@ export function createAppDesigner(options: {
 					getAuth,
 					getRedactionSecrets,
 					allowedMethods: ["GET", "HEAD"],
+					allowLoopback: false,
 					...(spec.response?.maxBytes !== undefined ? { maxBytes: spec.response.maxBytes } : {}),
 					...(options.fetch ? { fetch: options.fetch } : {}),
 					...(options.resolveDns ? { resolveDns: options.resolveDns } : {}),
@@ -373,13 +424,20 @@ export function createAppDesigner(options: {
 				error: `dryRun.tool "${dryRun.tool}" is not declared in manifest.tools`,
 			};
 		}
+		if (spec.access !== "read") {
+			return {
+				ok: false,
+				phase: "dry-run",
+				error: `dryRun only allows read-only tools (got access=${spec.access})`,
+			};
+		}
 		const tempPack: LoadedAppPack & { manifest: HttpScriptAppPackManifest } = {
 			id: manifest.id,
 			source: "custom",
 			dir: "",
 			integrity: "needs-review",
 			hash: "",
-			manifest,
+			manifest: { ...manifest, origins: [...allowedOrigins] },
 			...(handlerCode !== undefined ? { handlerCode } : {}),
 		};
 		const res = await runAppScriptTool({
@@ -486,6 +544,14 @@ export function createAppDesigner(options: {
 					structuredOutput: { ok: false, phase: "validation", error: msg },
 				});
 			}
+			const serverName = presetServerName(manifest.id);
+			if (connectors.servers().some((s) => s.name === serverName && s.appPack !== manifest.id)) {
+				const msg = `app pack id "${manifest.id}" collides with existing connector server "${serverName}"; choose a different id`;
+				return textResult(msg, {
+					isError: true,
+					structuredOutput: { ok: false, phase: "validation", error: msg },
+				});
+			}
 
 			const skillText = rawArgs.skill;
 			if (
@@ -529,7 +595,7 @@ export function createAppDesigner(options: {
 						structuredOutput: { ok: false, phase: "validation", error: msg },
 					});
 				}
-				const dry = await runDryRun(manifest, handlerCode, rawArgs.dryRun);
+				const dry = await runDryRun(manifest, handlerCode, rawArgs.dryRun, existing);
 				if (!dry.ok) {
 					return textResult(dry.error, {
 						isError: true,
@@ -614,17 +680,25 @@ export function createAppDesigner(options: {
 			);
 		}
 
-		try {
-			appPacks.writeCustomPack({
-				manifest,
-				...(proposal.skillText !== undefined ? { skillText: proposal.skillText } : {}),
-				...(proposal.handlerCode !== undefined ? { handlerCode: proposal.handlerCode } : {}),
-			});
-			appPacks.approve(proposal.packId, approval.argsHash);
-		} catch (error) {
-			if (error instanceof AppPackError) throw new AppProposalError(error.message);
-			throw error;
-		}
+		const prev = appPacks.get(proposal.packId);
+		const wipeVault = shouldWipeVaultOnUpdate(prev, manifest);
+		await connectors.exclusive(async () => {
+			try {
+				appPacks.writeCustomPack({
+					manifest,
+					...(proposal.skillText !== undefined ? { skillText: proposal.skillText } : {}),
+					...(proposal.handlerCode !== undefined ? { handlerCode: proposal.handlerCode } : {}),
+				});
+				appPacks.approve(proposal.packId, approval.argsHash);
+			} catch (error) {
+				if (error instanceof AppPackError) throw new AppProposalError(error.message);
+				throw error;
+			}
+			if (wipeVault) {
+				await connectors.vault.removeServer(presetServerName(proposal.packId));
+				await connectors.vault.removeOAuthClient(proposal.packId);
+			}
+		});
 		await connectors.reloadAppPacks();
 		await open().commit(async (tx) => {
 			const doc = await tx.doc(AppProposalDoc, convId, approval.id, approval.id);

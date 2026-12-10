@@ -103,10 +103,7 @@ function finalTemplate(
 	at: number,
 ): ReturnType<typeof parseTemplate> {
 	const built: BotTemplate = {
-		...draftTemplate(draft),
-		memories: draft.memories
-			.filter((memory) => !removed.has(memory.id))
-			.map((memory) => ({ text: memory.text })),
+		...draftTemplate(draft, removed),
 		...(author === undefined ? {} : { author }),
 		updatedAt: new Date(at).toISOString(),
 	};
@@ -348,12 +345,7 @@ export async function draftFileApi(
 			);
 	}
 	const removed = new Set(wanted);
-	const file: BotTemplate = {
-		...draftTemplate(draft),
-		memories: draft.memories
-			.filter((memory) => !removed.has(memory.id))
-			.map((memory) => ({ text: memory.text })),
-	};
+	const file: BotTemplate = draftTemplate(draft, removed);
 	const text = serializeTemplate(file);
 	res.writeHead(200, {
 		"Content-Type": "application/json; charset=utf-8",
