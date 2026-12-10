@@ -391,6 +391,15 @@ async function startServerMemoSession(options: {
 		recorder = new options.RecorderCtor(stream);
 	}
 	let cancelled = false;
+	const transcribeAbort = new AbortController();
+	const onSignalAbort = () => {
+		cancelled = true;
+		transcribeAbort.abort();
+	};
+	options.signal?.addEventListener("abort", onSignalAbort, { once: true });
+	const cleanupSignal = () => {
+		options.signal?.removeEventListener("abort", onSignalAbort);
+	};
 
 	recorder.ondataavailable = (event) => {
 		if (event.data && event.data.size > 0) chunks.push(event.data);
@@ -398,18 +407,23 @@ async function startServerMemoSession(options: {
 
 	recorder.onerror = () => {
 		cancelled = true;
+		cleanupSignal();
 		releaseStream();
-		options.onError("Could not record audio. Check microphone permission and try again.");
-		options.onState("idle");
+		if (!options.signal?.aborted) {
+			options.onError("Could not record audio. Check microphone permission and try again.");
+			options.onState("idle");
+		}
 	};
 
 	recorder.onstop = () => {
 		releaseStream();
-		if (cancelled) {
-			options.onState("idle");
+		if (cancelled || options.signal?.aborted) {
+			cleanupSignal();
+			if (!options.signal?.aborted) options.onState("idle");
 			return;
 		}
 		if (chunks.length === 0) {
+			cleanupSignal();
 			options.onError("No audio was captured. Check microphone permission and try again.");
 			options.onState("idle");
 			return;
@@ -417,25 +431,29 @@ async function startServerMemoSession(options: {
 		const blob = new Blob(chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
 		options.onState("transcribing");
 		void api
-			.transcribeVoice(blob, { lang: options.lang })
+			.transcribeVoice(blob, { lang: options.lang, signal: transcribeAbort.signal })
 			.then((res) => {
+				if (cancelled || options.signal?.aborted) return;
 				if (res.text) {
 					const next = insertTranscript(options.draft, options.caret, res.text);
 					options.onUpdate(next.text, next.caret);
 				}
 			})
 			.catch((cause) => {
+				if (cancelled || options.signal?.aborted) return;
 				if (cause instanceof UnauthorizedError) options.onUnauthorized();
 				else options.onError(cause instanceof Error ? cause.message : String(cause));
 			})
 			.finally(() => {
-				options.onState("idle");
+				cleanupSignal();
+				if (!cancelled && !options.signal?.aborted) options.onState("idle");
 			});
 	};
 
 	try {
 		recorder.start();
 	} catch (cause) {
+		cleanupSignal();
 		releaseStream();
 		options.onError(cause instanceof Error ? cause.message : "Could not record audio.");
 		options.onState("idle");
@@ -449,6 +467,8 @@ async function startServerMemoSession(options: {
 		},
 		cancel() {
 			cancelled = true;
+			transcribeAbort.abort();
+			cleanupSignal();
 			if (recorder.state !== "inactive") {
 				try {
 					recorder.stop();

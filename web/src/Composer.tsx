@@ -21,7 +21,6 @@ import {
 	type ChangeEvent,
 	type ClipboardEvent,
 	type KeyboardEvent,
-	lazy,
 	type RefObject,
 	Suspense,
 	useEffect,
@@ -50,6 +49,7 @@ import { BotMenuPortal } from "./BotMenu.tsx";
 import { guardSlash, messagePlaceholder, type SlashNote } from "./composer.ts";
 import { tr } from "./i18n.ts";
 import { Avatar, Icon } from "./icons.tsx";
+import { LazyBoundary, lazyScreen } from "./LazyBoundary.tsx";
 import { filePreviewable, formatSize, libraryFileUrl } from "./library.ts";
 import { insertMention, mentionMatches, mentionQuery } from "./mentions.ts";
 import { composeWithQuote, replyPreview } from "./message-actions.ts";
@@ -59,14 +59,17 @@ import { loadSendKey, shouldSend } from "./send-key.ts";
 import type { AttachmentDto } from "./state.ts";
 import { stopLine } from "./stop-line.ts";
 import type { ReplyTarget } from "./Timeline.tsx";
+import { loadLiveReadyHint } from "./voice.ts";
 import type { MediaStreamLike, VoiceSessionHandle, VoiceSessionState } from "./voice-session.ts";
 
-const VoiceRunner = lazy(() =>
-	import("./VoiceRunner.tsx").then((mod) => ({ default: mod.VoiceRunner })),
+const [VoiceRunner, resetVoiceRunner] = lazyScreen(() =>
+	import("./VoiceRunner.tsx").then((mod) => mod.VoiceRunner),
 );
-const VoiceLive = lazy(() => import("./VoiceLive.tsx").then((mod) => ({ default: mod.VoiceLive })));
-const ContextQuotaPopover = lazy(() =>
-	import("./ContextQuotaPopover.tsx").then((mod) => ({ default: mod.ContextQuotaPopover })),
+const [VoiceLive, resetVoiceLive] = lazyScreen(() =>
+	import("./VoiceLive.tsx").then((mod) => mod.VoiceLive),
+);
+const [ContextQuotaPopover, resetContextQuotaPopover] = lazyScreen(() =>
+	import("./ContextQuotaPopover.tsx").then((mod) => mod.ContextQuotaPopover),
 );
 
 /** The field grows to this many pixels, then scrolls. */
@@ -262,6 +265,8 @@ export function Composer(
 	const [liveOpen, setLiveOpen] = useState(false);
 	const voiceSession = useRef<VoiceSessionHandle | undefined>(undefined);
 	const voiceStreamPromise = useRef<Promise<MediaStreamLike> | undefined>(undefined);
+	const liveStreamPromise = useRef<Promise<MediaStream> | undefined>(undefined);
+	const liveAudioCtx = useRef<AudioContext | undefined>(undefined);
 	const releasePendingVoiceStream = (): void => {
 		const pending = voiceStreamPromise.current;
 		voiceStreamPromise.current = undefined;
@@ -273,17 +278,46 @@ export function Composer(
 			() => {},
 		);
 	};
-	useEffect(() => {
-		return () => {
-			const pending = voiceStreamPromise.current;
-			voiceStreamPromise.current = undefined;
-			if (!pending) return;
+	const releasePendingLiveMedia = (): void => {
+		const pending = liveStreamPromise.current;
+		liveStreamPromise.current = undefined;
+		if (pending) {
 			void pending.then(
 				(stream) => {
 					for (const track of stream.getTracks()) track.stop();
 				},
 				() => {},
 			);
+		}
+		const ctx = liveAudioCtx.current;
+		liveAudioCtx.current = undefined;
+		if (ctx) void ctx.close().catch(() => {});
+	};
+	useEffect(() => {
+		return () => {
+			const pending = voiceStreamPromise.current;
+			voiceStreamPromise.current = undefined;
+			if (pending) {
+				void pending.then(
+					(stream) => {
+						for (const track of stream.getTracks()) track.stop();
+					},
+					() => {},
+				);
+			}
+			const liveStream = liveStreamPromise.current;
+			liveStreamPromise.current = undefined;
+			if (liveStream) {
+				void liveStream.then(
+					(stream) => {
+						for (const track of stream.getTracks()) track.stop();
+					},
+					() => {},
+				);
+			}
+			const ctx = liveAudioCtx.current;
+			liveAudioCtx.current = undefined;
+			if (ctx) void ctx.close().catch(() => {});
 		};
 	}, []);
 	const [ctxInfo, setCtxInfo] = useState<BotContextInfo | undefined>();
@@ -424,14 +458,17 @@ export function Composer(
 	};
 
 	const submit = async (): Promise<void> => {
-		releasePendingVoiceStream();
-		if (voiceSession.current) {
-			voiceSession.current.stop();
-			voiceSession.current = undefined;
-		}
 		const typed = text.trim();
 		// Files (picked, or the lightbox's own image) may go without words: an empty bubble is never drawn.
+		// Check emptiness BEFORE cancelling voice so Enter on an empty field never aborts an active recording.
 		if ((!typed && chips.length === 0 && !props.lightbox) || sending) return;
+		releasePendingVoiceStream();
+		if (voiceSession.current) {
+			voiceSession.current.cancel();
+			voiceSession.current = undefined;
+		}
+		if (voiceActive) setVoiceActive(false);
+		if (voiceState !== "idle") setVoiceState("idle");
 		// The guard reads what the user typed (a quote in front of `/bot hosts …` must not slip past it).
 		// In a group chat there is no one bot's Websites page to point at: that command gets the plain terminal note.
 		const first = guardSlash(typed, botName);
@@ -845,60 +882,101 @@ export function Composer(
 					))}
 				</div>
 			) : null}
-			{voiceActive ? (
-				<Suspense fallback={null}>
-					<VoiceRunner
-						draft={text}
-						caret={caret}
-						sessionRef={voiceSession}
-						streamPromiseRef={voiceStreamPromise}
-						onUpdate={(nextText, nextCaret) => {
-							pending.current = nextCaret;
-							onText(nextText);
-						}}
-						onState={(next) => {
-							setVoiceState(next);
-							if (next === "idle") {
+			<LazyBoundary
+				title="Voice input"
+				active={voiceActive}
+				onReset={resetVoiceRunner}
+				onClose={() => {
+					releasePendingVoiceStream();
+					voiceSession.current?.cancel();
+					voiceSession.current = undefined;
+					resetVoiceRunner();
+					setVoiceActive(false);
+					setVoiceState("idle");
+				}}
+			>
+				{voiceActive ? (
+					<Suspense fallback={null}>
+						<VoiceRunner
+							draft={text}
+							caret={caret}
+							sessionRef={voiceSession}
+							streamPromiseRef={voiceStreamPromise}
+							onUpdate={(nextText, nextCaret) => {
+								pending.current = nextCaret;
+								onText(nextText);
+							}}
+							onState={(next) => {
+								setVoiceState(next);
+								if (next === "idle") {
+									voiceSession.current = undefined;
+									setVoiceActive(false);
+								}
+							}}
+							onError={(msg) => {
+								setError(msg);
+								setVoiceState("idle");
 								voiceSession.current = undefined;
 								setVoiceActive(false);
-							}
-						}}
-						onError={(msg) => {
-							setError(msg);
-							setVoiceState("idle");
-							voiceSession.current = undefined;
-							setVoiceActive(false);
-						}}
-						onUnauthorized={onUnauthorized}
-					/>
-				</Suspense>
-			) : null}
-			{liveOpen && props.slug ? (
-				<Suspense fallback={null}>
-					<VoiceLive
-						slug={props.slug}
-						botName={botName}
-						onClose={() => setLiveOpen(false)}
-						onUnauthorized={props.onUnauthorized}
-					/>
-				</Suspense>
-			) : null}
-			<div className="composer-anchor">
-				{quotaOpen && showRing && props.slug ? (
-					<Suspense fallback={null}>
-						<ContextQuotaPopover
-							slug={props.slug}
-							info={ctxInfo}
-							anchorRef={ringBtn}
-							onUpdated={setCtxInfo}
-							onClose={(restoreFocus) => {
-								setQuotaOpen(false);
-								if (restoreFocus) ringBtn.current?.focus();
 							}}
 							onUnauthorized={onUnauthorized}
 						/>
 					</Suspense>
 				) : null}
+			</LazyBoundary>
+			<LazyBoundary
+				title="Live voice"
+				active={liveOpen && Boolean(props.slug)}
+				onReset={resetVoiceLive}
+				onClose={() => {
+					releasePendingLiveMedia();
+					resetVoiceLive();
+					setLiveOpen(false);
+				}}
+			>
+				{liveOpen && props.slug ? (
+					<Suspense fallback={null}>
+						<VoiceLive
+							slug={props.slug}
+							botName={botName}
+							streamPromiseRef={liveStreamPromise}
+							audioCtxRef={liveAudioCtx}
+							onClose={() => {
+								releasePendingLiveMedia();
+								setLiveOpen(false);
+							}}
+							onUnauthorized={props.onUnauthorized}
+						/>
+					</Suspense>
+				) : null}
+			</LazyBoundary>
+			<div className="composer-anchor">
+				<LazyBoundary
+					title="Context and usage"
+					active={quotaOpen && showRing && Boolean(props.slug)}
+					onReset={resetContextQuotaPopover}
+					onClose={() => {
+						resetContextQuotaPopover();
+						setQuotaOpen(false);
+						ringBtn.current?.focus();
+					}}
+				>
+					{quotaOpen && showRing && props.slug ? (
+						<Suspense fallback={null}>
+							<ContextQuotaPopover
+								slug={props.slug}
+								info={ctxInfo}
+								anchorRef={ringBtn}
+								onUpdated={setCtxInfo}
+								onClose={(restoreFocus) => {
+									setQuotaOpen(false);
+									if (restoreFocus) ringBtn.current?.focus();
+								}}
+								onUnauthorized={onUnauthorized}
+							/>
+						</Suspense>
+					) : null}
+				</LazyBoundary>
 				<div className={wrapped ? "composer wrapped" : "composer"}>
 					{props.slug ? (
 						<button
@@ -1017,8 +1095,49 @@ export function Composer(
 							onClick={() => {
 								releasePendingVoiceStream();
 								voiceSession.current?.cancel();
+								voiceSession.current = undefined;
 								setVoiceActive(false);
-								setLiveOpen((open) => !open);
+								setVoiceState("idle");
+								if (liveOpen) {
+									releasePendingLiveMedia();
+									setLiveOpen(false);
+									return;
+								}
+								// Unlock AudioContext synchronously in the click gesture for Safari; pre-acquire mic only
+								// for returning users who already picked a voice (avoids permission prompt during picker).
+								releasePendingLiveMedia();
+								if (typeof window !== "undefined") {
+									const AudioCtx =
+										window.AudioContext ||
+										(window as unknown as { webkitAudioContext?: typeof AudioContext })
+											.webkitAudioContext;
+									if (AudioCtx) {
+										try {
+											const ctx = new AudioCtx();
+											if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+											liveAudioCtx.current = ctx;
+										} catch {
+											// Ignore AudioContext init failure; VoiceLive reports it if needed.
+										}
+									}
+									if (
+										loadLiveReadyHint() &&
+										typeof navigator !== "undefined" &&
+										typeof navigator.mediaDevices?.getUserMedia === "function"
+									) {
+										const pending = navigator.mediaDevices.getUserMedia({
+											audio: {
+												channelCount: 1,
+												echoCancellation: true,
+												noiseSuppression: true,
+												autoGainControl: true,
+											},
+										});
+										void pending.catch(() => {});
+										liveStreamPromise.current = pending;
+									}
+								}
+								setLiveOpen(true);
 							}}
 						>
 							<Icon name="live-voice" size={16} />

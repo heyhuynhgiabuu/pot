@@ -80,6 +80,8 @@ export class WsConnection {
 	#fragChunks: Buffer[] = [];
 	#fragBytes = 0;
 	#closed = false;
+	#closeCode = 1006;
+	#closeReason = "closed";
 	#messageListeners: ((data: string | Buffer) => void)[] = [];
 	#closeListeners: ((code: number, reason: string) => void)[] = [];
 
@@ -104,8 +106,16 @@ export class WsConnection {
 		this.#messageListeners.push(listener);
 	}
 
-	/** Subscribe to connection close events (invoked at most once). */
+	/** Subscribe to connection close events (invoked at most once; fires immediately if already closed). */
 	onClose(listener: (code: number, reason: string) => void): void {
+		if (this.#closed) {
+			try {
+				listener(this.#closeCode, this.#closeReason);
+			} catch {
+				// Never let a late close listener break cleanup.
+			}
+			return;
+		}
 		this.#closeListeners.push(listener);
 	}
 
@@ -141,10 +151,14 @@ export class WsConnection {
 	#finish(code: number, reason: string): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		this.#closeCode = code;
+		this.#closeReason = reason;
 		this.#buffer = Buffer.alloc(0);
 		this.#fragChunks = [];
 		this.#fragBytes = 0;
-		for (const listener of this.#closeListeners) {
+		const listeners = this.#closeListeners;
+		this.#closeListeners = [];
+		for (const listener of listeners) {
 			try {
 				listener(code, reason);
 			} catch {

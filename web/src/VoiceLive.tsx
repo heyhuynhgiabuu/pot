@@ -15,7 +15,7 @@ import { api, UnauthorizedError, type VoicePreviewResult, type VoiceStatusInfo }
 import { tr } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 import { VoiceOrb, type VoiceOrbMode } from "./VoiceOrb.tsx";
-import { formatVoiceDuration, loadVoiceLang } from "./voice.ts";
+import { formatVoiceDuration, loadVoiceLang, saveLiveReadyHint } from "./voice.ts";
 import {
 	createLiveAudioIO,
 	createPreviewController,
@@ -237,12 +237,39 @@ function prefetchNextPreview(target: string, targetProvider: LiveProviderId): vo
 	});
 }
 
+function releaseMediaPromise(promise: Promise<MediaStream> | undefined): void {
+	if (!promise) return;
+	void promise.then(
+		(stream) => {
+			for (const track of stream.getTracks()) track.stop();
+		},
+		() => {},
+	);
+}
+
+function unlockLiveAudioContext(): AudioContext | undefined {
+	if (typeof window === "undefined") return undefined;
+	const AudioCtx =
+		window.AudioContext ||
+		(window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+	if (!AudioCtx) return undefined;
+	try {
+		const ctx = new AudioCtx();
+		if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+		return ctx;
+	} catch {
+		return undefined;
+	}
+}
+
 /** Lazy Live Two-Way Voice controller (Voice Picker modal + active Live Dock). */
 export function VoiceLive(props: {
 	slug: string;
 	botName: string;
 	onClose: () => void;
 	onUnauthorized: () => void;
+	streamPromiseRef?: { current: Promise<MediaStream> | undefined };
+	audioCtxRef?: { current: AudioContext | undefined };
 }) {
 	const { slug, botName, onClose, onUnauthorized } = props;
 	const [phase, setPhase] = useState<LivePhase>("loading");
@@ -263,11 +290,18 @@ export function VoiceLive(props: {
 	const [error, setError] = useState<string | undefined>();
 	const [saving, setSaving] = useState(false);
 	const [previewing, setPreviewing] = useState(false);
+	const [resumePlayback, setResumePlayback] = useState<(() => void) | undefined>();
 
 	const wsRef = useRef<WebSocket | undefined>(undefined);
 	const audioRef = useRef<LiveAudioIO | undefined>(undefined);
 	const openaiRef = useRef<OpenAiWebRtcHandle | undefined>(undefined);
 	const previewRef = useRef<{ stop(): void; readLevel(): number } | undefined>(undefined);
+	const pendingStreamRef = useRef<Promise<MediaStream> | undefined>(undefined);
+	const pendingAudioCtxRef = useRef<AudioContext | undefined>(undefined);
+	const propStreamRef = useRef(props.streamPromiseRef);
+	const propAudioCtxRef = useRef(props.audioCtxRef);
+	propStreamRef.current = props.streamPromiseRef;
+	propAudioCtxRef.current = props.audioCtxRef;
 	const inputLevelRef = useRef(0);
 	const phaseRef = useRef<LivePhase>("loading");
 	const mutedRef = useRef(false);
@@ -297,9 +331,30 @@ export function VoiceLive(props: {
 		setPreviewing(false);
 	}, []);
 
+	const takePreAcquiredMedia = useCallback((): {
+		streamPromise: Promise<MediaStream> | undefined;
+		audioCtx: AudioContext | undefined;
+	} => {
+		const streamPromise = pendingStreamRef.current ?? propStreamRef.current?.current;
+		pendingStreamRef.current = undefined;
+		if (propStreamRef.current) propStreamRef.current.current = undefined;
+		const audioCtx = pendingAudioCtxRef.current ?? propAudioCtxRef.current?.current;
+		pendingAudioCtxRef.current = undefined;
+		if (propAudioCtxRef.current) propAudioCtxRef.current.current = undefined;
+		return { streamPromise, audioCtx };
+	}, []);
+
+	const releasePreAcquiredMedia = useCallback((): void => {
+		const { streamPromise, audioCtx } = takePreAcquiredMedia();
+		releaseMediaPromise(streamPromise);
+		if (audioCtx) void audioCtx.close().catch(() => {});
+	}, [takePreAcquiredMedia]);
+
 	const stopCall = useCallback(() => {
 		callGenRef.current += 1;
 		inputLevelRef.current = 0;
+		setResumePlayback(undefined);
+		releasePreAcquiredMedia();
 		stopPreview();
 		openaiRef.current?.close("ended by user");
 		openaiRef.current = undefined;
@@ -315,10 +370,15 @@ export function VoiceLive(props: {
 				// Ignore close race.
 			}
 		}
-	}, [stopPreview]);
+	}, [releasePreAcquiredMedia, stopPreview]);
 
 	const startCall = useCallback(
-		async (chosenVoice: string, activeProvider: LiveProviderId) => {
+		async (
+			chosenVoice: string,
+			activeProvider: LiveProviderId,
+			preAcquired?: { streamPromise?: Promise<MediaStream>; audioCtx?: AudioContext },
+		) => {
+			const inherited = preAcquired ?? takePreAcquiredMedia();
 			stopCall();
 			const myCallGen = callGenRef.current;
 			setProvider(activeProvider);
@@ -337,6 +397,11 @@ export function VoiceLive(props: {
 					botName,
 					voice: liveVoiceInfoForProvider("openai", chosenVoice).id as OpenAiLiveVoiceId,
 					lang,
+					streamPromise: inherited.streamPromise,
+					audioCtx: inherited.audioCtx,
+					onPlaybackBlocked: (resume) => {
+						if (myCallGen === callGenRef.current) setResumePlayback(() => resume);
+					},
 					onState: (next) => {
 						if (myCallGen === callGenRef.current) setPhase(next);
 					},
@@ -358,6 +423,7 @@ export function VoiceLive(props: {
 					onEnded: (reason) => {
 						if (myCallGen !== callGenRef.current) return;
 						openaiRef.current = undefined;
+						setResumePlayback(undefined);
 						if (reason && reason !== "ended by user" && reason !== "ended by voice") {
 							setPhase("unavailable");
 						} else {
@@ -369,7 +435,11 @@ export function VoiceLive(props: {
 						onCloseRef.current();
 					},
 				});
-				if (!handle) return;
+				if (!handle) {
+					releaseMediaPromise(inherited.streamPromise);
+					if (inherited.audioCtx) void inherited.audioCtx.close().catch(() => {});
+					return;
+				}
 				if (myCallGen !== callGenRef.current) {
 					handle.close("superseded");
 					return;
@@ -379,6 +449,11 @@ export function VoiceLive(props: {
 			}
 
 			const audio = await createLiveAudioIO({
+				streamPromise: inherited.streamPromise,
+				playbackCtx: inherited.audioCtx,
+				onPlaybackBlocked: (resume) => {
+					if (myCallGen === callGenRef.current) setResumePlayback(() => resume);
+				},
 				onPcmChunk: (data) => {
 					const ws = wsRef.current;
 					if (ws && ws.readyState === WebSocket.OPEN) {
@@ -386,17 +461,23 @@ export function VoiceLive(props: {
 					}
 				},
 				onSpeechActivity: (active) => {
-					setHearing(active);
+					if (myCallGen === callGenRef.current) setHearing(active);
 				},
 				onInputLevel: (level) => {
-					inputLevelRef.current = level;
+					if (myCallGen === callGenRef.current) inputLevelRef.current = level;
 				},
 				onError: (msg) => {
-					setError(msg);
-					setPhase("unavailable");
+					if (myCallGen === callGenRef.current) {
+						setError(msg);
+						setPhase("unavailable");
+					}
 				},
 			});
-			if (!audio) return;
+			if (!audio) {
+				releaseMediaPromise(inherited.streamPromise);
+				if (inherited.audioCtx) void inherited.audioCtx.close().catch(() => {});
+				return;
+			}
 			if (myCallGen !== callGenRef.current) {
 				audio.close();
 				return;
@@ -409,6 +490,7 @@ export function VoiceLive(props: {
 			wsRef.current = ws;
 
 			ws.onmessage = (event) => {
+				if (myCallGen !== callGenRef.current || wsRef.current !== ws) return;
 				if (typeof event.data !== "string") return;
 				let msg: ServerLiveMessage;
 				try {
@@ -452,12 +534,20 @@ export function VoiceLive(props: {
 			};
 
 			ws.onerror = () => {
+				if (myCallGen !== callGenRef.current || wsRef.current !== ws) return;
 				setError("Live voice connection failed. Check your Google Gemini API key and network.");
 				stopCall();
 				setPhase("unavailable");
 			};
+
+			ws.onclose = (event) => {
+				if (myCallGen !== callGenRef.current || wsRef.current !== ws) return;
+				stopCall();
+				setError((prev) => prev ?? (event.reason || tr("Live voice connection closed.")));
+				setPhase("unavailable");
+			};
 		},
-		[botName, slug, stopCall],
+		[botName, slug, stopCall, takePreAcquiredMedia],
 	);
 
 	const previewVoice = useCallback(
@@ -489,6 +579,8 @@ export function VoiceLive(props: {
 				if (cancelled) return;
 				const live = info.live;
 				if (!live?.available) {
+					saveLiveReadyHint(false);
+					releasePreAcquiredMedia();
 					setError(
 						"Connect an OpenAI or Google Gemini API key in Settings › AI accounts to use Live voice.",
 					);
@@ -517,6 +609,8 @@ export function VoiceLive(props: {
 								? "google"
 								: null;
 				if (!resolved) {
+					saveLiveReadyHint(false);
+					releasePreAcquiredMedia();
 					setError(
 						live.provider === "openai"
 							? "OpenAI Realtime is selected, but no OpenAI API key is connected. Add one in Settings › AI accounts or switch Live voice provider."
@@ -528,8 +622,10 @@ export function VoiceLive(props: {
 				setProvider(resolved);
 				const initial = resolved === "openai" ? openaiVoice : googleVoice;
 				const chosen = resolved === "openai" ? live.openaiChosen === true : live.chosen;
+				saveLiveReadyHint(chosen);
 				setVoice(initial);
 				if (!chosen) {
+					releasePreAcquiredMedia();
 					setPhase("picker");
 					previewVoice(initial, resolved);
 				} else {
@@ -550,7 +646,7 @@ export function VoiceLive(props: {
 			cancelled = true;
 			stopCall();
 		};
-	}, [previewVoice, slug, startCall, stopCall]);
+	}, [previewVoice, releasePreAcquiredMedia, slug, startCall, stopCall]);
 
 	useEffect(() => {
 		if (
@@ -612,17 +708,41 @@ export function VoiceLive(props: {
 				}}
 				onPreview={(next) => void previewVoice(next, provider)}
 				onConfirm={(next) => {
+					unlockPreviewAudio();
 					stopPreview();
 					setSaving(true);
 					setError(undefined);
 					setSavedVoices((prev) => ({ ...prev, [provider]: next }));
+					// Acquire mic + unlock AudioContext synchronously inside the Confirm tap so Safari keeps activation across setLiveVoice.
+					releasePreAcquiredMedia();
+					const audioCtx = unlockLiveAudioContext();
+					pendingAudioCtxRef.current = audioCtx;
+					let streamPromise: Promise<MediaStream> | undefined;
+					if (
+						typeof navigator !== "undefined" &&
+						typeof navigator.mediaDevices?.getUserMedia === "function"
+					) {
+						streamPromise = navigator.mediaDevices.getUserMedia({
+							audio: {
+								channelCount: 1,
+								echoCancellation: true,
+								noiseSuppression: true,
+								autoGainControl: true,
+							},
+						});
+						void streamPromise.catch(() => {});
+						pendingStreamRef.current = streamPromise;
+					}
 					void api
 						.setLiveVoice(next, slug, provider)
 						.then(() => {
+							saveLiveReadyHint(true);
 							setSaving(false);
-							void startCall(next, provider);
+							const media = takePreAcquiredMedia();
+							void startCall(next, provider, media);
 						})
 						.catch((cause) => {
+							releasePreAcquiredMedia();
 							setSaving(false);
 							if (cause instanceof UnauthorizedError) onUnauthorized();
 							else setError(cause instanceof Error ? cause.message : String(cause));
@@ -679,6 +799,18 @@ export function VoiceLive(props: {
 				{error ? <p className="voice-live-error">{error}</p> : null}
 			</div>
 			<div className="voice-live-actions">
+				{resumePlayback ? (
+					<button
+						type="button"
+						className="ghost voice-live-chip"
+						onClick={() => {
+							resumePlayback();
+							setResumePlayback(undefined);
+						}}
+					>
+						{tr("Tap to enable audio")}
+					</button>
+				) : null}
 				<button
 					type="button"
 					className="ghost voice-live-chip"

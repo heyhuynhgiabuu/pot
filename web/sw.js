@@ -6,7 +6,7 @@
 // `notificationclick` focuses or opens the app at that bot or group chat. Neither touches fetch or the cache.
 // Bump VERSION whenever web/offline.html changes: a browser reinstalls the worker (and re-caches that page) only
 // when the bytes of this file change.
-const VERSION = 5;
+const VERSION = 6;
 // Kill switch: a release that sets this to true unregisters the worker on every client at its next update check.
 const KILL = false;
 const CACHE = `pot-offline-v${VERSION}`;
@@ -36,7 +36,19 @@ self.addEventListener("fetch", (event) => {
 	if (pathname.startsWith("/api/") || pathname === "/signin") return;
 	// The request goes through unchanged (cookies, redirects, a 401 page all stay the server's); only a network
 	// failure, never an HTTP status, falls back to the offline page.
-	event.respondWith(fetch(request).catch(() => caches.match(OFFLINE)));
+	const offlineFallback = () =>
+		new Response("Offline", {
+			status: 503,
+			headers: { "Content-Type": "text/plain; charset=utf-8" },
+		});
+	event.respondWith(
+		fetch(request).catch(() =>
+			caches
+				.match(OFFLINE)
+				.then((cached) => cached ?? offlineFallback())
+				.catch(() => offlineFallback()),
+		),
+	);
 });
 
 // ── Web Push (M7b2, docs/m7-design.md) ────────────────────────────────────────────────────────────────────────────
@@ -137,10 +149,16 @@ self.addEventListener("notificationclick", (event) => {
 	const url = valid ? `/#/open/${encodeURIComponent(valid)}` : "/";
 	event.waitUntil(
 		self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
-			const open = windows.find((client) => new URL(client.url).origin === self.location.origin);
+			const open = windows.find((client) => {
+				try {
+					return new URL(client.url).origin === self.location.origin;
+				} catch {
+					return false;
+				}
+			});
 			if (!open) return self.clients.openWindow(url);
 			if (valid) open.postMessage({ type: "pot-open", target: valid });
-			return open.focus();
+			return Promise.resolve(open.focus()).catch(() => self.clients.openWindow(url));
 		}),
 	);
 });
@@ -151,7 +169,15 @@ self.addEventListener("notificationclick", (event) => {
 self.addEventListener("pushsubscriptionchange", (event) => {
 	event.waitUntil(
 		self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
-			for (const client of windows) client.postMessage({ type: "pot-push-changed" });
+			for (const client of windows) {
+				let sameOrigin = false;
+				try {
+					sameOrigin = new URL(client.url).origin === self.location.origin;
+				} catch {
+					sameOrigin = false;
+				}
+				if (sameOrigin) client.postMessage({ type: "pot-push-changed" });
+			}
 		}),
 	);
 });

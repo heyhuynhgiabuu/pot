@@ -223,7 +223,9 @@ test("the client registers the worker only with serviceWorker and a secure conte
 });
 
 /** Run the worker's push handlers against fakes: what it shows, and where a click goes. */
-async function loadWorker() {
+async function loadWorker(
+	opts: { fetchFails?: boolean; cacheEmpty?: boolean; focusRejects?: boolean } = {},
+) {
 	const source = readFileSync(path.join(root, "web/sw.js"), "utf8");
 	// biome-ignore lint/suspicious/noExplicitAny: a fake worker scope
 	const handlers: Record<string, (event: any) => void> = {};
@@ -276,7 +278,17 @@ async function loadWorker() {
 		},
 		skipWaiting: () => Promise.resolve(),
 	};
-	new Function("self", "caches", "Request", "fetch", source)(scope, {}, class {}, () => {});
+	const fakeCaches = {
+		match: () => Promise.resolve(opts.cacheEmpty ? undefined : new Response("cached")),
+	};
+	const fakeFetch = () =>
+		opts.fetchFails ? Promise.reject(new Error("offline")) : Promise.resolve(new Response("ok"));
+	new Function("self", "caches", "Request", "fetch", source)(
+		scope,
+		fakeCaches,
+		class {},
+		fakeFetch,
+	);
 	return {
 		handlers,
 		shown,
@@ -300,7 +312,9 @@ async function loadWorker() {
 					postMessage: (m) => posted.push(m),
 					focus: () => {
 						focused++;
-						return Promise.resolve();
+						return opts.focusRejects
+							? Promise.reject(new Error("cannot focus"))
+							: Promise.resolve();
 					},
 				};
 			});
@@ -381,7 +395,7 @@ test("push handlers do not touch fetch or caches; the version moved on", () => {
 	const sw = readFileSync(path.join(root, "web/sw.js"), "utf8");
 	const part = sw.slice(sw.indexOf('addEventListener("push"'));
 	assert.doesNotMatch(part, /caches|fetch\(|cache\./);
-	assert.match(sw, /const VERSION = 5;/);
+	assert.match(sw, /const VERSION = 6;/);
 });
 
 test("push titles reflect closed kind/blockedKind, post to visible clients, or sync badge when hidden", async () => {
@@ -531,4 +545,58 @@ test("message listener handles pot-reconcile-approvals, closing only stale appro
 	closed.length = 0;
 	await sendMsg({ type: "pot-reconcile-approvals", activeTargets: [] });
 	assert.deepEqual(closed, ["pi:approval", "scout:approval", "room:approval"]);
+});
+
+test("sw.js hardening: missing offline cache returns 503 Response, notificationclick survives malformed URL/focus rejection, and pushsubscriptionchange filters same-origin", async () => {
+	// 1. Offline fetch fallback when cache misses returns a valid 503 Response (never undefined)
+	const worker = await loadWorker({ fetchFails: true, cacheEmpty: true });
+	let responsePromise: Promise<Response> | undefined;
+	worker.handlers.fetch?.({
+		request: { mode: "navigate", method: "GET", url: "https://pot.example/" },
+		respondWith: (p: Promise<Response>) => {
+			responsePromise = p;
+		},
+	});
+	assert.ok(responsePromise);
+	const res = await responsePromise;
+	assert.equal(res.status, 503);
+
+	// 2. notificationclick skips malformed client.url and falls back to openWindow when focus() rejects
+	const worker2 = await loadWorker({ focusRejects: true });
+	worker2.setWindows(["not a valid url", "https://pot.example/"]);
+	await click(worker2, { kind: "reply", target: "scout" });
+	assert.deepEqual(worker2.opened, ["/#/open/scout"]);
+
+	// 3. pushsubscriptionchange only posts to same-origin windows
+	const worker3 = await loadWorker();
+	worker3.setWindows(["not a valid url", "https://other.example/", "https://pot.example/"]);
+	let waited: Promise<unknown> = Promise.resolve();
+	worker3.handlers.pushsubscriptionchange?.({
+		waitUntil: (p: Promise<unknown>) => {
+			waited = p;
+		},
+	});
+	await waited;
+	assert.deepEqual(worker3.posted, [{ type: "pot-push-changed" }]);
+
+	// 4. bootLocale resets activeLocale to "en" if loadMessages rejects
+	const { bootLocale, locale, LANG_KEY } = await import("../../web/src/i18n.ts");
+	const g = globalThis as unknown as {
+		localStorage?: { getItem(k: string): string | null; setItem(k: string, v: string): void };
+		document?: { documentElement?: { lang: string } };
+	};
+	const prevLs = g.localStorage;
+	const prevDoc = g.document;
+	try {
+		g.localStorage = { getItem: (k) => (k === LANG_KEY ? "vi" : null), setItem() {} };
+		g.document = { documentElement: { lang: "en" } };
+		await assert.rejects(() => bootLocale(async () => Promise.reject(new Error("chunk 404"))));
+		assert.equal(locale(), "en");
+		assert.equal(g.document.documentElement?.lang, "en");
+	} finally {
+		if (prevLs === undefined) delete g.localStorage;
+		else g.localStorage = prevLs;
+		if (prevDoc === undefined) delete g.document;
+		else g.document = prevDoc;
+	}
 });

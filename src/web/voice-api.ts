@@ -394,22 +394,33 @@ export async function handleLiveVoiceUpgrade(options: {
 		return;
 	}
 
+	if (socket.destroyed) return;
 	const ws = acceptWebSocket(req, socket, head);
-	if (!ws) return;
+	if (!ws || ws.closed) return;
 
-	const bridge = await startLiveVoiceBridge({
-		bot,
-		slug,
-		voice,
-		lang: langParam,
-		client: {
-			sendJson: (msg) => ws.sendJson(msg),
-			onMessage: (cb) => ws.onMessage(cb),
-			onClose: (cb) => ws.onClose(() => cb()),
-			close: (code, reason) => ws.close(code, reason),
-		},
-		deps: { now: () => bot.now(), ...liveDeps },
-	});
+	let bridge: LiveVoiceBridgeHandle;
+	try {
+		bridge = await startLiveVoiceBridge({
+			bot,
+			slug,
+			voice,
+			lang: langParam,
+			client: {
+				sendJson: (msg) => ws.sendJson(msg),
+				onMessage: (cb) => ws.onMessage(cb),
+				onClose: (cb) => ws.onClose(() => cb()),
+				close: (code, reason) => ws.close(code, reason),
+			},
+			deps: { now: () => bot.now(), ...liveDeps },
+		});
+	} catch {
+		ws.close(1011, "live voice unavailable");
+		return;
+	}
+	if (ws.closed) {
+		bridge.close("client disconnected");
+		return;
+	}
 	activeBridges.add(bridge);
 	ws.onClose(() => {
 		activeBridges.delete(bridge);

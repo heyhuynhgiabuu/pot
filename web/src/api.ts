@@ -1316,7 +1316,7 @@ export const api = {
 	/** Transcribe a recorded audio clip on the server (`POST /api/voice/transcribe`). */
 	transcribeVoice: async (
 		audio: Blob,
-		opts: { lang?: string; engine?: string } = {},
+		opts: { lang?: string; engine?: string; signal?: AbortSignal } = {},
 	): Promise<VoiceTranscribeResult> => {
 		const params = new URLSearchParams();
 		if (opts.lang) params.set("lang", opts.lang);
@@ -1328,6 +1328,7 @@ export const api = {
 				credentials: "same-origin",
 				headers: { "Content-Type": audio.type || "audio/webm" },
 				body: audio,
+				...(opts.signal ? { signal: opts.signal } : {}),
 			}),
 		);
 	},

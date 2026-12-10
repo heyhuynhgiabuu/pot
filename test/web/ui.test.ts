@@ -531,3 +531,84 @@ test("LazyBoundary renders an accessible Reload/Close modal on rejected lazy imp
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("QueuedBoundary renders inline Retry/Reload without Modal when chunk fails and clears when count is 0", async () => {
+	const { pathToFileURL } = await import("node:url");
+	const root = path.resolve(".");
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-queued-boundary-"));
+	try {
+		const entry = path.join(dir, "entry.tsx");
+		writeFileSync(
+			entry,
+			`
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { QueuedBoundary } from ${JSON.stringify(path.join(root, "web/src/Chat.tsx"))};
+export function check() {
+	const failedState = QueuedBoundary.getDerivedStateFromError();
+	const instance = new QueuedBoundary({
+		count: 2,
+		resetKey: "pi",
+		onReset: () => {},
+		children: createElement("div", null, "ok"),
+	});
+	instance.state = { failed: true, prevKey: "pi" };
+	const html = renderToStaticMarkup(instance.render() as React.ReactElement);
+	const clearedOnZero = QueuedBoundary.getDerivedStateFromProps(
+		{ count: 0, resetKey: "pi", onReset: () => {}, children: null },
+		{ failed: true, prevKey: "pi" },
+	);
+	const clearedOnSlug = QueuedBoundary.getDerivedStateFromProps(
+		{ count: 2, resetKey: "scout", onReset: () => {}, children: null },
+		{ failed: true, prevKey: "pi" },
+	);
+	return { failedState, html, clearedOnZero, clearedOnSlug };
+}
+`,
+		);
+		const outFile = path.join(dir, "bundle.cjs");
+		await build({
+			entryPoints: [entry],
+			bundle: true,
+			platform: "node",
+			format: "cjs",
+			nodePaths: [path.join(root, "node_modules")],
+			outfile: outFile,
+			jsx: "automatic",
+			logLevel: "error",
+		});
+		const mod = (await import(pathToFileURL(outFile).href)) as {
+			check?: () => {
+				failedState: { failed?: boolean };
+				html: string;
+				clearedOnZero: unknown;
+				clearedOnSlug: unknown;
+			};
+			default?: {
+				check?: () => {
+					failedState: { failed?: boolean };
+					html: string;
+					clearedOnZero: unknown;
+					clearedOnSlug: unknown;
+				};
+			};
+		};
+		const check = mod.check ?? mod.default?.check;
+		assert.ok(check);
+		const res = check();
+		assert.equal(res.failedState.failed, true);
+		assert.match(res.html, /queued-tray/);
+		assert.match(res.html, /Queued messages \(2\) couldn&#x27;t load\./);
+		assert.match(res.html, />Retry</);
+		assert.match(res.html, />Reload page</);
+		assert.doesNotMatch(
+			res.html,
+			/<dialog\b/i,
+			"QueuedBoundary must never render a blocking Modal",
+		);
+		assert.deepEqual(res.clearedOnZero, { failed: false, prevKey: "pi" });
+		assert.deepEqual(res.clearedOnSlug, { failed: false, prevKey: "scout" });
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

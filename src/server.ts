@@ -39,19 +39,78 @@ export const SECURE_ACCESS_REFRESH_MS = 5 * 60_000;
  * A read is never awaited here, so a slow or failing one cannot hold up the start. S1 turns a failed CLI into a state, a
  * program that cannot start included, so only a bug can throw: it is reported in one fixed line, the held state becomes
  * `error` (the Tailscale name is dropped), and the next read, or the next GET, reads again. */
+/** Default fast re-check delay after a single transient sleep-wake failure (> Tailscale's 2 s read cache). */
+export const SECURE_ACCESS_RETRY_MS = 5_000;
+const SECURE_ACCESS_RECOVERY_DELAYS_MS = [15_000, 30_000, 60_000] as const;
+
 export function keepSecureAccessFresh(
 	secureAccess: SecureAccess | undefined,
 	refreshMs: number = SECURE_ACCESS_REFRESH_MS,
+	retryMs: number = SECURE_ACCESS_RETRY_MS,
 ): () => void {
+	let stopped = false;
+	let retryTimer: ReturnType<typeof setTimeout> | undefined;
+	let recoveryStep = 0;
+
+	const clearRetry = (): void => {
+		if (retryTimer !== undefined) {
+			clearTimeout(retryTimer);
+			retryTimer = undefined;
+		}
+	};
+
+	const scheduleRetry = (delayMs: number): void => {
+		if (stopped || delayMs >= refreshMs) return;
+		clearRetry();
+		retryTimer = setTimeout(() => {
+			retryTimer = undefined;
+			read();
+		}, delayMs);
+		retryTimer.unref();
+	};
+
 	const read = (): void => {
-		void secureAccess
-			?.refresh()
+		if (stopped || !secureAccess) return;
+		const work = secureAccess.poll
+			? secureAccess.poll()
+			: secureAccess.refresh().then((reply) => ({ reply, retry: false, droppedFromOn: false }));
+		void work
+			.then((res) => {
+				if (stopped) return;
+				if (res.retry) {
+					scheduleRetry(retryMs);
+					return;
+				}
+				if (res.droppedFromOn) {
+					recoveryStep = 0;
+					const nextDelay = SECURE_ACCESS_RECOVERY_DELAYS_MS[recoveryStep];
+					if (nextDelay !== undefined) {
+						recoveryStep += 1;
+						scheduleRetry(nextDelay);
+					}
+					return;
+				}
+				if (res.reply.state === "not-running" || res.reply.state === "error") {
+					if (recoveryStep > 0 && recoveryStep < SECURE_ACCESS_RECOVERY_DELAYS_MS.length) {
+						const nextDelay = SECURE_ACCESS_RECOVERY_DELAYS_MS[recoveryStep];
+						recoveryStep += 1;
+						if (nextDelay !== undefined) scheduleRetry(nextDelay);
+					}
+					return;
+				}
+				recoveryStep = 0;
+				clearRetry();
+			})
 			.catch(() => console.error("pi-bot: secure access: could not read the Tailscale state"));
 	};
 	read();
 	const timer = setInterval(read, refreshMs);
 	timer.unref();
-	return () => clearInterval(timer);
+	return () => {
+		stopped = true;
+		clearRetry();
+		clearInterval(timer);
+	};
 }
 
 /** Open `url` in the desktop's default browser (best-effort, never blocks or throws on headless hosts). */
