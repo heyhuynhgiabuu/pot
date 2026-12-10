@@ -123,6 +123,39 @@ export function SignedOut({
 	notice?: string;
 	onDismissNotice?: () => void;
 }) {
+	const [token, setToken] = useState("");
+	const [submitting, setSubmitting] = useState(false);
+	const [error, setError] = useState<string | undefined>();
+
+	const submit = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
+		event.preventDefault();
+		const trimmed = token.trim();
+		if (!trimmed || submitting) return;
+		setSubmitting(true);
+		setError(undefined);
+		try {
+			// Use fetch (not a native HTML form POST): `/` sends `Referrer-Policy: no-referrer`, so a native form
+			// submission would send `Origin: null` and be refused by the server's CSRF Origin check.
+			const res = await fetch("/signin", {
+				method: "POST",
+				credentials: "same-origin",
+				headers: { "Content-Type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams({ token: trimmed }).toString(),
+			});
+			if (res.ok) {
+				window.location.replace("/");
+				return;
+			}
+			setError(
+				tr("That token is invalid, expired, or already used. Run pot login for a fresh one."),
+			);
+		} catch {
+			setError(tr("Couldn't reach Pot. Try again."));
+		} finally {
+			setSubmitting(false);
+		}
+	};
+
 	return (
 		<main className="signed-out">
 			<h1>Pot</h1>
@@ -131,12 +164,33 @@ export function SignedOut({
 				{loggedOut ? tr("You signed out.") : tr("You are not signed in (or the session expired).")}
 			</p>
 			<p>
-				{tr("Open the sign-in link printed by the server (")}
-				<code>npm run serve</code>
+				{tr("Run ")}
+				<code>pot login</code>
+				{tr(" (or ")}
+				<code>npm run login</code>
 				{tr(
-					" prints a one-time link at start; it is valid once, for 10 minutes — restart the server for a new one).",
+					") on the host computer for a fresh one-time link or token without restarting, or copy a token from Settings › Computer on a signed-in device.",
 				)}
 			</p>
+			<form className="signed-out-form" onSubmit={(event) => void submit(event)}>
+				<input
+					type="text"
+					name="token"
+					value={token}
+					onChange={(event) => setToken(event.target.value)}
+					placeholder={tr("Paste sign-in token or link")}
+					aria-label={tr("Sign-in token")}
+					autoComplete="off"
+					autoCapitalize="off"
+					spellCheck={false}
+					disabled={submitting}
+					required
+				/>
+				<button type="submit" className="primary" disabled={submitting || !token.trim()}>
+					{submitting ? tr("Signing in…") : tr("Sign in")}
+				</button>
+			</form>
+			{error ? <Alert message={error} live /> : null}
 		</main>
 	);
 }

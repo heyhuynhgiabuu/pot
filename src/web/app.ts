@@ -6,7 +6,11 @@ import { AVATAR_MAX_BYTES } from "../core/avatar-image.ts";
 import { BOT_TEMPLATE_MAX_BYTES } from "../core/bot-template.ts";
 import type { BotHarness } from "../core/harness.ts";
 import type { Rooms } from "../core/rooms.ts";
-import { createSecureAccess, type SecureAccess } from "../core/secure-access.ts";
+import {
+	createSecureAccess,
+	type SecureAccess,
+	type SecureAccessReply,
+} from "../core/secure-access.ts";
 import type { Subscriptions } from "../core/subscriptions.ts";
 import type { TailscaleDeps } from "../core/tailscale.ts";
 import { UPLOAD_MAX_BYTES } from "../core/uploads.ts";
@@ -72,6 +76,7 @@ import {
 	type Auth,
 	clearSessionCookieHeader,
 	cookieValue,
+	extractSigninToken,
 	SESSION_COOKIE,
 	sessionCookieHeader,
 } from "./auth.ts";
@@ -257,6 +262,8 @@ export type WebServerOptions = {
 	 * the feature is `unavailable` and no Tailscale program is ever run.
 	 */
 	tailscale?: TailscaleDeps;
+	/** Called whenever Secure access updates its held Tailscale state (e.g. syncing `server.json`). */
+	onSecureAccessChange?: (reply: SecureAccessReply) => void;
 	/** Optional voice STT dependency overrides (tests). */
 	voiceDeps?: VoiceDeps;
 	/** Optional Live Voice (Gemini Live) dependency overrides (tests). */
@@ -365,7 +372,11 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 	// stays unavailable and no Tailscale program is run.
 	const secureAccess =
 		address.address === "127.0.0.1" && options.tailscale
-			? createSecureAccess({ ...options.tailscale, port: address.port })
+			? createSecureAccess({
+					...options.tailscale,
+					port: address.port,
+					...(options.onSecureAccessChange ? { onChange: options.onSecureAccessChange } : {}),
+				})
 			: undefined;
 	const oauthApi = createConnectorOAuthApi(bot, auth);
 	const googleApi = createGoogleClientApi(bot);
@@ -1434,7 +1445,10 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		}
 		if (isStaticPath(pathname) || pathname.startsWith("/chunks/")) {
 			// The UI is for the signed-in owner only. `/` explains how to sign in; the assets just answer 401.
-			if (!auth.verifySession(cookieValue(req.headers.cookie, SESSION_COOKIE))) {
+			const verified = auth.verifyAndRefreshSession(
+				cookieValue(req.headers.cookie, SESSION_COOKIE),
+			);
+			if (!verified.valid) {
 				if (pathname === "/" && isRead) {
 					res.writeHead(401, {
 						"Content-Type": "text/html; charset=utf-8",
@@ -1449,6 +1463,12 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 				throw new HttpError(
 					401,
 					"not signed in: open the one-time sign-in URL printed at server start",
+				);
+			}
+			if (verified.refreshedCookie) {
+				res.setHeader(
+					"Set-Cookie",
+					sessionCookieHeader(verified.refreshedCookie, { secure: secureCookie(req, hostname) }),
 				);
 			}
 			const files = isStaticPath(pathname) ? UI_FILES : await loadChunkFiles(uiDir);
@@ -1483,7 +1503,8 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 					throw new HttpError(415, "Content-Type must be application/x-www-form-urlencoded");
 				}
 				const raw = await readBody(req, 1024);
-				token = new URLSearchParams(raw.toString("utf8")).get("token")?.trim() ?? null;
+				const submitted = new URLSearchParams(raw.toString("utf8")).get("token");
+				token = submitted ? (extractSigninToken(submitted) ?? null) : null;
 			} else {
 				throw new HttpError(405, "method not allowed", { Allow: "GET, POST" });
 			}
@@ -1512,10 +1533,23 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		}
 		if (!pathname.startsWith("/api/")) throw new HttpError(404, "not found");
 
-		if (!auth.verifySession(cookieValue(req.headers.cookie, SESSION_COOKIE))) {
+		const skipSessionRefresh =
+			pathname === "/api/sessions/revoke-all" ||
+			/^\/api\/(?:bots\/[^/]+\/(?:stream|browser\/stream)|rooms\/[^/]+\/stream)$/.test(pathname);
+		const cookie = cookieValue(req.headers.cookie, SESSION_COOKIE);
+		const verified = skipSessionRefresh
+			? { valid: auth.verifySession(cookie) }
+			: auth.verifyAndRefreshSession(cookie);
+		if (!verified.valid) {
 			throw new HttpError(
 				401,
 				"not signed in: open the one-time sign-in URL printed at server start",
+			);
+		}
+		if (verified.refreshedCookie) {
+			res.setHeader(
+				"Set-Cookie",
+				sessionCookieHeader(verified.refreshedCookie, { secure: secureCookie(req, hostname) }),
 			);
 		}
 		let matched: Route | undefined;

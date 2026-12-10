@@ -1485,6 +1485,9 @@ test("SSR signed-out: the cancelled-decisions notice shows on logout and on an e
 		const logout = ssr.renderSignedOut(true, notice).replaceAll("<!-- -->", "");
 		assert.match(logout, /2 waiting decisions were cancelled — nothing was sent\./);
 		assert.match(logout, /You signed out\./);
+		assert.match(logout, /pot login/);
+		assert.match(logout, /<form class="signed-out-form"/);
+		assert.match(logout, /name="token"/);
 		const expired = ssr.renderSignedOut(false, notice).replaceAll("<!-- -->", "");
 		assert.match(expired, /2 waiting decisions were cancelled/);
 		assert.match(expired, /You are not signed in \(or the session expired\)\./);

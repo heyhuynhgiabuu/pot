@@ -27,6 +27,8 @@ const HEX64 = /^[0-9a-f]{64}$/;
 export type RunningServerInfo = {
 	url: string;
 	pid: number;
+	/** Optional active Tailscale Serve `https:` origin (never carries a token or path). */
+	secureUrl?: string;
 };
 
 type StoredTokenRecord = {
@@ -60,6 +62,26 @@ function isPidAlive(pid: number): boolean {
 	}
 }
 
+function parseHttpsOrigin(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	try {
+		const parsed = new URL(value);
+		if (
+			parsed.protocol !== "https:" ||
+			parsed.username !== "" ||
+			parsed.password !== "" ||
+			parsed.pathname !== "/" ||
+			parsed.search !== "" ||
+			parsed.hash !== ""
+		) {
+			return undefined;
+		}
+		return parsed.origin;
+	} catch {
+		return undefined;
+	}
+}
+
 function parseServerFile(raw: string): RunningServerInfo | undefined {
 	let parsed: unknown;
 	try {
@@ -68,7 +90,11 @@ function parseServerFile(raw: string): RunningServerInfo | undefined {
 		return undefined;
 	}
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-	const { url, pid } = parsed as { url?: unknown; pid?: unknown };
+	const { url, pid, secureUrl } = parsed as {
+		url?: unknown;
+		pid?: unknown;
+		secureUrl?: unknown;
+	};
 	if (
 		typeof url !== "string" ||
 		typeof pid !== "number" ||
@@ -83,15 +109,20 @@ function parseServerFile(raw: string): RunningServerInfo | undefined {
 	} catch {
 		return undefined;
 	}
-	return { url, pid };
+	const validSecureUrl = parseHttpsOrigin(secureUrl);
+	return validSecureUrl ? { url, pid, secureUrl: validSecureUrl } : { url, pid };
 }
 
-/** Record the running server's URL and PID at `<stateDir>/server.json` (mode 0600, atomic replace). */
+/** Record the running server's URL, PID, and optional `https:` Tailscale origin at `<stateDir>/server.json` (0600). */
 export function writeRunningServer(stateDir: string, info: RunningServerInfo): void {
 	mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 	chmodSync(stateDir, 0o700);
 	const file = path.join(stateDir, SERVER_FILE);
-	writeAtomicPrivate(file, `${JSON.stringify({ url: info.url, pid: info.pid })}\n`);
+	const validSecureUrl = parseHttpsOrigin(info.secureUrl);
+	const payload = validSecureUrl
+		? { url: info.url, pid: info.pid, secureUrl: validSecureUrl }
+		: { url: info.url, pid: info.pid };
+	writeAtomicPrivate(file, `${JSON.stringify(payload)}\n`);
 }
 
 /** Return the running server info from `<stateDir>/server.json` when its PID is still alive, else undefined. */

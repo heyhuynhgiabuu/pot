@@ -425,11 +425,13 @@ SIGINT/SIGTERM end every stream, close the harness and VMs, and exit 0.
   `PI_BOT_PUBLIC_HOST` (default `PI_BOT_HOST`, so loopback; a non-loopback host needs `PI_BOT_ALLOW_REMOTE=1`) and
   `PI_BOT_PUBLIC_TRUST_PROXY=1` (take the last `X-Forwarded-For` hop as the client address).
 - **Sign in:** on start the server prints `Sign in (one-time link, valid 10 minutes): http://127.0.0.1:8787/signin?token=…`.
-  Opening it (once) sets an HttpOnly, SameSite=Strict, HMAC-signed `pibot_session` cookie (7 days). Missed or used
-  the link? Restart the server for a new one. `data/state/owner.key` (0600, random) signs the cookies; delete it and
-  restart to sign every browser out. A cookie only works while its record is in `data/state/sessions.json` (0600; SHA-256
-  of each cookie's random part, never the cookie; at most 50, oldest dropped); a missing or unreadable file signs everyone
-  out. Cookies from before this file existed (format v1) are refused: sign in once again.
+  Opening it (once) sets an HttpOnly, SameSite=Lax, HMAC-signed `pibot_session` cookie (30 days, sliding renewal past
+  half lifetime while keeping the same nonce). Missed or used the link? Run `pot login` (or `npm run login`, with
+  optional `--qr` / `--token-only`) for a fresh link without restarting; when Tailscale Serve is on, `pot login` prints
+  the `https://<device>.ts.net/signin?token=…` link too. `data/state/owner.key` (0600, random) signs the cookies;
+  delete it and restart to sign every browser out. A cookie only works while its record is in `data/state/sessions.json`
+  (0600; SHA-256 of each cookie's random part, never the cookie; at most 50, oldest dropped); a missing or unreadable
+  file signs everyone out. Cookies from before this file existed (format v1) are refused: sign in once again.
 - **Requests:** every `/api` call needs the cookie (401 otherwise). Non-GET requests also need an `Origin` equal to
   `Host` and `Content-Type: application/json` (403 / 415), bodies are limited to 64 KB (413), bad JSON is 400
   (the one exception is the avatar upload below: an image body, 512 KiB).

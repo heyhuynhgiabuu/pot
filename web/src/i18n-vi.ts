@@ -392,10 +392,16 @@ export const VI_MESSAGES: Record<string, string> = {
 	"You signed out.": "Bạn đã đăng xuất.",
 	"You are not signed in (or the session expired).":
 		"Bạn chưa đăng nhập (hoặc phiên làm việc đã hết hạn).",
-	"Open the sign-in link printed by the server (":
-		"Hãy mở liên kết đăng nhập mà máy chủ đã in ra (",
-	" prints a one-time link at start; it is valid once, for 10 minutes — restart the server for a new one).":
-		" sẽ in ra liên kết dùng một lần khi khởi động; có hiệu lực trong 10 phút — hãy khởi động lại máy chủ để lấy liên kết mới).",
+	"Run ": "Chạy ",
+	" (or ": " (hoặc ",
+	") on the host computer for a fresh one-time link or token without restarting, or copy a token from Settings › Computer on a signed-in device.":
+		") trên máy chủ để lấy liên kết hoặc mã dùng một lần mới mà không cần khởi động lại, hoặc sao chép mã từ Cài đặt › Máy tính trên thiết bị đã đăng nhập.",
+	"Paste sign-in token or link": "Dán mã hoặc liên kết đăng nhập",
+	"Sign-in token": "Mã đăng nhập",
+	"Signing in…": "Đang đăng nhập…",
+	"That token is invalid, expired, or already used. Run pot login for a fresh one.":
+		"Mã không hợp lệ, đã hết hạn hoặc đã được sử dụng. Chạy pot login để lấy mã mới.",
+	"Couldn't reach Pot. Try again.": "Không thể kết nối tới Pot. Hãy thử lại.",
 	"Pick a bot to start.": "Chọn một trợ lý để bắt đầu.",
 	"Import bot": "Nhập trợ lý",
 
@@ -1333,6 +1339,8 @@ export const VI_MESSAGES: Record<string, string> = {
 	Connected: "Đã kết nối",
 	"Show QR code": "Hiện mã QR",
 	"Open on this computer": "Mở trên máy tính này",
+	"Copy token": "Sao chép mã",
+	"Copied sign-in token": "Đã sao chép mã đăng nhập",
 	"Copied secure address": "Đã sao chép địa chỉ bảo mật",
 	"Summarizing…": "Đang tóm tắt…",
 	"Fresh chat": "Cuộc trò chuyện mới",

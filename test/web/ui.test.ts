@@ -310,7 +310,7 @@ test("logout: clears the cookie (Max-Age=0), revokes it, follows the CSRF rules;
 			assert.match(cleared, /; Max-Age=0/);
 			assert.match(cleared, /; Path=\//);
 			assert.match(cleared, /; HttpOnly/);
-			assert.match(cleared, /; SameSite=Strict/);
+			assert.match(cleared, /; SameSite=Lax/);
 
 			// Server-side: the old cookie value no longer works (its record left sessions.json, so a restart keeps it dead).
 			assert.equal((await h.get("/api/bots")).status, 401);

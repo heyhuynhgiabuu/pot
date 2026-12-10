@@ -652,6 +652,7 @@ test("SecureAccessViewCard QR (SSR): Show QR code, QR SVG integer module px, no 
 		assert.doesNotMatch(qrShown, /token=/, "SSR markup never contains token=");
 		assert.doesNotMatch(qrShown, new RegExp(secretToken), "SSR markup never contains the token");
 		assert.doesNotMatch(qrShown, />Show QR code</);
+		assert.match(qrShown, />Copy token</);
 		assert.match(qrShown, />New code</);
 		assert.match(qrShown, />Hide</);
 		assert.match(qrShown, /Sign in on your phone/);
@@ -688,17 +689,24 @@ test("SecureAccessViewCard QR (SSR): Show QR code, QR SVG integer module px, no 
 			/<span class="sr-only" role="status" aria-live="polite" data-secure-access-status="">Sign-in QR code hidden<\/span>/,
 		);
 
-		// Non-loopback (e.g. ts.net): hides Show QR code, Open on this computer, and QR panel; shows plain notice
+		// Non-loopback (e.g. ts.net): hides Open on this computer, keeps Copy, Stop, Show QR code, and QR panel
 		const nonLoopback = ssr.renderCard(
 			{ state: "on", address, canTurnOff: true },
-			{ loopback: false, qrSvg },
+			{ loopback: false },
 		);
 		assert.match(nonLoopback, />Copy</);
 		assert.match(nonLoopback, />Stop</);
-		assert.match(nonLoopback, /Open Pot on this computer to sign in another device\./);
-		assert.doesNotMatch(nonLoopback, />Show QR code</);
+		assert.match(nonLoopback, />Show QR code</);
 		assert.doesNotMatch(nonLoopback, />Open on this computer</);
-		assert.doesNotMatch(nonLoopback, /One-time sign-in QR code/);
+		assert.doesNotMatch(nonLoopback, /Open Pot on this computer to sign in another device\./);
+
+		const nonLoopbackQr = ssr.renderCard(
+			{ state: "on", address, canTurnOff: true },
+			{ loopback: false, qrSvg },
+		);
+		assert.match(nonLoopbackQr, /One-time sign-in QR code/);
+		assert.match(nonLoopbackQr, />Copy token</);
+		assert.doesNotMatch(nonLoopbackQr, />Open on this computer</);
 
 		// Copy rules on QR panel and non-loopback copy (strip the device's own address first)
 		const textOnly = qrShown
@@ -1087,6 +1095,77 @@ test("controller QR edge cases: 401 signs out, invalid/oversized URL errors, add
 			errors.every((e) => e === undefined),
 			"401 does not set plain error copy",
 		);
+	} finally {
+		controller.dispose();
+	}
+});
+
+test("controller remote QR & Copy token: works off-loopback, copies bare token synchronously, clears on Hide/Stop/dispose", async () => {
+	const address = "https://my-mac.ts.net";
+	const rawToken = "secret-one-time-token-42";
+	const qrEvents: Array<{ value: QrSvgData | undefined; announcement: QrAnnouncement }> = [];
+	const errors: Array<string | undefined> = [];
+
+	const controller = createSecureAccessController(
+		{
+			get: async () => ({ state: "on", address, canTurnOff: true }),
+			on: async () => ({ state: "on", address, canTurnOff: true }),
+			off: async () => ({ state: "ready-off", canTurnOff: false }),
+			handoff: async () => ({ url: `${address}/signin?token=${rawToken}` }),
+		},
+		{
+			apply: () => {},
+			busy: () => {},
+			error: (msg) => errors.push(msg),
+			handoff: () => {},
+			onUnauthorized: () => {},
+			qr: (value, announcement) => qrEvents.push({ value, announcement }),
+		},
+		{ loopback: false },
+	);
+	try {
+		await controller.load();
+		await controller.showQr();
+		const shown = qrEvents[qrEvents.length - 1]?.value;
+		assert.ok(shown, "remote ts.net controller mints QR");
+		assert.equal(JSON.stringify(shown).includes(rawToken), false, "token never enters QrSvgData");
+
+		// Copy token calls clipboard.writeText synchronously with the bare token only.
+		let written: string | undefined;
+		let copiedCount = 0;
+		const copyPromise = controller.copyQrToken(
+			{
+				writeText(data: string) {
+					written = data;
+					return Promise.resolve();
+				},
+			},
+			() => {
+				copiedCount += 1;
+			},
+			(msg) => errors.push(msg),
+		);
+		assert.equal(written, rawToken, "clipboard.writeText invoked synchronously before await");
+		await copyPromise;
+		assert.equal(copiedCount, 1);
+
+		// Hide clears the closure token so subsequent copyQrToken is a no-op.
+		controller.hideQr();
+		written = undefined;
+		await controller.copyQrToken(
+			{
+				writeText(data: string) {
+					written = data;
+					return Promise.resolve();
+				},
+			},
+			() => {
+				copiedCount += 1;
+			},
+			(msg) => errors.push(msg),
+		);
+		assert.equal(written, undefined, "token cleared on Hide");
+		assert.equal(copiedCount, 1);
 	} finally {
 		controller.dispose();
 	}

@@ -148,6 +148,36 @@ test("writeRunningServer / readRunningServer / clearRunningServer handle live PI
 		// Dead PID is reported as not running.
 		writeRunningServer(stateDir, { url: "http://127.0.0.1:8787", pid: 999_999_999 });
 		assert.equal(readRunningServer(stateDir), undefined);
+
+		// Valid https origin `secureUrl` round-trips; invalid or token-carrying `secureUrl` is dropped.
+		writeRunningServer(stateDir, {
+			url: "http://127.0.0.1:8787",
+			pid: process.pid,
+			secureUrl: "https://my-mac.ts.net",
+		});
+		assert.deepEqual(readRunningServer(stateDir), {
+			url: "http://127.0.0.1:8787",
+			pid: process.pid,
+			secureUrl: "https://my-mac.ts.net",
+		});
+		writeRunningServer(stateDir, {
+			url: "http://127.0.0.1:8787",
+			pid: process.pid,
+			secureUrl: "https://my-mac.ts.net/signin?token=leak",
+		});
+		assert.deepEqual(readRunningServer(stateDir), {
+			url: "http://127.0.0.1:8787",
+			pid: process.pid,
+		});
+		writeRunningServer(stateDir, {
+			url: "http://127.0.0.1:8787",
+			pid: process.pid,
+			secureUrl: "http://my-mac.ts.net",
+		});
+		assert.deepEqual(readRunningServer(stateDir), {
+			url: "http://127.0.0.1:8787",
+			pid: process.pid,
+		});
 	} finally {
 		rmSync(stateDir, { recursive: true, force: true });
 	}
@@ -236,6 +266,22 @@ test("scripts/login-cli.ts mints working POST & GET sign-in tokens without serve
 		const token3 = run3.stdout.trim();
 		const ok3 = await httpRequest(`${web.url}/signin?token=${token3}`, "GET", { Host: host });
 		assert.equal(ok3.status, 200);
+
+		// 4. When server.json carries `secureUrl`, `login-cli.ts --qr` prints both local + Tailscale links and QR.
+		writeRunningServer(stateDir, {
+			url: web.url,
+			pid: process.pid,
+			secureUrl: "https://my-mac.ts.net",
+		});
+		const run4 = spawnSync(
+			process.execPath,
+			[path.join(REPO_ROOT, "scripts/login-cli.ts"), "--qr"],
+			{ env: { ...process.env, PI_BOT_DATA: dataDir }, encoding: "utf8" },
+		);
+		assert.equal(run4.status, 0, run4.stderr);
+		assert.match(run4.stdout, /http:\/\/127\.0\.0\.1:\d+\/signin\?token=[A-Za-z0-9_-]{43}/);
+		assert.match(run4.stdout, /https:\/\/my-mac\.ts\.net\/signin\?token=[A-Za-z0-9_-]{43}/);
+		assert.match(run4.stdout, /[█▀▄]/, "--qr prints Unicode half-block QR");
 	} finally {
 		clearRunningServer(stateDir, process.pid);
 		await web.close();

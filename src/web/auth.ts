@@ -7,10 +7,11 @@
 //    SHA-256 files in `<stateDir>/signin/` via `signin-store.ts` for no-restart `pot login`).
 //    Only its SHA-256 is kept; presented tokens are hashed and compared in constant time.
 //  - session cookie `pibot_session` = `v2.<expiresAtMs>.<nonce>.<hmac>`; HMAC-SHA256 over the first three parts
-//    with a key derived from the owner secret; checked in constant time; HttpOnly, SameSite=Strict, Path=/.
+//    with a key derived from the owner secret; checked in constant time; HttpOnly, SameSite=Lax, Path=/.
 //  - a cookie only works while SHA-256(nonce) is in `<stateDir>/sessions.json` (session-store.ts). Logout deletes the
 //    record, "sign out everywhere" deletes all of them, and both survive a restart. Rotating `owner.key` also signs
-//    everyone out. v1 cookies (stateless) are refused.
+//    everyone out. v1 cookies (stateless) are refused. Active sessions slide their expiry (keeping the same nonce)
+//    once past half their lifetime so phones/browsers stay signed in without breaking concurrent requests or SSE.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, openSync, readFileSync, statSync, writeSync } from "node:fs";
 import path from "node:path";
@@ -19,7 +20,8 @@ import type { SigninTokenStore } from "./signin-store.ts";
 
 export const SESSION_COOKIE = "pibot_session";
 export const SIGNIN_TTL_MS = 10 * 60 * 1000;
-export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const SESSION_REFRESH_THRESHOLD_MS = SESSION_TTL_MS / 2;
 const MAX_OUTSTANDING_TOKENS = 8;
 
 /** Read `<stateDir>/owner.key`, creating it (mode 0600, exclusive create) when missing. A bad file fails closed. */
@@ -138,6 +140,33 @@ export class Auth {
 		return parsed !== undefined && this.store.has(sessionId(parsed.nonce), this.now());
 	}
 
+	/**
+	 * Verify `value` and, once past half its lifetime, slide `expiresAt` in place (keeping `nonce` fixed so concurrent
+	 * requests, SSE heartbeats, and OAuth callbacks stay valid). Disk writes trigger only when the stored record is
+	 * past the threshold; `refreshedCookie` is returned whenever the presented cookie is behind the stored expiry.
+	 */
+	verifyAndRefreshSession(value: string | undefined): { valid: boolean; refreshedCookie?: string } {
+		const parsed = this.parse(value);
+		if (!parsed) return { valid: false };
+		const now = this.now();
+		const id = sessionId(parsed.nonce);
+		let record = this.store.get(id, now);
+		if (!record) return { valid: false };
+		if (record.expiresAt - now < SESSION_REFRESH_THRESHOLD_MS) {
+			const touched = this.store.touch(id, now + SESSION_TTL_MS, now);
+			if (!touched) return { valid: false };
+			record = touched;
+		}
+		if (
+			parsed.expiresAt - now < SESSION_REFRESH_THRESHOLD_MS ||
+			record.expiresAt > parsed.expiresAt
+		) {
+			const payload = `v2.${record.expiresAt}.${parsed.nonce}`;
+			return { valid: true, refreshedCookie: `${payload}.${this.sign(payload)}` };
+		}
+		return { valid: true };
+	}
+
 	/** Log out: a valid `value` stops verifying, also after a restart. Anything else is ignored. */
 	revokeSession(value: string | undefined): void {
 		const parsed = this.parse(value);
@@ -151,8 +180,8 @@ export class Auth {
 		this.signinStore?.clear();
 	}
 
-	/** The nonce of a well-formed, correctly signed, unexpired v2 cookie (the store is not asked). */
-	private parse(value: string | undefined): { nonce: string } | undefined {
+	/** The nonce and expiry of a well-formed, correctly signed, unexpired v2 cookie (the store is not asked). */
+	private parse(value: string | undefined): { nonce: string; expiresAt: number } | undefined {
 		if (!value || value.length > 256) return undefined;
 		const parts = value.split(".");
 		if (parts.length !== 4 || parts[0] !== "v2") return undefined;
@@ -160,8 +189,25 @@ export class Auth {
 		const expected = Buffer.from(this.sign(`${version}.${expires}.${nonce}`));
 		if (!safeEqual(expected, Buffer.from(signature))) return undefined;
 		const expiresAt = Number(expires);
-		return Number.isFinite(expiresAt) && expiresAt > this.now() ? { nonce } : undefined;
+		return Number.isFinite(expiresAt) && expiresAt > this.now() ? { nonce, expiresAt } : undefined;
 	}
+}
+
+/** Extract a sign-in token from either a bare token or a pasted `/signin?token=...` URL. */
+export function extractSigninToken(raw: string): string | undefined {
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	if (/^(?:https?:\/\/|\/signin\?)/i.test(trimmed)) {
+		try {
+			const parsed = new URL(trimmed, "http://localhost");
+			if (parsed.pathname !== "/signin") return undefined;
+			const token = parsed.searchParams.get("token")?.trim();
+			return token || undefined;
+		} catch {
+			return undefined;
+		}
+	}
+	return trimmed;
 }
 
 /** The value of cookie `name` in a `Cookie` header, if present exactly as one pair. */
@@ -180,7 +226,7 @@ export function sessionCookieHeader(value: string, options: { secure: boolean })
 		`${SESSION_COOKIE}=${value}`,
 		"Path=/",
 		"HttpOnly",
-		"SameSite=Strict",
+		"SameSite=Lax",
 		`Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
 	];
 	if (options.secure) attributes.push("Secure");
@@ -193,7 +239,7 @@ export function clearSessionCookieHeader(options: { secure: boolean }): string {
 		`${SESSION_COOKIE}=`,
 		"Path=/",
 		"HttpOnly",
-		"SameSite=Strict",
+		"SameSite=Lax",
 		"Max-Age=0",
 		"Expires=Thu, 01 Jan 1970 00:00:00 GMT",
 	];

@@ -33,8 +33,11 @@ export type SecureAccess = {
 	turnOff(): Promise<SecureAccessReply>;
 };
 
-/** What `createSecureAccess` takes: S1's deps and the port pi-bot's own server bound, the port Serve forwards to. */
-export type SecureAccessDeps = TailscaleDeps & { port: number };
+/** What `createSecureAccess` takes: S1's deps, the port Serve forwards to, and an optional state-change listener. */
+export type SecureAccessDeps = TailscaleDeps & {
+	port: number;
+	onChange?: (reply: SecureAccessReply) => void;
+};
 
 const replyOf = (result: TailscaleResult): SecureAccessReply => ({
 	...result,
@@ -44,7 +47,7 @@ const replyOf = (result: TailscaleResult): SecureAccessReply => ({
 /** Builds the control over S1 for one port: every call answers the held state, and the Tailscale name is given out only
  * while that state is `on`. */
 export function createSecureAccess(deps: SecureAccessDeps): SecureAccess {
-	const { port, ...tailscaleDeps } = deps;
+	const { port, onChange, ...tailscaleDeps } = deps;
 	const tailscale = createTailscale(tailscaleDeps);
 	let held: { reply: SecureAccessReply; name: string } | undefined;
 	/** Holds `result` and, only while it is `on`, the device name its address is built on (S1 checked the name). */
@@ -54,6 +57,11 @@ export function createSecureAccess(deps: SecureAccessDeps): SecureAccess {
 			reply,
 			name: reply.state === "on" ? (reply.address ?? "").slice("https://".length) : "",
 		};
+		try {
+			onChange?.(reply);
+		} catch {
+			// A listener error (e.g. best-effort server.json sync) must never corrupt the held state.
+		}
 		return reply;
 	};
 
