@@ -154,6 +154,10 @@ export async function startVoiceSession(options: {
 	isSafari?: boolean;
 	/** Optional override for stop watchdog timeout in ms (tests). */
 	stopTimeoutMs?: number;
+	/** Minimum server memo duration (ms) before stop() submits to transcription; shorter taps cancel cleanly. */
+	minDurationMs?: number;
+	/** Injectable clock (ms) for deterministic duration checks in tests. */
+	now?: () => number;
 }): Promise<VoiceSessionHandle> {
 	if (browserGlobals().window?.isSecureContext === false) {
 		void releaseStreamPromise(options.streamPromise);
@@ -376,12 +380,16 @@ async function startServerMemoSession(options: {
 	streamPromise?: Promise<MediaStreamLike>;
 	signal?: AbortSignal;
 	stopTimeoutMs?: number;
+	minDurationMs?: number;
+	now?: () => number;
 	onUpdate: (nextText: string, nextCaret: number) => void;
 	onState: (state: VoiceSessionState) => void;
 	onError: (message: string) => void;
 	onUnauthorized: () => void;
 }): Promise<VoiceSessionHandle> {
 	const stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
+	const now = options.now ?? Date.now;
+	const minDurationMs = Math.max(0, options.minDurationMs ?? 0);
 	const getUserMedia = browserGlobals().navigator?.mediaDevices?.getUserMedia;
 	const pendingStream =
 		options.streamPromise ??
@@ -561,11 +569,18 @@ async function startServerMemoSession(options: {
 		options.onState("idle");
 		return { stop() {}, cancel() {} };
 	}
+	const startedAt = now();
 	if (!finalized && !options.signal?.aborted) options.onState("recording");
 
 	return {
 		stop() {
 			if (cancelled || finalized || stopping) return;
+			// Cancel ultra-short bounce/test taps synchronously before calling recorder.stop() so iOS WebKit never
+			// stalls on onstop (1500ms watchdog) or uploads a pointless empty header blob.
+			if (minDurationMs > 0 && now() - startedAt < minDurationMs) {
+				cancelSession();
+				return;
+			}
 			stopping = true;
 			if (recorder.state === "inactive") {
 				finalizeRecording();

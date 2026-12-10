@@ -1185,18 +1185,31 @@ export const api = {
 			`/api/settings/subscriptions/${encodeURIComponent(id)}/login/${encodeURIComponent(loginId)}`,
 		),
 	saveProviderKey: (id: string, key: string, replace?: boolean): Promise<{ ok: true }> =>
-		call("PUT", `/api/settings/subscriptions/${encodeURIComponent(id)}/key`, {
+		call<{ ok: true }>("PUT", `/api/settings/subscriptions/${encodeURIComponent(id)}/key`, {
 			key,
 			...(replace ? { replace: true } : {}),
+		}).then((res) => {
+			clearVoiceStatusCache();
+			return res;
 		}),
 	signOutProvider: (id: string): Promise<{ ok: true }> =>
-		call("DELETE", `/api/settings/subscriptions/${encodeURIComponent(id)}`),
+		call<{ ok: true }>("DELETE", `/api/settings/subscriptions/${encodeURIComponent(id)}`).then(
+			(res) => {
+				clearVoiceStatusCache();
+				return res;
+			},
+		),
 	/** Read-only preview of providers found in ~/.pi/agent/auth.json (no secrets). */
 	previewPiAuthImport: (): Promise<PiAuthImportPreview> =>
 		call("GET", "/api/settings/subscriptions/import-pi"),
 	/** Import selected literal API keys from ~/.pi/agent/auth.json (read-only on source). */
 	importPiAuth: (providerIds: readonly string[]): Promise<PiAuthImportResult> =>
-		call("POST", "/api/settings/subscriptions/import-pi", { providerIds }),
+		call<PiAuthImportResult>("POST", "/api/settings/subscriptions/import-pi", {
+			providerIds,
+		}).then((res) => {
+			clearVoiceStatusCache();
+			return res;
+		}),
 	/** Settings › Vault: every item, never a password or a value. */
 	vault: (): Promise<{ items: VaultItem[] }> => call("GET", "/api/vault"),
 	/** Add a login (the password goes in only). */
@@ -1285,8 +1298,9 @@ export const api = {
 	/** Voice (M8): current preference and available server transcription engines. */
 	voiceStatus: (): Promise<VoiceStatusInfo> => {
 		if (voiceStatusInflight) return voiceStatusInflight;
+		const epoch = voiceStatusEpoch;
 		const req = call<VoiceStatusInfo>("GET", "/api/voice")
-			.then(rememberVoiceStatus)
+			.then((info) => (epoch === voiceStatusEpoch ? rememberVoiceStatus(info) : info))
 			.finally(() => {
 				if (voiceStatusInflight === req) voiceStatusInflight = undefined;
 			});
@@ -1353,6 +1367,7 @@ export const api = {
 };
 
 const VOICE_STATUS_TTL_MS = 30_000;
+let voiceStatusEpoch = 0;
 let voiceStatusCache: { info: VoiceStatusInfo; at: number } | undefined;
 let voiceStatusInflight: Promise<VoiceStatusInfo> | undefined;
 
@@ -1369,8 +1384,9 @@ export function peekVoiceStatus(
 	return { info: voiceStatusCache.info, stale: now - voiceStatusCache.at >= VOICE_STATUS_TTL_MS };
 }
 
-/** Clear the in-memory voice status cache (used on sign-out and tests). */
+/** Clear the in-memory voice status cache (used on sign-out, provider changes, and tests). */
 export function clearVoiceStatusCache(): void {
+	voiceStatusEpoch += 1;
 	voiceStatusCache = undefined;
 	voiceStatusInflight = undefined;
 }

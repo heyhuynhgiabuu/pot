@@ -1540,6 +1540,7 @@ export const VI_MESSAGES: Record<string, string> = {
 
 	// Live voice, Safari audio & lazy chunk resilience
 	"Voice input": "Nhập bằng giọng nói",
+	"Cancel transcription": "Huỷ chuyển giọng nói",
 	"Couldn't start voice input. Reload the page and try again.":
 		"Không thể bắt đầu nhập giọng nói. Hãy tải lại trang rồi thử lại.",
 	"Live voice connection closed.": "Kết nối thoại trực tiếp đã đóng.",

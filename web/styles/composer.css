@@ -397,10 +397,20 @@ button.queued-btn:hover:not(:disabled) {
 
 /* ── Voice input button (M8, docs/m8-design.md: Antigravity-style inline recording) ── */
 
+.composer button {
+	touch-action: manipulation;
+	user-select: none;
+	-webkit-user-select: none;
+}
+
 button.voice-btn {
 	flex: none;
 	color: var(--ink-3);
 	border-radius: 999px;
+	transition:
+		background 120ms var(--ease),
+		color 120ms var(--ease),
+		transform 80ms var(--ease);
 }
 
 button.voice-btn:hover:not(:disabled) {
@@ -461,10 +471,20 @@ button.round.voice-btn.busy {
 }
 
 @media (hover: none), (max-width: 767px) {
-	button.voice-btn,
-	button.live-voice-btn {
+	.composer button.voice-btn,
+	.composer button.live-voice-btn {
+		width: 40px;
+		height: 40px;
 		min-width: 40px;
 		min-height: 40px;
+		margin-bottom: 2px;
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	:root:not([data-motion="reduced"]) .composer button.voice-btn:active:not(:disabled),
+	:root:not([data-motion="reduced"]) .composer button.live-voice-btn:active:not(:disabled) {
+		transform: scale(0.92);
 	}
 }
 
@@ -474,6 +494,10 @@ button.live-voice-btn {
 	flex: none;
 	color: var(--ink-3);
 	border-radius: 999px;
+	transition:
+		background 120ms var(--ease),
+		color 120ms var(--ease),
+		transform 80ms var(--ease);
 }
 
 button.live-voice-btn:hover:not(:disabled) {

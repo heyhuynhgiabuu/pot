@@ -30,14 +30,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { Alert } from "./Alert.tsx";
-import {
-	api,
-	type BotContextInfo,
-	newRequestId,
-	peekVoiceStatus,
-	prefetchVoiceStatus,
-	UnauthorizedError,
-} from "./api.ts";
+import { api, type BotContextInfo, newRequestId, UnauthorizedError } from "./api.ts";
 import { defaultAppearance, readAppearance, subscribeAppearance } from "./appearance.ts";
 import {
 	type Attempt,
@@ -66,10 +59,8 @@ import { loadSendKey, shouldSend } from "./send-key.ts";
 import type { AttachmentDto } from "./state.ts";
 import { stopLine } from "./stop-line.ts";
 import type { ReplyTarget } from "./Timeline.tsx";
-import { isSafariUserAgent, loadLiveReadyHint, selectVoiceMode } from "./voice.ts";
-import type { MediaStreamLike, VoiceSessionHandle, VoiceSessionState } from "./voice-session.ts";
-
-type VoicePhase = "idle" | "starting" | VoiceSessionState | "stopping";
+import { useVoiceDictation } from "./useVoiceDictation.ts";
+import { loadLiveReadyHint } from "./voice.ts";
 
 const [VoiceLive, resetVoiceLive] = lazyScreen(() =>
 	import("./VoiceLive.tsx").then((mod) => mod.VoiceLive),
@@ -266,41 +257,9 @@ export function Composer(
 	const [stopNote, setStopNote] = useState<string | undefined>();
 	const [note, setNote] = useState<SlashNote | undefined>();
 	const [wrapped, setWrapped] = useState(false);
-	const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
 	const [liveOpen, setLiveOpen] = useState(false);
-	const voicePhaseRef = useRef<VoicePhase>("idle");
-	const voiceGenRef = useRef(0);
-	const voiceAbortRef = useRef<AbortController | undefined>(undefined);
-	const voiceSession = useRef<VoiceSessionHandle | undefined>(undefined);
-	const voiceStreamPromise = useRef<Promise<MediaStreamLike> | undefined>(undefined);
-	const voiceModRef = useRef<typeof import("./voice-session.ts") | undefined>(undefined);
 	const liveStreamPromise = useRef<Promise<MediaStream> | undefined>(undefined);
 	const liveAudioCtx = useRef<AudioContext | undefined>(undefined);
-	const setPhase = (next: VoicePhase): void => {
-		voicePhaseRef.current = next;
-		setVoicePhase(next);
-	};
-	const releasePendingVoiceStream = (): void => {
-		const pending = voiceStreamPromise.current;
-		voiceStreamPromise.current = undefined;
-		if (!pending) return;
-		void pending.then(
-			(stream) => {
-				for (const track of stream.getTracks()) track.stop();
-			},
-			() => {},
-		);
-	};
-	const cancelVoice = (): void => {
-		voiceGenRef.current += 1;
-		voiceAbortRef.current?.abort();
-		voiceAbortRef.current = undefined;
-		releasePendingVoiceStream();
-		const activeSession = voiceSession.current;
-		voiceSession.current = undefined;
-		activeSession?.cancel();
-		if (voicePhaseRef.current !== "idle") setPhase("idle");
-	};
 	const releasePendingLiveMedia = (): void => {
 		const pending = liveStreamPromise.current;
 		liveStreamPromise.current = undefined;
@@ -317,24 +276,7 @@ export function Composer(
 		if (ctx) void ctx.close().catch(() => {});
 	};
 	useEffect(() => {
-		prefetchVoiceStatus();
 		return () => {
-			voiceGenRef.current += 1;
-			voiceAbortRef.current?.abort();
-			voiceAbortRef.current = undefined;
-			const activeSession = voiceSession.current;
-			voiceSession.current = undefined;
-			activeSession?.cancel();
-			const pending = voiceStreamPromise.current;
-			voiceStreamPromise.current = undefined;
-			if (pending) {
-				void pending.then(
-					(stream) => {
-						for (const track of stream.getTracks()) track.stop();
-					},
-					() => {},
-				);
-			}
 			const liveStream = liveStreamPromise.current;
 			liveStreamPromise.current = undefined;
 			if (liveStream) {
@@ -373,151 +315,6 @@ export function Composer(
 		};
 	}, [props.slug, contextRing, busy]);
 
-	const toggleVoice = (): void => {
-		const phase = voicePhaseRef.current;
-		if (phase === "starting") {
-			cancelVoice();
-			return;
-		}
-		if (phase === "recording") {
-			if (!voiceSession.current) {
-				cancelVoice();
-				return;
-			}
-			setPhase("stopping");
-			try {
-				voiceSession.current.stop();
-			} catch {
-				cancelVoice();
-			}
-			return;
-		}
-		if (phase === "stopping" || phase === "transcribing") return;
-		if (sending) return;
-		setLiveOpen(false);
-		setError(undefined);
-		if (typeof window !== "undefined" && window.isSecureContext === false) {
-			setError(tr("Microphone access requires HTTPS (for example via Tailscale Serve)."));
-			return;
-		}
-		const gen = ++voiceGenRef.current;
-		const controller = new AbortController();
-		voiceAbortRef.current = controller;
-		setPhase("starting");
-
-		const peek = peekVoiceStatus();
-		if (peek?.stale) void api.voiceStatus().catch(() => {});
-
-		// On Safari/iOS, request microphone permission synchronously inside the click gesture ONLY when
-		// server MediaRecorder mode is expected (avoids colliding with SpeechRecognition on Chrome/desktop).
-		const safari = isSafariUserAgent();
-		const hasMediaRecorder =
-			typeof navigator !== "undefined" &&
-			typeof navigator.mediaDevices?.getUserMedia === "function" &&
-			typeof MediaRecorder !== "undefined";
-		const hasSpeechRecognition =
-			typeof window !== "undefined" &&
-			Boolean(
-				(
-					window as unknown as {
-						SpeechRecognition?: unknown;
-						webkitSpeechRecognition?: unknown;
-					}
-				).SpeechRecognition ||
-					(window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition,
-			);
-		const shouldPreAcquire =
-			safari &&
-			hasMediaRecorder &&
-			(peek === undefined ||
-				selectVoiceMode({
-					status: peek.info,
-					hasSpeechRecognition,
-					hasMediaRecorder: true,
-					isSafari: true,
-				}) === "server");
-		if (shouldPreAcquire) {
-			releasePendingVoiceStream();
-			const preAcquired = navigator.mediaDevices.getUserMedia({ audio: true });
-			void preAcquired.catch(() => {});
-			voiceStreamPromise.current = preAcquired;
-		}
-
-		void (async () => {
-			let mod: typeof import("./voice-session.ts");
-			try {
-				mod = voiceModRef.current ?? (await import("./voice-session.ts"));
-				voiceModRef.current = mod;
-			} catch {
-				releasePendingVoiceStream();
-				if (gen === voiceGenRef.current && !controller.signal.aborted) {
-					voiceAbortRef.current = undefined;
-					setError(tr("Couldn't start voice input. Reload the page and try again."));
-					setPhase("idle");
-				}
-				return;
-			}
-			if (gen !== voiceGenRef.current || controller.signal.aborted) {
-				releasePendingVoiceStream();
-				return;
-			}
-			const streamPromise = voiceStreamPromise.current;
-			voiceStreamPromise.current = undefined;
-			let settled = false;
-			try {
-				const handle = await mod.startVoiceSession({
-					draft: latestTextRef.current,
-					caret: latestCaretRef.current,
-					status: peek?.info,
-					streamPromise,
-					signal: controller.signal,
-					onUpdate: (nextText, nextCaret) => {
-						if (gen !== voiceGenRef.current || nextText === latestTextRef.current) return;
-						pending.current = nextCaret;
-						onText(nextText);
-					},
-					onState: (next) => {
-						if (gen !== voiceGenRef.current) return;
-						if (next === "idle") {
-							settled = true;
-							voiceSession.current = undefined;
-							voiceAbortRef.current = undefined;
-						}
-						setPhase(next);
-					},
-					onError: (msg) => {
-						if (gen !== voiceGenRef.current) return;
-						settled = true;
-						voiceSession.current = undefined;
-						voiceAbortRef.current = undefined;
-						setError(msg);
-						setPhase("idle");
-					},
-					onUnauthorized: () => {
-						if (gen !== voiceGenRef.current) return;
-						settled = true;
-						voiceSession.current = undefined;
-						voiceAbortRef.current = undefined;
-						setPhase("idle");
-						onUnauthorized();
-					},
-				});
-				if (gen !== voiceGenRef.current || controller.signal.aborted) {
-					handle.cancel();
-					return;
-				}
-				if (!settled) voiceSession.current = handle;
-			} catch (cause) {
-				void mod.releaseStreamPromise(streamPromise);
-				if (gen === voiceGenRef.current && !controller.signal.aborted) {
-					voiceSession.current = undefined;
-					voiceAbortRef.current = undefined;
-					setError(cause instanceof Error ? cause.message : String(cause));
-					setPhase("idle");
-				}
-			}
-		})();
-	};
 	// The files picked for this message (a bot's chat only) and the "+" menu's anchor.
 	const [chips, setChips] = useState<Chip[]>([]);
 	const nextChip = useRef(1);
@@ -544,13 +341,21 @@ export function Composer(
 	const attempt = useRef<(Attempt & { id: string }) | undefined>(undefined);
 	// The `@` picker (a group chat only): where the caret is, which row is active, which half-typed mention Esc dismissed.
 	const [caret, setCaret] = useState(0);
-	const latestTextRef = useRef(text);
-	latestTextRef.current = text;
-	const latestCaretRef = useRef(caret);
-	latestCaretRef.current = caret;
 	const [active, setActive] = useState(0);
 	const [dismissed, setDismissed] = useState<number | undefined>();
 	const pending = useRef<number | undefined>(undefined);
+	const { voicePhase, toggleVoice, cancelVoice, warmVoiceModule } = useVoiceDictation({
+		sending,
+		text,
+		caret,
+		onText: (nextText, nextCaret) => {
+			pending.current = nextCaret;
+			onText(nextText);
+		},
+		onError: setError,
+		onUnauthorized,
+		onBeforeStart: () => setLiveOpen(false),
+	});
 	const typing = props.mentions ? mentionQuery(text, caret) : undefined;
 	const matches =
 		typing && props.mentions && typing.start !== dismissed
@@ -1172,14 +977,22 @@ export function Composer(
 						>
 							<Icon name="spinner" size={16} />
 						</button>
-					) : voicePhase === "stopping" || voicePhase === "transcribing" ? (
+					) : voicePhase === "stopping" ? (
 						<button
 							type="button"
 							className="round voice-btn busy"
-							aria-label={
-								voicePhase === "transcribing" ? tr("Transcribing…") : tr("Stop recording")
-							}
+							aria-label={tr("Stop recording")}
 							disabled
+						>
+							<Icon name="spinner" size={16} />
+						</button>
+					) : voicePhase === "transcribing" ? (
+						<button
+							type="button"
+							className="round voice-btn busy"
+							aria-label={tr("Cancel transcription")}
+							title={tr("Cancel transcription")}
+							onClick={() => toggleVoice()}
 						>
 							<Icon name="spinner" size={16} />
 						</button>
@@ -1191,19 +1004,20 @@ export function Composer(
 							aria-pressed={false}
 							title={tr("Start recording (^M)")}
 							disabled={sending}
+							onPointerDown={warmVoiceModule}
 							onClick={() => toggleVoice()}
 						>
 							<Icon name="mic" size={16} />
 						</button>
 					)}
-					{props.slug && voicePhase === "idle" ? (
+					{props.slug ? (
 						<button
 							type="button"
 							className={liveOpen ? "round live-voice-btn active" : "ghost icon-btn live-voice-btn"}
 							aria-label={tr("Start live voice")}
 							aria-pressed={liveOpen}
 							title={tr("Live voice")}
-							disabled={sending}
+							disabled={sending || voicePhase !== "idle"}
 							onClick={() => {
 								cancelVoice();
 								if (liveOpen) {
