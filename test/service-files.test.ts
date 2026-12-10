@@ -299,6 +299,42 @@ exit 0
 			assert.match(recorded, /--user daemon-reload/);
 			assert.match(recorded, /--user restart pot\.service/);
 		}
+
+		// 4. Flag validation on restart/start/stop: --help exits 0, unknown flag exits 1 without touching daemon.
+		const beforeFlagsLen = readFileSync(callLog, "utf8").length;
+		assert.equal(runCli(["restart", "--help"]).status, 0);
+		assert.equal(runCli(["restart", "--bogus"]).status, 1);
+		assert.equal(runCli(["start", "--help"]).status, 0);
+		assert.equal(runCli(["start", "--bogus"]).status, 1);
+		assert.equal(runCli(["stop", "--help"]).status, 0);
+		assert.equal(runCli(["stop", "--bogus"]).status, 1);
+		assert.equal(readFileSync(callLog, "utf8").length, beforeFlagsLen);
+
+		// 5. stop keeps service file on disk and is idempotent when already stopped; start preserves existing service file.
+		const customMarker = `${installed.content}\n# custom-marker\n`;
+		writeFileSync(installed.filePath, customMarker);
+		const stopActive = runCli(["stop"], { FAKE_ACTIVE: "1" });
+		assert.equal(stopActive.status, 0, stopActive.stderr);
+		assert.match(stopActive.stdout, /Stopped Pot background service/);
+		assert.equal(existsSync(installed.filePath), true, "stop must keep service file on disk");
+
+		const stopAlready = runCli(["stop"], { FAKE_ACTIVE: "0" });
+		assert.equal(stopAlready.status, 0, stopAlready.stderr);
+
+		const startExisting = runCli(["start"], { FAKE_ACTIVE: "0" });
+		assert.equal(startExisting.status, 0, startExisting.stderr);
+		assert.equal(
+			readFileSync(installed.filePath, "utf8"),
+			customMarker,
+			"start must preserve existing service file instead of overwriting it",
+		);
+
+		// 6. start auto-installs and starts when no service file exists yet.
+		removeServiceFile(platform, homeDir);
+		assert.equal(existsSync(installed.filePath), false);
+		const startFresh = runCli(["start"], { FAKE_ACTIVE: "0" });
+		assert.equal(startFresh.status, 0, startFresh.stderr);
+		assert.equal(existsSync(installed.filePath), true, "start must auto-install when missing");
 	} finally {
 		rmSync(temp, { recursive: true, force: true });
 	}

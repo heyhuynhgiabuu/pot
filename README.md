@@ -63,7 +63,7 @@ pot start                          # start Pot and open the one-time sign-in lin
 pot login [--open] [--token-only]  # mint a fresh one-time sign-in link without restarting Pot
 pot update [--no-restart]          # fast-forward pull, reinstall, rebuild UI, and restart daemon if running
 pot doctor                         # check Node, VM/sandbox preflight, UI build, and service status
-pot service install | restart | logs -f
+pot service start | stop | restart | logs -f
                                    # run in the background (launchd on macOS, systemd --user on Linux)
 pot backup <dest-dir>              # online-safe SQLite & workspace snapshot (secrets excluded by default)
 pot restore <backup-dir>           # restore a snapshot while Pot is stopped (--force rotates existing data)
