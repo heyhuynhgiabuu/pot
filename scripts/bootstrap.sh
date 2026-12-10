@@ -116,7 +116,7 @@ fi
 
 # Canonicalize relative paths to absolute paths (without creating stray dirs) so the generated shim works from any cwd.
 abs_path() {
-	node -e 'process.stdout.write(require("node:path").resolve(process.argv[1]))' "$1"
+	node -e 'process.stdout.write(require("node:path").resolve(process.argv[1]))' -- "$1"
 }
 
 INSTALL_HOME=$(abs_path "$INSTALL_HOME")

@@ -202,6 +202,26 @@ test("bootstrap.sh clones from local repo, installs executable pot shim, support
 			overridden.stdout.includes(path.join(overrideData, "state", "server.log")),
 			`expected runtime PI_BOT_DATA override in output:\n${overridden.stdout}`,
 		);
+
+		// 7. Leading-dash relative paths are not misparsed as Node CLI flags by abs_path().
+		const dashBoot = spawnSync("sh", [path.resolve("scripts/bootstrap.sh")], {
+			cwd: relBase,
+			encoding: "utf8",
+			env: {
+				...process.env,
+				PI_BOT_REPO: `file://${seed}`,
+				PI_BOT_HOME: "./pot-rel",
+				PI_BOT_BIN_DIR: "./bin-rel",
+				PI_BOT_DATA: "-dash-data",
+				PI_BOT_SKIP_INSTALL: "1",
+			},
+		});
+		assert.equal(dashBoot.status, 0, `${dashBoot.stdout}\n${dashBoot.stderr}`);
+		const dashShimBody = readFileSync(relShim, "utf8");
+		assert.ok(
+			dashShimBody.includes(path.join(relBase, "-dash-data")),
+			`expected canonical leading-dash PI_BOT_DATA in shim:\n${dashShimBody}`,
+		);
 	} finally {
 		rmSync(temp, { recursive: true, force: true });
 	}
