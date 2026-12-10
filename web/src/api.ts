@@ -2,7 +2,15 @@
 // Every POST sends `Content-Type: application/json` and a JSON body (`{}` when there is nothing to send): the server's
 // CSRF guard refuses anything else. A 401 means the session is gone: `UnauthorizedError`.
 
+import type {
+	PiAuthImportItem,
+	PiAuthImportPreview,
+	PiAuthImportResult,
+} from "../../src/core/pi-auth-import.ts";
 import type { ProviderQuotaSnapshot } from "../../src/core/provider-quota.ts";
+
+export type { PiAuthImportItem, PiAuthImportPreview, PiAuthImportResult };
+
 import type { RunReceipt } from "../../src/core/run-receipt.ts";
 import type { VaultItemView } from "../../src/core/vault-items.ts";
 import type {
@@ -1183,6 +1191,12 @@ export const api = {
 		}),
 	signOutProvider: (id: string): Promise<{ ok: true }> =>
 		call("DELETE", `/api/settings/subscriptions/${encodeURIComponent(id)}`),
+	/** Read-only preview of providers found in ~/.pi/agent/auth.json (no secrets). */
+	previewPiAuthImport: (): Promise<PiAuthImportPreview> =>
+		call("GET", "/api/settings/subscriptions/import-pi"),
+	/** Import selected literal API keys from ~/.pi/agent/auth.json (read-only on source). */
+	importPiAuth: (providerIds: readonly string[]): Promise<PiAuthImportResult> =>
+		call("POST", "/api/settings/subscriptions/import-pi", { providerIds }),
 	/** Settings › Vault: every item, never a password or a value. */
 	vault: (): Promise<{ items: VaultItem[] }> => call("GET", "/api/vault"),
 	/** Add a login (the password goes in only). */

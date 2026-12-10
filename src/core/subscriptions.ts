@@ -12,6 +12,14 @@ import type {
 	Models,
 } from "@earendil-works/pi-ai";
 import { sanitizeErrorDetail } from "./failure-log.ts";
+import {
+	defaultPiAuthPath,
+	extractImportablePiAuthEntries,
+	PI_AUTH_MAX_IMPORT_IDS,
+	type PiAuthImportPreview,
+	type PiAuthImportResult,
+	previewPiAuthFile,
+} from "./pi-auth-import.ts";
 
 /** The slice of `Models` this module needs (tests pass a fake). */
 export type SubscriptionModels = Pick<
@@ -129,6 +137,8 @@ export type SubscriptionsOptions = {
 	log?: (message: string) => void;
 	getDeviceId?: () => string;
 	onConnected?: (providerId: string) => Promise<void> | void;
+	/** Optional override for pi coding-agent auth.json path (defaults to `~/.pi/agent/auth.json`). */
+	piAuthPath?: string;
 };
 
 /**
@@ -165,6 +175,7 @@ export class Subscriptions {
 	readonly #log: (message: string) => void;
 	readonly #getDeviceId: (() => string) | undefined;
 	readonly #onConnected: ((providerId: string) => Promise<void> | void) | undefined;
+	readonly #piAuthPath: string;
 	readonly #byProvider = new Map<string, Login>();
 
 	constructor(options: SubscriptionsOptions) {
@@ -174,6 +185,7 @@ export class Subscriptions {
 		this.#timeoutMs = options.timeoutMs ?? LOGIN_TIMEOUT_MS;
 		this.#getDeviceId = options.getDeviceId;
 		this.#onConnected = options.onConnected;
+		this.#piAuthPath = options.piAuthPath ?? defaultPiAuthPath();
 	}
 
 	/** Abort all in-flight logins and clear all timers. */
@@ -520,5 +532,78 @@ export class Subscriptions {
 			this.#byProvider.delete(providerId);
 		}
 		await this.#models.logout(providerId);
+	}
+
+	/** Read-only preview of providers found in pi CLI auth.json (never returns secrets). */
+	async previewPiAuthImport(): Promise<PiAuthImportPreview> {
+		return previewPiAuthFile({
+			filePath: this.#piAuthPath,
+			models: this.#models,
+			credentials: this.#credentials,
+			maxKeyChars: KEY_MAX_CHARS,
+		});
+	}
+
+	/** Import selected literal API keys from pi CLI auth.json without modifying the source file or overwriting existing accounts. */
+	async importPiAuth(providerIds: readonly string[]): Promise<PiAuthImportResult> {
+		const uniqueIds: string[] = [];
+		const seen = new Set<string>();
+		for (const raw of providerIds) {
+			if (typeof raw !== "string" || raw.trim() === "") {
+				throw new SubscriptionError(400, '"providerIds" must contain non-empty strings');
+			}
+			const id = raw.trim();
+			if (!seen.has(id)) {
+				seen.add(id);
+				uniqueIds.push(id);
+			}
+		}
+		if (uniqueIds.length === 0 || uniqueIds.length > PI_AUTH_MAX_IMPORT_IDS) {
+			throw new SubscriptionError(
+				400,
+				`"providerIds" must contain between 1 and ${PI_AUTH_MAX_IMPORT_IDS} provider IDs`,
+			);
+		}
+
+		const stored = await Promise.resolve()
+			.then(() => this.#credentials.list())
+			.catch(() => []);
+		const savedIds = new Set(stored.map((entry) => entry.providerId));
+		const extracted = extractImportablePiAuthEntries({
+			filePath: this.#piAuthPath,
+			providerIds: uniqueIds,
+			models: this.#models,
+			savedIds,
+			maxKeyChars: KEY_MAX_CHARS,
+		});
+		if (!extracted.ok) throw new SubscriptionError(400, extracted.error);
+
+		const imported: string[] = [];
+		const skipped = [...extracted.skipped];
+
+		for (const [providerId, credential] of extracted.entries) {
+			let wrote = false;
+			await this.#credentials.modify(providerId, async (current) => {
+				if (current !== undefined) return undefined;
+				wrote = true;
+				return credential;
+			});
+			if (!wrote) {
+				skipped.push({ providerId, reason: "already_connected" });
+				continue;
+			}
+			const inflight = this.#byProvider.get(providerId);
+			if (inflight) {
+				if (inflight.timer) {
+					clearTimeout(inflight.timer);
+					inflight.timer = undefined;
+				}
+				inflight.controller.abort(new Error("login cancelled"));
+				this.#byProvider.delete(providerId);
+			}
+			imported.push(providerId);
+			await this.#notifyConnected(providerId);
+		}
+		return { imported, skipped };
 	}
 }

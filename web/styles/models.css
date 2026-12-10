@@ -11,6 +11,13 @@
 	gap: var(--space-sm);
 }
 
+.models-section-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-sm);
+}
+
 .models-section-head {
 	margin: 0;
 	padding: 0 var(--space-xs);
@@ -439,4 +446,117 @@
 	align-items: center;
 	gap: var(--space-sm);
 	min-height: 44px;
+}
+
+/* Import from pi CLI modal */
+.import-pi-modal {
+	width: min(var(--dialog-wide), 100%);
+}
+
+.import-pi-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-md);
+}
+
+.import-pi-group {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-xs);
+}
+
+.import-pi-group-head {
+	margin: 0;
+	font-size: var(--text-meta);
+	line-height: 16px;
+	font-weight: 600;
+	color: var(--ink-2);
+}
+
+.import-pi-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	background: var(--raised);
+	border: var(--border-width) solid var(--line);
+	border-radius: var(--radius-card);
+	max-height: min(36vh, 260px);
+	overflow-y: auto;
+}
+
+.import-pi-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-sm);
+	min-height: 44px;
+	padding: 8px 12px;
+}
+
+.import-pi-row + .import-pi-row {
+	border-top: var(--border-width) solid var(--line);
+}
+
+.import-pi-check {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+	flex: 1 1 auto;
+	min-width: 0;
+	cursor: pointer;
+}
+
+.import-pi-check input[type="checkbox"] {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	margin: 0;
+}
+
+.import-pi-main {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.import-pi-name {
+	font-size: 14px;
+	line-height: var(--leading-body);
+	font-weight: 500;
+	color: var(--ink);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.import-pi-status {
+	font-size: var(--text-meta);
+	line-height: 16px;
+	color: var(--ink-3);
+	white-space: nowrap;
+}
+
+.import-pi-note {
+	margin: 0;
+	font-size: var(--text-meta);
+	line-height: 18px;
+	color: var(--ink-2);
+}
+
+.import-pi-actions {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-sm);
+	flex-wrap: wrap;
+	padding-top: var(--space-xs);
+}
+
+.import-pi-buttons {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+	margin-left: auto;
 }

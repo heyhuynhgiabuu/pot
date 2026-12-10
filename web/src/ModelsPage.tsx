@@ -3,7 +3,14 @@
 // in a masked field and is cleared once sent.
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Alert } from "./Alert.tsx";
-import { ApiError, api, type LoginState, UnauthorizedError } from "./api.ts";
+import {
+	ApiError,
+	api,
+	type LoginState,
+	type PiAuthImportItem,
+	type PiAuthImportPreview,
+	UnauthorizedError,
+} from "./api.ts";
 import { tr, trPlural } from "./i18n.ts";
 import { Icon, ProviderMark } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
@@ -480,14 +487,22 @@ export function AddAccountSection(props: {
 	moreCount: number;
 	onPick: (provider: ModelProvider) => void;
 	onMore: () => void;
+	onImportPi?: () => void;
 }) {
-	const { popular, moreCount, onPick, onMore } = props;
-	if (popular.length === 0 && moreCount === 0) return null;
+	const { popular, moreCount, onPick, onMore, onImportPi } = props;
+	if (popular.length === 0 && moreCount === 0 && !onImportPi) return null;
 	return (
 		<section className="models-section" aria-labelledby="add-account-title">
-			<h2 id="add-account-title" className="models-section-head">
-				{tr("Add an account")}
-			</h2>
+			<div className="models-section-row">
+				<h2 id="add-account-title" className="models-section-head">
+					{tr("Add an account")}
+				</h2>
+				{onImportPi ? (
+					<button type="button" className="ghost" onClick={onImportPi}>
+						{tr("Import from pi")}
+					</button>
+				) : null}
+			</div>
 			{popular.length > 0 ? (
 				<ul className="provider-grid" aria-label={tr("Popular providers")}>
 					{popular.map((provider) => (
@@ -755,6 +770,262 @@ export function ConnectProviderModal(props: {
 	);
 }
 
+function importStatusLabel(status: PiAuthImportItem["status"]): string {
+	switch (status) {
+		case "already_connected":
+			return tr("Already connected");
+		case "skipped_dynamic":
+			return tr("Uses a command or env var");
+		case "unsupported":
+			return tr("Not supported");
+		case "invalid":
+			return tr("Invalid entry");
+		default:
+			return "";
+	}
+}
+
+/** Read-only modal to import literal API keys from ~/.pi/agent/auth.json without copying OAuth tokens. */
+export function ImportPiAuthModal(props: {
+	allProviders: readonly ModelProvider[];
+	opener?: HTMLElement;
+	initialPreview?: PiAuthImportPreview;
+	onImported: () => void;
+	onSignInProvider: (provider: ModelProvider) => void;
+	onClose: () => void;
+	onUnauthorized: () => void;
+}) {
+	const {
+		allProviders,
+		opener,
+		initialPreview,
+		onImported,
+		onSignInProvider,
+		onClose,
+		onUnauthorized,
+	} = props;
+	const [preview, setPreview] = useState<PiAuthImportPreview | undefined>(initialPreview);
+	const [loadError, setLoadError] = useState<string | undefined>();
+	const [selected, setSelected] = useState<string[]>(() =>
+		(initialPreview?.items ?? [])
+			.filter((item) => item.status === "ready")
+			.map((item) => item.providerId),
+	);
+	const [importing, setImporting] = useState(false);
+	const [submitError, setSubmitError] = useState<string | undefined>();
+
+	useEffect(() => {
+		if (initialPreview !== undefined) return;
+		let live = true;
+		api.previewPiAuthImport().then(
+			(data) => {
+				if (!live) return;
+				setPreview(data);
+				setSelected(
+					data.items.filter((item) => item.status === "ready").map((item) => item.providerId),
+				);
+			},
+			(cause: unknown) => {
+				if (!live) return;
+				if (cause instanceof UnauthorizedError) onUnauthorized();
+				else setLoadError(cause instanceof Error ? cause.message : String(cause));
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [initialPreview, onUnauthorized]);
+
+	const items = preview?.items ?? [];
+	const ready = items.filter((item) => item.status === "ready");
+	const oauth = items.filter((item) => item.status === "oauth_signin_required");
+	const other = items.filter(
+		(item) => item.status !== "ready" && item.status !== "oauth_signin_required",
+	);
+	const byId = new Map(allProviders.map((provider) => [provider.id, provider]));
+
+	const toggle = (providerId: string): void => {
+		setSelected((current) =>
+			current.includes(providerId)
+				? current.filter((id) => id !== providerId)
+				: [...current, providerId],
+		);
+	};
+
+	const submit = (event: FormEvent): void => {
+		event.preventDefault();
+		if (selected.length === 0 || importing) return;
+		setImporting(true);
+		setSubmitError(undefined);
+		api.importPiAuth(selected).then(
+			() => {
+				setImporting(false);
+				onImported();
+			},
+			(cause: unknown) => {
+				setImporting(false);
+				if (cause instanceof UnauthorizedError) onUnauthorized();
+				else setSubmitError(cause instanceof Error ? cause.message : String(cause));
+			},
+		);
+	};
+
+	return (
+		<Modal
+			className="modal import-pi-modal"
+			labelledBy="import-pi-title"
+			opener={opener}
+			onClose={onClose}
+			dismissOnBackdrop={!importing}
+		>
+			<div className="modal-head">
+				<h2 id="import-pi-title">{tr("Import from pi CLI")}</h2>
+				<button
+					type="button"
+					className="ghost icon-btn"
+					aria-label={tr("Close")}
+					onClick={onClose}
+					disabled={importing}
+				>
+					<Icon name="x" />
+				</button>
+			</div>
+			<div className="import-pi-body">
+				{loadError ? (
+					<Alert message={tr("Couldn't read pi CLI accounts.")} details={loadError} />
+				) : null}
+				{preview?.error ? (
+					<Alert message={tr("Couldn't read pi CLI accounts.")} details={preview.error} />
+				) : null}
+				{submitError ? (
+					<Alert message={tr("Couldn't import selected accounts.")} details={submitError} />
+				) : null}
+				{preview === undefined && !loadError ? <div className="skeleton line" /> : null}
+				{preview && !preview.found ? (
+					<p className="import-pi-note" role="status">
+						{tr("No pi CLI accounts found at ~/.pi/agent/auth.json.")}
+					</p>
+				) : null}
+				{preview?.found && !preview.error && items.length === 0 ? (
+					<p className="import-pi-note" role="status">
+						{tr("No accounts found in ~/.pi/agent/auth.json.")}
+					</p>
+				) : null}
+				{ready.length > 0 ? (
+					<form className="import-pi-body" onSubmit={submit}>
+						<div className="import-pi-group">
+							<h3 className="import-pi-group-head">{tr("Ready to import")}</h3>
+							<ul className="import-pi-list" aria-label={tr("Ready to import")}>
+								{ready.map((item) => (
+									<li key={item.providerId} className="import-pi-row">
+										<label className="import-pi-check">
+											<input
+												type="checkbox"
+												checked={selected.includes(item.providerId)}
+												onChange={() => toggle(item.providerId)}
+												disabled={importing}
+											/>
+											<span className="provider-mark" aria-hidden="true">
+												<ProviderMark id={item.providerId} size={16} />
+											</span>
+											<span className="import-pi-name">{item.providerLabel}</span>
+										</label>
+										<span className="model-account-type">{tr("API key")}</span>
+									</li>
+								))}
+							</ul>
+						</div>
+						<div className="import-pi-actions">
+							<p className="import-pi-note">
+								{tr("Read-only: ~/.pi/agent/auth.json is never modified.")}
+							</p>
+							<div className="import-pi-buttons">
+								<button type="button" className="ghost" onClick={onClose} disabled={importing}>
+									{tr("Cancel")}
+								</button>
+								<button
+									type="submit"
+									className="primary"
+									disabled={selected.length === 0 || importing}
+								>
+									{importing ? tr("Importing…") : tr("Import selected")}
+								</button>
+							</div>
+						</div>
+					</form>
+				) : null}
+				{oauth.length > 0 ? (
+					<div className="import-pi-group">
+						<h3 className="import-pi-group-head">{tr("Sign in separately (OAuth)")}</h3>
+						<p className="import-pi-note">
+							{tr(
+								"OAuth logins use rotating refresh tokens. Sign in directly in Pot so your pi CLI stays signed in.",
+							)}
+						</p>
+						<ul className="import-pi-list" aria-label={tr("Sign in separately (OAuth)")}>
+							{oauth.map((item) => {
+								const provider = byId.get(item.providerId);
+								return (
+									<li key={item.providerId} className="import-pi-row">
+										<span className="import-pi-main">
+											<span className="provider-mark" aria-hidden="true">
+												<ProviderMark id={item.providerId} size={16} />
+											</span>
+											<span className="import-pi-name">{item.providerLabel}</span>
+										</span>
+										{provider?.subscription ? (
+											<button
+												type="button"
+												className="ghost"
+												onClick={() => onSignInProvider(provider)}
+												disabled={importing}
+											>
+												{tr("Sign in")}
+											</button>
+										) : (
+											<span className="import-pi-status">{tr("OAuth")}</span>
+										)}
+									</li>
+								);
+							})}
+						</ul>
+					</div>
+				) : null}
+				{other.length > 0 ? (
+					<div className="import-pi-group">
+						<h3 className="import-pi-group-head">{tr("Skipped")}</h3>
+						<ul className="import-pi-list" aria-label={tr("Skipped")}>
+							{other.map((item) => (
+								<li key={item.providerId} className="import-pi-row">
+									<span className="import-pi-main">
+										<span className="provider-mark" aria-hidden="true">
+											<ProviderMark id={item.providerId} size={16} />
+										</span>
+										<span className="import-pi-name">{item.providerLabel}</span>
+									</span>
+									<span className="import-pi-status">{importStatusLabel(item.status)}</span>
+								</li>
+							))}
+						</ul>
+					</div>
+				) : null}
+				{ready.length === 0 && preview ? (
+					<div className="import-pi-actions">
+						<p className="import-pi-note">
+							{tr("Read-only: ~/.pi/agent/auth.json is never modified.")}
+						</p>
+						<div className="import-pi-buttons">
+							<button type="button" className="ghost" onClick={onClose}>
+								{tr("Close")}
+							</button>
+						</div>
+					</div>
+				) : null}
+			</div>
+		</Modal>
+	);
+}
+
 /** Settings › AI accounts page: default model, connected accounts, popular providers, and modals. */
 export function ModelsPage(props: { onUnauthorized: () => void; onModelsChanged?: () => void }) {
 	const { onUnauthorized, onModelsChanged } = props;
@@ -762,10 +1033,12 @@ export function ModelsPage(props: { onUnauthorized: () => void; onModelsChanged?
 	const models = useLoad(async () => (await api.availableModels()).groups, onUnauthorized);
 	const [connect, setConnect] = useState<ConnectTarget | undefined>();
 	const [moreOpen, setMoreOpen] = useState(false);
+	const [importOpen, setImportOpen] = useState(false);
 	const [signingOut, setSigningOut] = useState<string | undefined>();
 	const [error, setError] = useState<ProviderError | undefined>();
 	const [defaultRefresh, setDefaultRefresh] = useState(0);
 	const moreOpener = useRef<HTMLElement | undefined>(undefined);
+	const importOpener = useRef<HTMLElement | undefined>(undefined);
 
 	const fail = (id?: string) => (cause: unknown) => {
 		setSigningOut(undefined);
@@ -777,6 +1050,7 @@ export function ModelsPage(props: { onUnauthorized: () => void; onModelsChanged?
 		setSigningOut(undefined);
 		setConnect(undefined);
 		setMoreOpen(false);
+		setImportOpen(false);
 		setError(undefined);
 		setDefaultRefresh((n) => n + 1);
 		list.reload();
@@ -850,7 +1124,24 @@ export function ModelsPage(props: { onUnauthorized: () => void; onModelsChanged?
 							moreOpener.current = activeOpener();
 							setMoreOpen(true);
 						}}
+						onImportPi={() => {
+							importOpener.current = activeOpener();
+							setImportOpen(true);
+						}}
 					/>
+					{importOpen ? (
+						<ImportPiAuthModal
+							allProviders={[...grouped.connected, ...grouped.popular, ...grouped.more]}
+							opener={importOpener.current}
+							onImported={finish}
+							onSignInProvider={(provider) => {
+								setImportOpen(false);
+								openConnect(provider, "login", false, importOpener.current);
+							}}
+							onClose={() => setImportOpen(false)}
+							onUnauthorized={onUnauthorized}
+						/>
+					) : null}
 					{moreOpen ? (
 						<MoreProvidersModal
 							providers={grouped.more}

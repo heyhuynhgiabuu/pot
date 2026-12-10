@@ -77,3 +77,22 @@ export async function signOutApi(subs: Subscriptions | undefined, id: string): P
 	await guard(() => need(subs).signOut(id));
 	return { status: 200, json: { ok: true } };
 }
+
+/** `GET /api/settings/subscriptions/import-pi` → `{ found, items, error? }` (read-only, no secrets). */
+export async function previewPiAuthImportApi(subs: Subscriptions | undefined): Promise<ApiResult> {
+	return { status: 200, json: await guard(() => need(subs).previewPiAuthImport()) };
+}
+
+/** `POST /api/settings/subscriptions/import-pi` `{ providerIds: string[] }` → `{ imported, skipped }`. */
+export async function importPiAuthApi(
+	subs: Subscriptions | undefined,
+	body: Record<string, unknown>,
+): Promise<ApiResult> {
+	if (!Array.isArray(body.providerIds)) {
+		throw new HttpError(400, '"providerIds" must be an array of provider IDs');
+	}
+	return {
+		status: 200,
+		json: await guard(() => need(subs).importPiAuth(body.providerIds as readonly string[])),
+	};
+}
