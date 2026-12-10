@@ -339,6 +339,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 				return;
 			}
 			if (error instanceof HttpError) {
+				if (error.status === 401) res.removeHeader("Set-Cookie");
 				sendJson(res, error.status, { error: error.message }, error.headers);
 				return;
 			}
@@ -406,7 +407,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			handler: () => serverApi(bot, url),
 		},
 		// Secure access (docs/secure-access-design.md §3, S2): the state, Turn on, Turn off and the hand-off. Session, Origin
-		// and JSON are the router's; each POST body must be `{}` and Turn on / the hand-off need a request from this computer.
+		// and JSON are the router's; each POST body must be `{}`; Turn on needs loopback and hand-off needs loopback or Serve.
 		{
 			method: "GET",
 			pattern: /^\/api\/secure-access$/,
