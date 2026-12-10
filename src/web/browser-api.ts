@@ -8,8 +8,10 @@ import type { BrowserHumanInput } from "../core/browser-cdp.ts";
 import type { BotHarness } from "../core/harness.ts";
 import { type ApiResult, resolveBot } from "./api.ts";
 import { HttpError, setSecurityHeaders } from "./http.ts";
+import type { StreamRegistry } from "./stream.ts";
 
 const HEARTBEAT_MS = 15_000;
+const MAX_PENDING_BYTES = 1_000_000;
 
 function asObject(body: unknown): Record<string, unknown> {
 	if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -81,8 +83,15 @@ export async function browserStreamApi(
 	slug: string,
 	req: IncomingMessage,
 	res: ServerResponse,
+	options: {
+		registry?: StreamRegistry;
+		heartbeatMs?: number;
+		signedIn?: () => boolean;
+	} = {},
 ): Promise<undefined> {
 	await resolveBot(bot, slug);
+	const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
+	const signedIn = options.signedIn;
 	setSecurityHeaders(res);
 	res.writeHead(200, {
 		"Content-Type": "text/event-stream; charset=utf-8",
@@ -92,8 +101,27 @@ export async function browserStreamApi(
 	});
 
 	let closed = false;
+	const close = (reason?: string): void => {
+		if (closed) return;
+		closed = true;
+		clearInterval(heartbeat);
+		unsubStatus();
+		unsubFrames();
+		options.registry?.remove(handle);
+		if (!res.writableEnded) {
+			if (reason) {
+				res.write(`event: end\ndata: ${JSON.stringify({ reason })}\n\n`);
+			}
+			res.end();
+		}
+	};
+
 	const sendEvent = (event: string, data: unknown): void => {
 		if (closed || res.writableEnded) return;
+		if (res.writableLength > MAX_PENDING_BYTES) {
+			close("slow client");
+			return;
+		}
 		res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 	};
 
@@ -104,26 +132,35 @@ export async function browserStreamApi(
 			.catch(() => {});
 	};
 
+	const handle = {
+		close: async (reason: string) => {
+			close(reason);
+		},
+	};
+	options.registry?.add(handle);
+
 	const unsubStatus = bot.browser.subscribeStatus(slug, pushState);
 	const unsubFrames = bot.browser.subscribeFrames(slug, (frame) => {
 		sendEvent("frame", frame);
 	});
 	const heartbeat = setInterval(() => {
-		if (!closed && !res.writableEnded) res.write(": ping\n\n");
-	}, HEARTBEAT_MS);
+		if (closed || res.writableEnded) return;
+		if (signedIn && !signedIn()) {
+			close("signed out");
+			return;
+		}
+		if (res.writableLength > MAX_PENDING_BYTES) {
+			close("slow client");
+			return;
+		}
+		res.write(": ping\n\n");
+	}, heartbeatMs);
 	heartbeat.unref();
 
-	const cleanup = (): void => {
-		if (closed) return;
-		closed = true;
-		clearInterval(heartbeat);
-		unsubStatus();
-		unsubFrames();
-		if (!res.writableEnded) res.end();
-	};
-
-	req.on("close", cleanup);
-	res.on("close", cleanup);
+	const onGone = (): void => close();
+	req.on("close", onGone);
+	req.on("error", onGone);
+	res.on("close", onGone);
 	pushState();
 	return undefined;
 }

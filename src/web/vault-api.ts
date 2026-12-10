@@ -54,7 +54,7 @@ export async function updateLoginApi(
 	if (before?.kind !== "login") throw new HttpError(404, "no such login");
 	const item = await guard(() => bot.vault.updateLogin(id, body as LoginInput));
 	if (!item) throw new HttpError(404, "no such login");
-	forgetUses(bot, before);
+	await forgetUses(bot, before);
 	return { status: 200, json: { item } };
 }
 
@@ -112,14 +112,15 @@ export async function deleteVaultItemApi(bot: BotHarness, id: string): Promise<A
 	const before = (await guard(() => bot.vault.list())).find((item) => item.id === id);
 	if (!before) throw new HttpError(404, "no such item");
 	await guard(() => bot.vault.remove(id));
-	forgetUses(bot, before);
+	await forgetUses(bot, before);
 	return { status: 200, json: { id, removed: true } };
 }
 
-function forgetUses(bot: BotHarness, item: VaultItemView): void {
+async function forgetUses(bot: BotHarness, item: VaultItemView): Promise<void> {
 	if (item.kind !== "login") return;
 	removeVaultGrantsOfItem(vaultGrantsFile(bot.dataDir), item.id);
 	for (const website of item.websites) bot.cookies.forgetEverywhere(website);
+	await bot.browser.forgetWebsites(item.websites).catch(() => {});
 }
 
 /** A refused input is a 400 with its (value-free) message; any other failure is a 500 that names no value. */

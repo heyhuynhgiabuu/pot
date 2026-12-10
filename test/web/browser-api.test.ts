@@ -472,3 +472,59 @@ test("Live Browser Side Pane HTTP & SSE routes enforce auth, CSRF, control gate,
 		rmSync(dataDir, { recursive: true, force: true });
 	}
 });
+
+test("Live Browser SSE stream closes with signed-out end event on session revocation and closes on web.close()", async () => {
+	const dataDir = tempDir();
+	const mock = makeApiMockEngine();
+	const faux = fauxProvider({ provider: FAUX_PROVIDER, models: [{ id: FAUX_MODEL_ID }] });
+	const models = createBotModels(fileCredentialStore(`${dataDir}/nonexistent-auth.json`));
+	models.setProvider(faux.provider);
+	const bot = await openBotHarness({
+		models,
+		dataDir,
+		model: { provider: FAUX_PROVIDER, modelId: FAUX_MODEL_ID },
+		sandbox: false,
+		browser: { engine: mock.engine },
+	});
+	const auth = new Auth(loadOwnerKey(dataDir), new SessionStore(dataDir));
+	const web = await startWebServer({
+		bot,
+		auth,
+		host: "127.0.0.1",
+		port: 0,
+		uiDir: `${dataDir}/no-ui`,
+		heartbeatMs: 50,
+	});
+	const origin = `http://127.0.0.1:${web.port}`;
+	const cookie = await signIn(web);
+
+	try {
+		// 1. Revoking all sessions terminates open browser SSE stream with `event: end` reason "signed out"
+		const stream = await openSse(`${origin}/api/bots/pi/browser/stream`, { Cookie: cookie });
+		await stream.waitFor((evts) => evts.some((e) => e.event === "state"), 2_000);
+		const revoked = await httpRequest(
+			`${origin}/api/sessions/revoke-all`,
+			"POST",
+			{ Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
+			"{}",
+		);
+		assert.equal(revoked.status, 200);
+		const evts = await stream.waitFor(
+			(list) => list.some((e) => e.event === "end" && e.data.reason === "signed out"),
+			2_000,
+		);
+		assert.ok(evts.some((e) => e.event === "end" && e.data.reason === "signed out"));
+		await stream.ended;
+
+		// 2. Open browser SSE stream closes cleanly when web.close() shuts down the server
+		const freshCookie = await signIn(web);
+		const stream2 = await openSse(`${origin}/api/bots/pi/browser/stream`, { Cookie: freshCookie });
+		await stream2.waitFor((list) => list.some((e) => e.event === "state"), 2_000);
+		await web.close();
+		await stream2.ended;
+	} finally {
+		await web.close().catch(() => {});
+		await bot.close();
+		rmSync(dataDir, { recursive: true, force: true });
+	}
+});

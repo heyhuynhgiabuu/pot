@@ -110,15 +110,38 @@ export async function importAppPackApi(
 					})();
 	const approveNow = body.approve === true;
 
+	const serverName = presetServerName(manifest.id);
+	if (bot.connectors.servers().some((s) => s.name === serverName && s.appPack !== manifest.id)) {
+		throw new HttpError(
+			409,
+			`app pack id "${manifest.id}" collides with existing connector server "${serverName}"`,
+		);
+	}
+
+	const prev = bot.appPacks.get(manifest.id);
+	const wipeVault =
+		prev?.source === "custom" &&
+		(!prev.manifest ||
+			prev.manifest.origins.length !== manifest.origins.length ||
+			!manifest.origins.every((origin) => prev.manifest?.origins.includes(origin)) ||
+			JSON.stringify(prev.manifest.auth) !== JSON.stringify(manifest.auth));
+
 	try {
-		let loaded = bot.appPacks.writeCustomPack({
-			manifest,
-			...(skillText !== undefined ? { skillText } : {}),
-			...(handlerCode !== undefined ? { handlerCode } : {}),
+		const loaded = await bot.connectors.exclusive(async () => {
+			let pack = bot.appPacks.writeCustomPack({
+				manifest,
+				...(skillText !== undefined ? { skillText } : {}),
+				...(handlerCode !== undefined ? { handlerCode } : {}),
+			});
+			if (approveNow) {
+				pack = bot.appPacks.approve(pack.id, pack.hash);
+			}
+			if (wipeVault) {
+				await bot.connectors.vault.removeServer(serverName);
+				await bot.connectors.vault.removeOAuthClient(manifest.id);
+			}
+			return pack;
 		});
-		if (approveNow) {
-			loaded = bot.appPacks.approve(loaded.id, loaded.hash);
-		}
 		await bot.connectors.reloadAppPacks();
 		const app = await withCredentialState(bot, summarizeAppPack(loaded));
 		return { status: 201, json: { app } };
@@ -190,7 +213,11 @@ export async function deleteAppPackApi(bot: BotHarness, id: string): Promise<Api
 		throw new HttpError(409, `cannot remove app pack "${id}" while used by: ${users.join(", ")}`);
 	}
 	try {
-		bot.appPacks.removeCustomPack(id);
+		await bot.connectors.exclusive(async () => {
+			bot.appPacks.removeCustomPack(id);
+			await bot.connectors.vault.removeServer(serverName);
+			await bot.connectors.vault.removeOAuthClient(id);
+		});
 		await bot.connectors.reloadAppPacks();
 		return { status: 200, json: { removed: id } };
 	} catch (error) {

@@ -274,7 +274,11 @@ export async function runAppScriptTool(options: RunAppScriptOptions): Promise<Ru
 					const req = parseScriptHttpRequest(rawReq);
 					let allowedMethods: readonly AppHttpMethod[] | undefined;
 					if (readOnlyLock) {
-						if (req.method === "POST" && isAllowedReadPost(req, manifest.allowReadPostPaths)) {
+						if (
+							!options.dryRun &&
+							req.method === "POST" &&
+							isAllowedReadPost(req, manifest.allowReadPostPaths)
+						) {
 							allowedMethods = ["GET", "HEAD", "POST"];
 						} else {
 							allowedMethods = ["GET", "HEAD"];
@@ -287,6 +291,7 @@ export async function runAppScriptTool(options: RunAppScriptOptions): Promise<Ru
 						request: req,
 						getAuth: options.getAuth,
 						getRedactionSecrets: options.getRedactionSecrets,
+						allowLoopback: !options.dryRun,
 						...(allowedMethods ? { allowedMethods } : {}),
 						...(options.fetch ? { fetch: options.fetch } : {}),
 						...(options.resolveDns ? { resolveDns: options.resolveDns } : {}),

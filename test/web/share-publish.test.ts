@@ -675,3 +675,43 @@ test("staging alone never makes a template public: stage route writes only draft
 		{ publicUrl: PUBLIC_URL },
 	);
 });
+
+test("publish and draft.json strip secret-looking memories even if present in a legacy ShareDraft", async () => {
+	await withServer(
+		async (h) => {
+			await botWithDraft(h);
+			const secretNote = "API key is sk-proj-1234567890abcdefghijklmnop";
+			await h.bot.harness.commit(async (tx) => {
+				const share = await tx.doc(ShareDoc, "scout", "scout");
+				if (share.draft) {
+					share.draft.memories.push({ id: "b99", text: secretNote });
+				}
+			}, ctx);
+
+			const file = await h.get("/api/bots/scout/share/draft.json");
+			assert.equal(file.status, 200, file.text);
+			assert.equal(file.text.includes("sk-proj-"), false, "draft.json must strip secret memories");
+			const fileParsed = parseTemplate(JSON.parse(file.text));
+			assert.ok(fileParsed.ok);
+			assert.deepEqual(
+				fileParsed.template.memories.map((m) => m.text),
+				NOTES,
+			);
+
+			const state = await h.get("/api/bots/scout/share");
+			const published = await h.post("/api/bots/scout/share/publish", publishBody(state.json));
+			assert.equal(published.status, 201, published.text);
+			const snapshot = await storedSnapshot(h, "scout");
+			assert.deepEqual(
+				snapshot.memories.map((m) => m.text),
+				NOTES,
+			);
+			assert.equal(
+				JSON.stringify(snapshot).includes("sk-proj-"),
+				false,
+				"published snapshot must strip secret memories",
+			);
+		},
+		{ publicUrl: PUBLIC_URL },
+	);
+});

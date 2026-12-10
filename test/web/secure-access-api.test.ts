@@ -764,3 +764,36 @@ test("the hand-off mints no link for a caller signed out while the state was rea
 		assert.equal(r.minted(), 0);
 	});
 });
+
+test("a WebSocket upgrade carrying Tailscale-Funnel-Request is refused with 403", async (t) => {
+	await rig(t, async (r) => {
+		const net = await import("node:net");
+		const response = await new Promise<string>((resolve, reject) => {
+			const socket = net.connect({ host: "127.0.0.1", port: r.web.port });
+			let data = "";
+			socket.on("connect", () => {
+				socket.write(
+					[
+						"GET /api/voice/live/ws?bot=pi HTTP/1.1",
+						`Host: 127.0.0.1:${r.web.port}`,
+						`Origin: ${r.web.url}`,
+						`Cookie: ${r.cookie}`,
+						"Upgrade: websocket",
+						"Connection: Upgrade",
+						"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+						"Sec-WebSocket-Version: 13",
+						"Tailscale-Funnel-Request: ?",
+						"",
+						"",
+					].join("\r\n"),
+				);
+			});
+			socket.on("data", (chunk) => {
+				data += chunk.toString("utf8");
+			});
+			socket.on("end", () => resolve(data));
+			socket.on("error", reject);
+		});
+		assert.match(response, /^HTTP\/1\.1 403 Forbidden/i);
+	});
+});

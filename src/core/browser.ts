@@ -122,6 +122,8 @@ export type Browser = {
 	closeBot(botKey: string): Promise<void>;
 	/** Close the bot's active browser context and wipe its persisted `0600` session file. */
 	clearData(botKey: string): Promise<boolean>;
+	/** Evict saved and live browser cookies matching `websites` (never launches Chrome if not already running). */
+	forgetWebsites(websites: readonly string[]): Promise<void>;
 	close(): Promise<void>;
 };
 
@@ -145,6 +147,54 @@ function cleanTagText(raw: string): string {
 		.trim();
 }
 
+const NON_TEXT_INPUT_TYPES = new Set([
+	"button",
+	"submit",
+	"reset",
+	"image",
+	"checkbox",
+	"radio",
+	"file",
+	"hidden",
+	"range",
+	"color",
+]);
+
+function isEditableTextElement(element: BrowserElementMeta | undefined): boolean {
+	if (!element) return false;
+	if (element.isContentEditable) return true;
+	if (element.tag === "textarea") return true;
+	if (element.tag === "input") {
+		return !NON_TEXT_INPUT_TYPES.has((element.type ?? "text").toLowerCase());
+	}
+	return false;
+}
+
+function checkElementMutating(
+	element: BrowserElementMeta | undefined,
+	pageUrl: string,
+	label: string,
+): { mutating: boolean; reason?: string } {
+	if (element?.isSubmit) {
+		return { mutating: true, reason: "submits a form" };
+	}
+	if (element?.formAction) {
+		try {
+			const pageOrigin = new URL(pageUrl).origin;
+			const actionOrigin = new URL(element.formAction, pageUrl).origin;
+			if (actionOrigin !== pageOrigin) {
+				return { mutating: true, reason: "submits to a different origin" };
+			}
+		} catch {
+			// Ignore unparseable formAction.
+		}
+	}
+	if (label && MUTATING_LABEL_RE.test(label)) {
+		return { mutating: true, reason: `mutating button "${label}"` };
+	}
+	return { mutating: false };
+}
+
 /** Decide whether a browser `act` command has mutating/external side effects and requires owner approval. */
 export function isMutatingBrowserAction(input: {
 	kind: string;
@@ -155,32 +205,44 @@ export function isMutatingBrowserAction(input: {
 }): { mutating: boolean; reason?: string } {
 	const label = (input.element?.label || input.refLabel || "").trim();
 	if (input.kind === "click") {
-		if (input.element?.isSubmit) {
-			return { mutating: true, reason: "submits a form" };
-		}
-		if (input.element?.formAction) {
-			try {
-				const pageOrigin = new URL(input.pageUrl).origin;
-				const actionOrigin = new URL(input.element.formAction, input.pageUrl).origin;
-				if (actionOrigin !== pageOrigin) {
-					return { mutating: true, reason: "submits to a different origin" };
-				}
-			} catch {
-				// Ignore unparseable formAction.
-			}
-		}
-		if (label && MUTATING_LABEL_RE.test(label)) {
-			return { mutating: true, reason: `mutating button "${label}"` };
-		}
-		return { mutating: false };
+		return checkElementMutating(input.element, input.pageUrl, label);
 	}
-	if (input.kind === "press" && input.key?.toLowerCase() === "enter") {
-		if (
-			input.element &&
-			(input.element.isSubmit || (input.element.inForm && !input.element.isSearch))
-		) {
-			return { mutating: true, reason: "submits a form with Enter" };
+	if (input.kind === "press") {
+		const normalizedKey = (input.key ?? "").toLowerCase();
+		const isEnter = normalizedKey === "enter";
+		const isSpace =
+			normalizedKey === " " || normalizedKey === "space" || normalizedKey === "spacebar";
+		if (!isEnter && !isSpace) return { mutating: false };
+
+		// Fail closed if we cannot inspect the active element or focus is inside an opaque iframe.
+		if (!input.element) {
+			return { mutating: true, reason: `activates unknown element with ${input.key}` };
 		}
+		if (input.element.tag === "iframe") {
+			return { mutating: true, reason: `activates focused iframe with ${input.key}` };
+		}
+		// Pressing Enter or Space on non-editable document body/html is non-mutating (e.g. scrolling).
+		if (
+			(input.element.tag === "body" || input.element.tag === "html") &&
+			!input.element.isContentEditable
+		) {
+			return { mutating: false };
+		}
+		if (isEnter) {
+			const direct = checkElementMutating(input.element, input.pageUrl, label);
+			if (direct.mutating) return direct;
+			const isMultiline =
+				input.element.tag === "textarea" || Boolean(input.element.isContentEditable);
+			if (input.element.inForm && !input.element.isSearch && !isMultiline) {
+				return { mutating: true, reason: "submits a form with Enter" };
+			}
+			return { mutating: false };
+		}
+		// Space inside a text input / textarea / contenteditable just inserts a space character.
+		if (isEditableTextElement(input.element)) {
+			return { mutating: false };
+		}
+		return checkElementMutating(input.element, input.pageUrl, label);
 	}
 	return { mutating: false };
 }
@@ -546,17 +608,19 @@ export function createBrowser(options: BrowserOptions): Browser {
 							break;
 					}
 
-					// Mutating-action approval gate for click / Enter press.
-					if ((args.kind === "click" || args.kind === "press") && refEntry) {
-						const meta = await engine
-							.inspectElement(botKey, refEntry.backendDOMNodeId)
-							.catch(() => undefined);
+					// Mutating-action approval gate for click (with ref) and press (with or without ref).
+					if ((args.kind === "click" && refEntry) || args.kind === "press") {
+						const meta = refEntry
+							? await engine
+									.inspectElement(botKey, refEntry.backendDOMNodeId)
+									.catch(() => undefined)
+							: await engine.inspectActiveElement?.(botKey).catch(() => undefined);
 						const check = isMutatingBrowserAction({
 							kind: args.kind,
 							key: args.key,
 							pageUrl: active.url,
 							element: meta,
-							refLabel: refEntry.name,
+							...(refEntry ? { refLabel: refEntry.name } : {}),
 						});
 						if (check.mutating) {
 							if (await isRoutineTurn(api, context)) {
@@ -580,11 +644,13 @@ export function createBrowser(options: BrowserOptions): Browser {
 							} catch {
 								// Fallback to raw url string if non-http.
 							}
-							const targetLabel = cleanTagText(meta?.label || refEntry.name || refEntry.role);
+							const targetLabel = cleanTagText(
+								meta?.label || refEntry?.name || refEntry?.role || meta?.tag || "focused element",
+							);
 							const actionSummary =
 								args.kind === "click"
-									? `Click ${JSON.stringify(targetLabel || refEntry.role)}`
-									: `Press ${args.key} on ${JSON.stringify(targetLabel || refEntry.role)}`;
+									? `Click ${JSON.stringify(targetLabel || refEntry?.role || "element")}`
+									: `Press ${args.key} on ${JSON.stringify(targetLabel || refEntry?.role || "focused element")}`;
 							const grantKey = `browser:act:${pageOrigin}|${args.kind}|${targetLabel}`;
 							const preview = `${actionSummary} — ${active.url}`;
 							const grant = takeWebGrant(webGrantDir(options.dataDir, bot.slug), grantKey, clock());
@@ -710,10 +776,14 @@ export function createBrowser(options: BrowserOptions): Browser {
 						);
 					}
 
-					const filled = await engine.fillLogin(botKey, {
-						username: login.username,
-						password: login.password,
-					});
+					const filled = await engine.fillLogin(
+						botKey,
+						{
+							username: login.username,
+							password: login.password,
+						},
+						{ expectedOrigin: page.origin },
+					);
 					emitStatus(botKey);
 					return textResult(
 						`Filled saved login on ${page.hostname} (page: ${cleanTagText(filled.url)}, gen=${filled.gen}). Call browser(action: "snapshot") to inspect the result.`,
@@ -797,11 +867,25 @@ export function createBrowser(options: BrowserOptions): Browser {
 						);
 					}
 
-					const uploaded = await engine.upload(
-						botKey,
-						resolved.entry.backendDOMNodeId,
-						contained.realPath,
-					);
+					let uploadPath = contained.realPath;
+					if (engine.stageUploadFile) {
+						try {
+							uploadPath = await engine.stageUploadFile(
+								botKey,
+								options.workspaceFor(bot.slug),
+								rawPath,
+							);
+						} catch (error) {
+							const msg =
+								error instanceof LibraryError
+									? error.message
+									: error instanceof Error
+										? error.message
+										: String(error);
+							return textResult(`refused upload path ${JSON.stringify(rawPath)}: ${msg}`, true);
+						}
+					}
+					const uploaded = await engine.upload(botKey, resolved.entry.backendDOMNodeId, uploadPath);
 					emitStatus(botKey);
 					return textResult(
 						`Attached ${cleanTagText(uploaded.fileName)} on ${cleanTagText(uploaded.url)} (gen=${uploaded.gen}).`,
@@ -1187,6 +1271,13 @@ export function createBrowser(options: BrowserOptions): Browser {
 			const cleared = await engine.clearBotData(botKey);
 			emitStatus(botKey);
 			return cleared;
+		},
+		async forgetWebsites(websites) {
+			if (engine.forgetWebsites) {
+				await engine.forgetWebsites(websites);
+			} else {
+				sessionStore.forgetWebsites(websites);
+			}
 		},
 		async close() {
 			lastSnapshots.clear();

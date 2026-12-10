@@ -471,6 +471,11 @@ export function parseAppPackManifest(raw: unknown, expectedId: string): AppPackM
 				auth,
 				`tools[${index}].request`,
 			);
+			if (access === "read" && request.method !== "GET") {
+				throw new AppPackError(
+					`tools[${index}] "${name}": read tools must use GET method (got ${request.method})`,
+				);
+			}
 			const response =
 				tObj.response !== undefined
 					? parseDeclarativeResponse(tObj.response, `tools[${index}].response`)

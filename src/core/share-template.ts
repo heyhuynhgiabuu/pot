@@ -21,6 +21,7 @@ import type { ShareDraft } from "./share-store.ts";
  */
 export function draftTemplate(
 	draft: Pick<ShareDraft, "name" | "description" | "instructions" | "memories">,
+	removed?: ReadonlySet<string>,
 ): BotTemplate {
 	return {
 		format: BOT_TEMPLATE_FORMAT,
@@ -29,7 +30,7 @@ export function draftTemplate(
 		description: draft.description,
 		instructions: draft.instructions,
 		memories: draft.memories
-			.filter((memory) => looksLikeSecret(memory.text) === undefined) // a secret saved before P0-8 must not travel
+			.filter((memory) => !removed?.has(memory.id) && looksLikeSecret(memory.text) === undefined) // a secret saved before P0-8 must not travel
 			.map((memory) => ({ text: memory.text })),
 	};
 }

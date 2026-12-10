@@ -941,3 +941,41 @@ test("secret detection catches compact JSON password, api_key, token, nested Bea
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("mode: write connector card redacts secret args in ApprovalDoc while preserving raw argsHash for Allow retry", async () => {
+	const server = await startFakeMcpServer();
+	const dir = tempDir();
+	const t = 1_800_000_000_000;
+	const bot = await openFauxBot(dir, {
+		now: () => t,
+		connectors: { servers: [{ name: "notes", url: server.url }] },
+	});
+	try {
+		await setBotConnectors(bot, "pi", [{ server: "notes", tools: { send_mail: "write" } }]);
+		const secret = "sk-proj-999988887777666655554444";
+		const args = { to: "a@b.c", subject: "s", body: `token=${secret}` };
+		bot.faux.setResponses([makeCodemodeCall("send_mail", args), fauxAssistantMessage("done")]);
+		await (await bot.root.submit({ type: "input", content: "send secret mail" }, ctx)).wait(ctx);
+		assert.equal(server.calls.length, 0);
+		const cards = await bot.approvals.list(bot.root.id);
+		assert.equal(cards.length, 1);
+		const card = cards[0];
+		assert.equal(card?.status, "pending");
+		assert.equal(
+			JSON.stringify(card).includes(secret),
+			false,
+			"mode: write card must redact secret args in ApprovalDoc",
+		);
+		assert.match(card?.pathPreview ?? "", /\[redacted/);
+
+		// Owner clicks Allow -> raw argsHash still matches takeConnectorGrant and executes the MCP call
+		bot.faux.setResponses([makeCodemodeCall("send_mail", args), fauxAssistantMessage("sent")]);
+		await bot.approvals.decide("pi", bot.root.id, card.id, "allow");
+		await bot.root.waitForIdle(ctx);
+		assert.equal(server.calls.length, 1, "raw argsHash grant still executes the allowed call");
+	} finally {
+		await bot.close();
+		await server.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

@@ -93,17 +93,78 @@ test("/api/apps lifecycle: list bundled -> import -> inspect -> approve (hash ch
 		assert.equal(revoked.status, 200);
 		assert.equal(revoked.json.app.integrity, "needs-review");
 
-		// 8. Detach bot -> DELETE succeeds -> POST /api/apps/reload confirms removal
+		// 8. Save a Vault credential, then detach bot -> DELETE succeeds -> Vault credential is wiped
+		await h.bot.connectors.vault.write("app-acme-rest", "default", "secret_acme_123");
+		assert.equal((await h.bot.connectors.vault.read("app-acme-rest", "default")).state, "present");
 		await setBotConnectors(h.bot, member.slug, []);
 		const deleted = await h.request("DELETE", "/api/apps/acme-rest");
 		assert.equal(deleted.status, 200);
 		assert.equal(deleted.json.removed, "acme-rest");
+		assert.equal(
+			(await h.bot.connectors.vault.read("app-acme-rest", "default")).state,
+			"missing",
+			"deleting custom App Pack wipes its Vault credentials",
+		);
 
 		const reloaded = await h.post("/api/apps/reload", {});
 		assert.equal(reloaded.status, 200);
 		assert.equal(
 			(reloaded.json.apps as { id: string }[]).some((a) => a.id === "acme-rest"),
 			false,
+		);
+
+		// 9. Re-import with auth, save Vault secret, then overwrite with changed origin -> Vault credential wiped
+		const reimported = await h.post("/api/apps/import", {
+			approve: true,
+			manifest: {
+				schemaVersion: 1,
+				id: "acme-rest",
+				version: "1.0.0",
+				label: "Acme REST",
+				description: "Test",
+				driver: "http-declarative",
+				origins: ["https://api.acme.example"],
+				auth: { kind: "bearer" },
+				tools: [
+					{
+						name: "ping",
+						description: "Ping",
+						access: "read",
+						inputSchema: { type: "object" },
+						request: { method: "GET", origin: "https://api.acme.example", path: "/ping" },
+					},
+				],
+			},
+		});
+		assert.equal(reimported.status, 201);
+		await h.bot.connectors.vault.write("app-acme-rest", "default", "secret_acme_456");
+		const changedOrigin = await h.post("/api/apps/import", {
+			approve: true,
+			manifest: {
+				schemaVersion: 1,
+				id: "acme-rest",
+				version: "1.1.0",
+				label: "Acme REST",
+				description: "Test",
+				driver: "http-declarative",
+				origins: ["https://other.acme.example"],
+				auth: { kind: "bearer" },
+				tools: [
+					{
+						name: "ping",
+						description: "Ping",
+						access: "read",
+						inputSchema: { type: "object" },
+						request: { method: "GET", origin: "https://other.acme.example", path: "/ping" },
+					},
+				],
+			},
+		});
+		assert.equal(changedOrigin.status, 201);
+		assert.equal(
+			(await h.bot.connectors.vault.read("app-acme-rest", "default")).state,
+			"missing",
+			"changing custom App Pack origins wipes old Vault credentials",
 		);
 	});
 });
