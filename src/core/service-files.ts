@@ -27,6 +27,8 @@ export type ServiceSpec = {
 	pathEnv: string;
 	host?: string;
 	port?: number;
+	/** Optional non-secret environment variables (e.g. `PI_BOT_ALLOW_REMOTE`, `PI_BOT_PUBLIC_URL`) to persist in the 0644 unit. */
+	extraEnv?: Record<string, string>;
 };
 
 /** Path where the user-level service definition lives for `platform` under `homeDir`. */
@@ -44,14 +46,10 @@ export function serviceLogPath(dataDir: string): string {
 
 /** Render a macOS LaunchAgent XML plist for Pot with XML-escaped values. */
 export function renderLaunchdPlist(spec: ServiceSpec): string {
+	assertSafeSpec(spec);
 	const serverScript = path.join(spec.repoRoot, "src", "server.ts");
 	const logPath = serviceLogPath(spec.dataDir);
-	const envEntries: [string, string][] = [
-		["PATH", spec.pathEnv],
-		["PI_BOT_DATA", spec.dataDir],
-	];
-	if (spec.host !== undefined) envEntries.push(["PI_BOT_HOST", spec.host]);
-	if (spec.port !== undefined) envEntries.push(["PI_BOT_PORT", String(spec.port)]);
+	const envEntries = buildEnvEntries(spec);
 	const envXml = envEntries
 		.map(([k, v]) => `\t\t<key>${escapeXml(k)}</key>\n\t\t<string>${escapeXml(v)}</string>`)
 		.join("\n");
@@ -92,16 +90,12 @@ export function renderLaunchdPlist(spec: ServiceSpec): string {
 
 /** Render a Linux `systemd --user` unit file for Pot with safely quoted values. */
 export function renderSystemdUnit(spec: ServiceSpec): string {
+	assertSafeSpec(spec);
 	const serverScript = path.join(spec.repoRoot, "src", "server.ts");
 	const logPath = serviceLogPath(spec.dataDir);
-	const envLines = [
-		`Environment=${quoteSystemd(`PATH=${spec.pathEnv}`)}`,
-		`Environment=${quoteSystemd(`PI_BOT_DATA=${spec.dataDir}`)}`,
-	];
-	if (spec.host !== undefined)
-		envLines.push(`Environment=${quoteSystemd(`PI_BOT_HOST=${spec.host}`)}`);
-	if (spec.port !== undefined)
-		envLines.push(`Environment=${quoteSystemd(`PI_BOT_PORT=${String(spec.port)}`)}`);
+	const envLines = buildEnvEntries(spec).map(
+		([k, v]) => `Environment=${quoteSystemd(`${k}=${v}`)}`,
+	);
 	return [
 		"[Unit]",
 		"Description=Pot (pi-bot) local web server",
@@ -109,7 +103,7 @@ export function renderSystemdUnit(spec: ServiceSpec): string {
 		"",
 		"[Service]",
 		"Type=simple",
-		`WorkingDirectory=${quoteSystemd(spec.repoRoot)}`,
+		`WorkingDirectory=${escapeSystemdPercent(spec.repoRoot)}`,
 		`ExecStart=${quoteSystemd(spec.nodePath)} ${quoteSystemd(serverScript)}`,
 		"Restart=on-failure",
 		"RestartSec=5",
@@ -158,6 +152,48 @@ export function removeServiceFile(
 	if (!existsSync(filePath)) return { filePath, removed: false };
 	unlinkSync(filePath);
 	return { filePath, removed: true };
+}
+
+const BASE_ENV_KEYS = new Set(["PATH", "PI_BOT_DATA", "PI_BOT_HOST", "PI_BOT_PORT"]);
+
+function assertNoControl(value: string, label: string): void {
+	if (/[\r\n\0]/.test(value)) {
+		throw new Error(`Invalid control character in service ${label}`);
+	}
+}
+
+function assertSafeSpec(spec: ServiceSpec): void {
+	assertNoControl(spec.repoRoot, "repoRoot");
+	assertNoControl(spec.dataDir, "dataDir");
+	assertNoControl(spec.nodePath, "nodePath");
+	assertNoControl(spec.pathEnv, "pathEnv");
+	if (spec.host !== undefined) assertNoControl(spec.host, "host");
+	if (spec.extraEnv) {
+		for (const [k, v] of Object.entries(spec.extraEnv)) {
+			assertNoControl(k, "extraEnv key");
+			assertNoControl(v, `extraEnv.${k}`);
+			if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) {
+				throw new Error(`Invalid environment variable name: ${k}`);
+			}
+		}
+	}
+}
+
+function buildEnvEntries(spec: ServiceSpec): [string, string][] {
+	const entries: [string, string][] = [
+		["PATH", spec.pathEnv],
+		["PI_BOT_DATA", spec.dataDir],
+	];
+	if (spec.host !== undefined) entries.push(["PI_BOT_HOST", spec.host]);
+	if (spec.port !== undefined) entries.push(["PI_BOT_PORT", String(spec.port)]);
+	if (spec.extraEnv) {
+		for (const key of Object.keys(spec.extraEnv).sort()) {
+			if (BASE_ENV_KEYS.has(key)) continue;
+			const value = spec.extraEnv[key];
+			if (value !== undefined && value !== "") entries.push([key, value]);
+		}
+	}
+	return entries;
 }
 
 function escapeXml(value: string): string {

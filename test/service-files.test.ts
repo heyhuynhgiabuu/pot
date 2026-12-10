@@ -45,20 +45,52 @@ test("renderLaunchdPlist escapes XML special characters and sets RunAtLoad, Keep
 	assert.match(plist, /<key>PI_BOT_PORT<\/key>\s*<string>8787<\/string>/);
 });
 
-test("renderSystemdUnit quotes paths with spaces, quotes, and percent signs safely", () => {
+test("renderSystemdUnit keeps WorkingDirectory unquoted (% escaped), quotes ExecStart/Environment, supports extraEnv, and rejects newlines", () => {
 	const unit = renderSystemdUnit({
 		repoRoot: `/home/alice/my "pot" 100%`,
 		dataDir: "/home/alice/pot data%1",
 		nodePath: "/usr/local/bin/node",
 		pathEnv: "/usr/local/bin:/usr/bin:/bin",
+		extraEnv: {
+			PI_BOT_ALLOW_REMOTE: "1",
+			PI_BOT_PUBLIC_URL: "https://pot.example.com",
+		},
 	});
 	assert.match(unit, /^\[Unit\]/m);
 	assert.match(unit, /^\[Service\]/m);
 	assert.match(unit, /^\[Install\]\nWantedBy=default\.target/m);
-	assert.ok(unit.includes('WorkingDirectory="/home/alice/my \\"pot\\" 100%%"'));
+	assert.ok(unit.includes('WorkingDirectory=/home/alice/my "pot" 100%%'));
+	assert.ok(!unit.includes('WorkingDirectory="'), "WorkingDirectory must not have outer quotes");
+	assert.ok(
+		unit.includes('ExecStart="/usr/local/bin/node" "/home/alice/my \\"pot\\" 100%%/src/server.ts"'),
+	);
 	assert.ok(unit.includes('Environment="PI_BOT_DATA=/home/alice/pot data%%1"'));
+	assert.ok(unit.includes('Environment="PI_BOT_ALLOW_REMOTE=1"'));
+	assert.ok(unit.includes('Environment="PI_BOT_PUBLIC_URL=https://pot.example.com"'));
 	assert.ok(unit.includes("StandardOutput=append:/home/alice/pot data%%1/state/server.log"));
 	assert.ok(unit.includes("Restart=on-failure"));
+
+	// Launchd plist also renders extraEnv
+	const plist = renderLaunchdPlist({
+		repoRoot: "/Users/alice/pot",
+		dataDir: "/Users/alice/data",
+		nodePath: "/opt/homebrew/bin/node",
+		pathEnv: "/opt/homebrew/bin:/usr/bin:/bin",
+		extraEnv: { PI_BOT_ALLOW_REMOTE: "1" },
+	});
+	assert.match(plist, /<key>PI_BOT_ALLOW_REMOTE<\/key>\s*<string>1<\/string>/);
+
+	// Control characters / newlines are rejected so unit directives cannot be split
+	assert.throws(
+		() =>
+			renderSystemdUnit({
+				repoRoot: "/home/alice/pot\nExecStartPre=/bin/evil",
+				dataDir: "/home/alice/data",
+				nodePath: "/usr/bin/node",
+				pathEnv: "/usr/bin:/bin",
+			}),
+		/Invalid control character/,
+	);
 });
 
 test("installServiceFiles respects dryRun, writes 0700 state dir + 0600 server.log + 0644 unit file, and removeServiceFile cleans up", () => {

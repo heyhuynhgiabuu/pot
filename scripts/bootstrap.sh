@@ -114,6 +114,17 @@ if (major < 24) {
 	exit 1
 fi
 
+# Canonicalize relative paths to absolute paths (without creating stray dirs) so the generated shim works from any cwd.
+abs_path() {
+	node -e 'process.stdout.write(require("node:path").resolve(process.argv[1]))' "$1"
+}
+
+INSTALL_HOME=$(abs_path "$INSTALL_HOME")
+BIN_DIR=$(abs_path "$BIN_DIR")
+if [ -n "${PI_BOT_DATA:-}" ]; then
+	PI_BOT_DATA=$(abs_path "$PI_BOT_DATA")
+fi
+
 if [ ! -e "$INSTALL_HOME" ]; then
 	mkdir -p "$(dirname "$INSTALL_HOME")"
 	echo "Cloning Pot into $INSTALL_HOME..."
@@ -160,10 +171,12 @@ if [ "$INSTALL_BIN" -eq 1 ]; then
 	{
 		echo "#!/bin/sh"
 		echo "# Pot launcher shim installed by scripts/bootstrap.sh"
-		echo "export PI_BOT_HOME=$QUOTED_HOME"
+		echo "[ -n \"\${PI_BOT_HOME:-}\" ] || PI_BOT_HOME=$QUOTED_HOME"
+		echo "export PI_BOT_HOME"
 		if [ -n "${PI_BOT_DATA:-}" ]; then
 			QUOTED_DATA=$(sh_quote "$PI_BOT_DATA")
-			echo "export PI_BOT_DATA=$QUOTED_DATA"
+			echo "[ -n \"\${PI_BOT_DATA:-}\" ] || PI_BOT_DATA=$QUOTED_DATA"
+			echo "export PI_BOT_DATA"
 		fi
 		echo "exec sh \"\$PI_BOT_HOME/scripts/pot.sh\" \"\$@\""
 	} > "$SHIM"

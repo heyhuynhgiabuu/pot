@@ -253,6 +253,37 @@ test("takeOverStale: a busy guard is left to its taker, a crashed taker's guard 
 		assert.equal(existsSync(lockPath), false, "the retry takes over");
 	}));
 
+test("processStartTime is stable across TZ changes and acquireDiskLock does not spin forever on a held takeover guard", () =>
+	withLockDir(async (disk, lockPath) => {
+		const prevTz = process.env.TZ;
+		try {
+			process.env.TZ = "America/Los_Angeles";
+			const t1 = processStartTime(process.pid);
+			process.env.TZ = "Asia/Ho_Chi_Minh";
+			const t2 = processStartTime(process.pid);
+			assert.ok(t1, "expected UTC start time for current process");
+			assert.equal(t1, t2, "processStartTime must be invariant across host TZ changes");
+		} finally {
+			if (prevTz === undefined) delete process.env.TZ;
+			else process.env.TZ = prevTz;
+		}
+
+		// Stale lock + fresh takeover guard held by another taker: acquireDiskLock must bound wait (no infinite CPU spin).
+		const guardPath = `${lockPath}.takeover`;
+		writeFileSync(lockPath, `${JSON.stringify({ pid: 999999999, startedAt: "x", tz: "UTC" })}\n`);
+		mkdirSync(guardPath);
+		try {
+			const started = Date.now();
+			await assert.rejects(
+				() => acquireDiskLock(disk, { waitMs: 0, pollMs: 20 }),
+				/stale lock from pid 999999999/,
+			);
+			assert.ok(Date.now() - started < 3_000, "takeover busy wait must be bounded");
+		} finally {
+			rmSync(guardPath, { recursive: true, force: true });
+		}
+	}));
+
 test(
 	"acquireDiskLock: concurrent takeover of a stale lock has exactly one winner",
 	{ timeout: 30_000 },
