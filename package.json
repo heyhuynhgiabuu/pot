@@ -1,6 +1,6 @@
 {
 	"name": "pi-bot",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Pot — a self-hosted team of personal AI bots, each in its own Linux micro-VM",
 	"license": "MIT",
 	"private": true,
