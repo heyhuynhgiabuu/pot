@@ -19,7 +19,7 @@ import { createBotModels } from "./core/models.ts";
 import { roomTarget } from "./core/notify.ts";
 import { attachOscStatus } from "./core/osc-7501.ts";
 import { createRooms } from "./core/rooms.ts";
-import type { SecureAccess } from "./core/secure-access.ts";
+import type { SecureAccess, SecureAccessReply } from "./core/secure-access.ts";
 import { Subscriptions } from "./core/subscriptions.ts";
 import { attentionBadgeCount } from "./shared/program-status.ts";
 import { startWebServer } from "./web/app.ts";
@@ -125,10 +125,11 @@ export async function main({
 	let publicServer: Awaited<ReturnType<typeof startPublicServer>> | undefined;
 	let stopSecureAccess: (() => void) | undefined;
 	const stop = async (): Promise<void> => {
+		shuttingDown = true;
+		stopSecureAccess?.();
 		clearRunningServer(bot.stateDir, process.pid);
 		oscStatus.clear();
 		oscStatus.close();
-		stopSecureAccess?.();
 		subscriptions?.close();
 		await publicServer?.close().catch(() => {});
 		await web?.close().catch(() => {});
@@ -137,6 +138,7 @@ export async function main({
 	void bot.harness.closed.then((end) => {
 		if (end.kind === "failed" && !shuttingDown) {
 			shuttingDown = true;
+			stopSecureAccess?.();
 			clearRunningServer(bot.stateDir, process.pid);
 			oscStatus.fail("Server failed");
 			oscStatus.close();
@@ -163,6 +165,15 @@ export async function main({
 			getDeviceId: () => loadOrCreateDeviceId(bot.stateDir),
 			onConnected: (providerId) => assignDefaultModelOnConnect(bot, models, providerId),
 		});
+		const syncRunningServer = (reply?: SecureAccessReply): void => {
+			if (shuttingDown || !web) return;
+			const secureUrl = reply?.state === "on" ? reply.address : undefined;
+			writeRunningServer(bot.stateDir, {
+				url: web.url,
+				pid: process.pid,
+				...(secureUrl ? { secureUrl } : {}),
+			});
+		};
 		web = await startWebServer({
 			bot,
 			auth,
@@ -177,11 +188,12 @@ export async function main({
 			...(config.publicUrl === undefined ? {} : { publicUrl: config.publicUrl }),
 			// Secure access (docs/secure-access-design.md S2): the Tailscale program's configured place, when there is one.
 			tailscale: config.tailscalePath === undefined ? {} : { binaryPath: config.tailscalePath },
+			onSecureAccessChange: syncRunningServer,
 		});
 		// Read the state now and every five minutes (Tailscale may change behind pi-bot); after a Turn on or off the state
 		// is the one read back. Never awaited, so it cannot hold up the start.
+		syncRunningServer();
 		stopSecureAccess = keepSecureAccessFresh(web.secureAccess);
-		writeRunningServer(bot.stateDir, { url: web.url, pid: process.pid });
 		console.log(
 			`pi-bot web — ${web.url}, workspaces ${bot.workspace}/<bot>, sandbox ${bot.sandboxed ? "on" : "off"}`,
 		);

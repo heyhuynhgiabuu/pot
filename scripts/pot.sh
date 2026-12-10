@@ -16,7 +16,7 @@ Pot (pi-bot) — everyday launcher
 
 Usage:
   pot [start] [--no-open]   Start Pot and open the one-time sign-in link in your browser
-  pot login [--open] [--token-only]
+  pot login [--open] [--token-only] [--qr]
                             Mint a fresh one-time sign-in link without restarting Pot
   pot update                Pull latest updates, reinstall dependencies, and rebuild UI
   pot doctor                Check Node, sandbox/VM preflight, UI build, and service status

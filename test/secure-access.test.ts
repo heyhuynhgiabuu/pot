@@ -190,3 +190,26 @@ test("keepSecureAccessFresh: a read that throws is one fixed line and the timer 
 		spy.mock.restore();
 	}
 });
+
+test("createSecureAccess: onChange fires on state updates and a throwing listener does not corrupt held state", async () => {
+	const r = recorder();
+	const seen: Array<{ state: string; address?: string }> = [];
+	let shouldThrow = false;
+	const access = createSecureAccess({
+		...r.deps,
+		onChange: (reply) => {
+			seen.push({ state: reply.state, address: reply.address });
+			if (shouldThrow) throw new Error("listener boom");
+		},
+	});
+
+	r.serve(F.OFF);
+	await access.state();
+	assert.deepEqual(seen.at(-1), { state: "ready-off", address: undefined });
+
+	shouldThrow = true;
+	r.serve(F.ON);
+	await access.refresh();
+	assert.equal(access.has(F.NAME), true, "throwing onChange keeps held Tailscale name");
+	assert.deepEqual(seen.at(-1), { state: "on", address: `https://${F.NAME}` });
+});

@@ -18,6 +18,7 @@
 		"build:ui": "node scripts/build-ui.ts",
 		"dev": "node scripts/dev.ts",
 		"serve": "npm run build:ui && node src/server.ts",
+		"login": "node scripts/login-cli.ts",
 		"pot": "sh scripts/pot.sh",
 		"check": "biome check . && node scripts/check-imports.ts && tsc --noEmit && tsc --noEmit -p test && tsc --noEmit -p web",
 		"format": "biome check --write .",

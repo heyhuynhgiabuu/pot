@@ -7,6 +7,7 @@ import {
 	QrCapacityError,
 	type QrMatrix,
 	qrSvgPath,
+	qrTerminal,
 } from "../../web/src/qr.ts";
 
 // Level M byte capacities for versions 1..14 (ISO/IEC 18004 Table 9).
@@ -244,6 +245,18 @@ test("golden matrices match independent macOS CoreImage CIQRCodeGenerator output
 	assert.deepEqual(formatMatrix(encodeQr("https://example.net/signin?token=abc")), GOLDEN_URL_V3);
 	assert.deepEqual(formatMatrix(encodeQr(V10_GOLDEN_INPUT)), GOLDEN_URL_V10);
 	assert.deepEqual(formatMatrix(encodeQr(V14_GOLDEN_INPUT)), GOLDEN_URL_V14);
+});
+
+test("qrTerminal renders half-block Unicode rows with quiet zone", () => {
+	const matrix = encodeQr("https://my-mac.ts.net/signin?token=abc");
+	const rendered = qrTerminal(matrix, 2);
+	const lines = rendered.split("\n");
+	assert.equal(lines.length, Math.ceil((matrix.size + 4) / 2));
+	for (const line of lines) {
+		assert.equal(line.length, matrix.size + 4);
+		assert.match(line, /^[ █▀▄]+$/);
+	}
+	assert.equal(lines[0], " ".repeat(matrix.size + 4), "top quiet zone is blank");
 });
 
 // Pre-change golden snapshot captured from web/src/qr.ts before enabling noUncheckedIndexedAccess.

@@ -42,6 +42,8 @@ const TURN_OFF = ["serve", "--https=443", "--set-path=/", "--yes", "off"];
 const ADDRESS = `https://${F.NAME}`;
 const ON = { state: "on", address: ADDRESS, canTurnOff: true };
 const FROM_THIS_COMPUTER = "this can only be done from this computer's own address";
+const FROM_THIS_COMPUTER_OR_TAILNET =
+	"this can only be done from this computer or its Tailscale address";
 const FUNNEL = { "Tailscale-Funnel-Request": "?" };
 const print = (value: unknown) => `@print ${JSON.stringify(value)}`;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -277,21 +279,42 @@ test("the Tailscale name: 403 before Turn on, answered while on, 403 again after
 	});
 });
 
-test("Turn on and the hand-off answer only this computer; Turn off answers every address the owner is signed in on", async (t) => {
+test("Turn on answers only this computer; hand-off answers loopback or Tailscale Serve (never an external proxy); Turn off answers every signed-in host", async (t) => {
 	await rig(
 		t,
 		async (r) => {
 			r.queue(F.RUNNING, F.ON);
 			await refresh(r);
-			for (const p of ["/api/secure-access/on", "/api/secure-access/handoff"]) {
-				const throughServe = await r.request("POST", p, { host: r.name });
-				assert.equal(throughServe.status, 403, `${p} through Serve`);
-				assert.equal(throughServe.json.error, FROM_THIS_COMPUTER);
-				const viaProxy = await r.request("POST", p, { host: "bots.example.com" });
-				assert.equal(viaProxy.status, 403, `${p} through a proxy the operator allowed`);
-				assert.equal(viaProxy.json.error, FROM_THIS_COMPUTER);
-			}
-			assert.deepEqual(r.argv(), READS, "nothing was turned on, no link was minted");
+			const onThroughServe = await r.request("POST", "/api/secure-access/on", { host: r.name });
+			assert.equal(onThroughServe.status, 403, "/api/secure-access/on through Serve");
+			assert.equal(onThroughServe.json.error, FROM_THIS_COMPUTER);
+			const onViaProxy = await r.request("POST", "/api/secure-access/on", {
+				host: "bots.example.com",
+			});
+			assert.equal(onViaProxy.status, 403, "/api/secure-access/on through external proxy");
+			assert.equal(onViaProxy.json.error, FROM_THIS_COMPUTER);
+
+			const handoffViaProxy = await r.request("POST", "/api/secure-access/handoff", {
+				host: "bots.example.com",
+			});
+			assert.equal(
+				handoffViaProxy.status,
+				403,
+				"/api/secure-access/handoff through external proxy",
+			);
+			assert.equal(handoffViaProxy.json.error, FROM_THIS_COMPUTER_OR_TAILNET);
+			assert.deepEqual(r.argv(), READS, "external proxy refused before touching Tailscale CLI");
+			assert.equal(r.minted(), 0, "no token minted for external proxy");
+
+			// Hand-off through the verified Tailscale Serve address succeeds and mints a link.
+			r.queue(F.RUNNING, F.ON);
+			const handoffThroughServe = await r.request("POST", "/api/secure-access/handoff", {
+				host: r.name,
+				origin: `https://${r.name}`,
+			});
+			assert.equal(handoffThroughServe.status, 200, handoffThroughServe.text);
+			assert.match(handoffThroughServe.json.url, new RegExp(`^${ADDRESS}/signin\\?token=`));
+			assert.equal(r.minted(), 1);
 
 			// Turn off from this computer's other name, through Serve, and through the proxy: each one is this owner.
 			const from: Array<[string, string | undefined]> = [
@@ -379,7 +402,7 @@ test("the hand-off: a one-time link on the secure address, a Secure cookie there
 		assert.equal(signedIn.status, 200, signedIn.text);
 		const setCookie = signedIn.headers["set-cookie"]?.[0] ?? "";
 		assert.match(setCookie, /^pibot_session=v2\./);
-		assert.ok(setCookie.includes("HttpOnly") && setCookie.includes("SameSite=Strict"));
+		assert.ok(setCookie.includes("HttpOnly") && setCookie.includes("SameSite=Lax"));
 		assert.ok(setCookie.endsWith("; Secure"), setCookie);
 		const tailnetCookie = setCookie.split(";")[0] as string;
 		assert.equal(

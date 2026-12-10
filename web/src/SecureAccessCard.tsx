@@ -36,6 +36,7 @@ export function SecureAccessViewCard(props: {
 	qrBusy?: boolean;
 	error?: string;
 	copied?: boolean;
+	tokenCopied?: boolean;
 	loopback?: boolean;
 	qrSvg?: QrSvgData;
 	qrAnnouncement?: QrAnnouncement;
@@ -50,6 +51,7 @@ export function SecureAccessViewCard(props: {
 	onCopy?: () => void;
 	onOpenHere?: () => void;
 	onShowQr?: () => void;
+	onCopyToken?: () => void;
 	onNewCode?: () => void;
 	onHideQr?: () => void;
 }) {
@@ -59,6 +61,7 @@ export function SecureAccessViewCard(props: {
 		qrBusy = false,
 		error,
 		copied = false,
+		tokenCopied = false,
 		loopback = true,
 		qrAnnouncement,
 		startButtonRef,
@@ -72,12 +75,13 @@ export function SecureAccessViewCard(props: {
 		onCopy,
 		onOpenHere,
 		onShowQr,
+		onCopyToken,
 		onNewCode,
 		onHideQr,
 	} = props;
 
 	const view = reply === undefined ? undefined : secureAccessView(reply);
-	const qrSvg = loopback && view?.state === "on" && view.address ? props.qrSvg : undefined;
+	const qrSvg = view?.state === "on" && view.address ? props.qrSvg : undefined;
 
 	if (reply === undefined) {
 		return (
@@ -168,7 +172,7 @@ export function SecureAccessViewCard(props: {
 						<button type="button" className="ghost small" disabled={busy} onClick={onCopy}>
 							{copied ? tr("Copied") : tr("Copy")}
 						</button>
-						{loopback && !qrSvg ? (
+						{!qrSvg ? (
 							<button
 								ref={showQrButtonRef}
 								type="button"
@@ -194,15 +198,9 @@ export function SecureAccessViewCard(props: {
 							</button>
 						) : null}
 						<span className="sr-only" role="status">
-							{copied ? tr("Copied secure address") : ""}
+							{copied ? tr("Copied secure address") : tokenCopied ? tr("Copied sign-in token") : ""}
 						</span>
 					</div>
-
-					{!loopback ? (
-						<p className="hint secure-access-hint">
-							Open Pot on this computer to sign in another device.
-						</p>
-					) : null}
 
 					{qrSvg ? (
 						<div ref={qrPanelRef} className="secure-access-qr">
@@ -226,8 +224,22 @@ export function SecureAccessViewCard(props: {
 									Scan with your phone&apos;s camera. Make sure Tailscale is on and signed in to the
 									same network.
 								</p>
-								<p className="secure-access-qr-note">Works once. Hides after 2 minutes.</p>
+								<p className="secure-access-qr-note">
+									Works once. Hides after 2 minutes. Paste the token if signing in from an installed
+									app.
+								</p>
 								<div className="secure-access-qr-actions">
+									<button
+										type="button"
+										className="ghost small"
+										disabled={busy}
+										aria-disabled={qrBusy || undefined}
+										onClick={() => {
+											if (!qrBusy) onCopyToken?.();
+										}}
+									>
+										{tokenCopied ? tr("Copied") : tr("Copy token")}
+									</button>
 									<button
 										type="button"
 										className="ghost small"
@@ -277,11 +289,13 @@ export function SecureAccessGroup({
 	const [qrAnnouncement, setQrAnnouncement] = useState<QrAnnouncement>(undefined);
 	const [error, setError] = useState<string | undefined>();
 	const [copied, setCopied] = useState(false);
+	const [tokenCopied, setTokenCopied] = useState(false);
 	const loopback = isClientLoopback(
 		typeof window === "undefined" ? undefined : window.location.hostname,
 	);
 	const controllerRef = useRef<SecureAccessController | null>(null);
 	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const tokenCopyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const startButtonRef = useRef<HTMLButtonElement | null>(null);
 	const stopButtonRef = useRef<HTMLButtonElement | null>(null);
 	const statusTextRef = useRef<HTMLElement | null>(null);
@@ -368,6 +382,11 @@ export function SecureAccessGroup({
 					}
 					setQrSvg(svg);
 					setQrAnnouncement(announcement);
+					setTokenCopied(false);
+					if (tokenCopyTimerRef.current !== undefined) {
+						clearTimeout(tokenCopyTimerRef.current);
+						tokenCopyTimerRef.current = undefined;
+					}
 				},
 				qrBusy: (active) => {
 					if (live) setQrBusy(active);
@@ -430,6 +449,7 @@ export function SecureAccessGroup({
 			setQrAnnouncement(undefined);
 			stopPolling();
 			if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);
+			if (tokenCopyTimerRef.current !== undefined) clearTimeout(tokenCopyTimerRef.current);
 			if (typeof document !== "undefined") {
 				document.removeEventListener("visibilitychange", onVisibility);
 			}
@@ -474,6 +494,24 @@ export function SecureAccessGroup({
 		controllerRef.current?.hideQr();
 	};
 
+	const handleCopyToken = (): void => {
+		const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+		void controllerRef.current?.copyQrToken(
+			clipboard,
+			() => {
+				if (!mountedRef.current) return;
+				setTokenCopied(true);
+				if (tokenCopyTimerRef.current !== undefined) clearTimeout(tokenCopyTimerRef.current);
+				tokenCopyTimerRef.current = setTimeout(() => {
+					if (mountedRef.current) setTokenCopied(false);
+				}, 2000);
+			},
+			(message) => {
+				if (mountedRef.current) setError(message);
+			},
+		);
+	};
+
 	return (
 		<SecureAccessViewCard
 			reply={reply}
@@ -481,6 +519,7 @@ export function SecureAccessGroup({
 			qrBusy={qrBusy}
 			error={error}
 			copied={copied}
+			tokenCopied={tokenCopied}
 			loopback={loopback}
 			qrSvg={qrSvg}
 			qrAnnouncement={qrAnnouncement}
@@ -495,6 +534,7 @@ export function SecureAccessGroup({
 			onCopy={handleCopy}
 			onOpenHere={() => void controllerRef.current?.openOnThisComputer()}
 			onShowQr={handleShowQr}
+			onCopyToken={handleCopyToken}
 			onNewCode={() => void controllerRef.current?.newQrCode()}
 			onHideQr={handleHideQr}
 		/>

@@ -2,9 +2,10 @@
 // carries a signed-in owner over to the secure address. Session, Origin and JSON are the router's, like every route; the
 // rules that belong to this file:
 //  - A POST body carries nothing: it must be `{}`. No field a caller sends ever reaches Tailscale or an address.
-//  - Turn on and the hand-off answer only a request that came in on this computer, i.e. whose `Host` is a loopback name:
-//    never one that came through Serve (the Tailscale name) or a proxy. Turn off is allowed from any address the owner is
-//    signed in on, so Serve can always be switched off from a distance.
+//  - Turn on answers only a request that came in on this computer, i.e. whose `Host` is a loopback name: never one that
+//    came through Serve (the Tailscale name) or a proxy. The hand-off answers loopback or the verified Tailscale Serve
+//    name (`access.has(name)`), never an external proxy. Turn off is allowed from any address the owner is signed in on,
+//    so Serve can always be switched off from a distance.
 //  - The hand-off reads the state first: the held one may be minutes old, and a sign-in link is minted only for what
 //    Tailscale says now. The name follows that read too.
 //  - With pi-bot not on loopback the feature is unavailable: the state says so and the three POSTs answer 404, as if the
@@ -51,6 +52,13 @@ export function createSecureAccessApi(
 			throw new HttpError(403, "this can only be done from this computer's own address");
 		}
 	};
+	/** The request came from loopback or the verified Tailscale Serve address (never an unrelated reverse proxy). */
+	const fromThisComputerOrTailnet = (req: IncomingMessage, access: SecureAccess): void => {
+		const name = hostnameOf(req.headers.host ?? "");
+		if (!name || (!isLoopbackHost(name) && !access.has(name))) {
+			throw new HttpError(403, "this can only be done from this computer or its Tailscale address");
+		}
+	};
 
 	return {
 		async get() {
@@ -72,13 +80,16 @@ export function createSecureAccessApi(
 
 		async handoff(req, body) {
 			const access = available();
-			fromThisComputer(req);
 			onlyFields(body, []);
+			// Refuse unrelated reverse proxies before touching the Tailscale CLI.
+			fromThisComputerOrTailnet(req, access);
 			// The held state is read again: Serve may have been switched off, or Funnel switched on, outside pi-bot since. S1
 			// reuses a read for 2 s, so this costs at most one read, and it waits for a change still in flight.
 			const reply = await access.refresh();
 			if (reply.state !== "on" || !reply.address)
 				throw new HttpError(409, "secure access is not on");
+			// Re-check after refresh in case the Tailscale device name changed while Serve stayed on.
+			fromThisComputerOrTailnet(req, access);
 			// Signed out (logout, Sign out everywhere) while the refresh was awaited: no new link for that caller.
 			if (!auth.verifySession(cookieValue(req.headers.cookie, SESSION_COOKIE))) {
 				throw new HttpError(401, "not signed in");

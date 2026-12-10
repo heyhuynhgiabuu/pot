@@ -34,9 +34,33 @@ export class SessionStore {
 		this.log = log;
 	}
 
+	/** Return the live record for session `id` at `now`, or undefined when missing/expired. */
+	get(id: string, now: number): SessionRecord | undefined {
+		return this.read().find((record) => record.id === id && record.expiresAt > now);
+	}
+
 	/** Whether session `id` is recorded and not past its end at `now`. */
 	has(id: string, now: number): boolean {
-		return this.read().some((record) => record.id === id && record.expiresAt > now);
+		return this.get(id, now) !== undefined;
+	}
+
+	/**
+	 * Extend an existing live session's expiry in place (keeping its id) and move it to the tail so active sessions
+	 * are not evicted by `MAX_SESSIONS`. Returns undefined when the session is absent or already expired.
+	 */
+	touch(id: string, newExpiresAt: number, now: number): SessionRecord | undefined {
+		const live = this.read().filter((existing) => existing.expiresAt > now);
+		const index = live.findIndex((existing) => existing.id === id);
+		if (index < 0) return undefined;
+		const existing = live[index] as SessionRecord;
+		const updated: SessionRecord = {
+			...existing,
+			expiresAt: Math.max(existing.expiresAt, newExpiresAt),
+		};
+		live.splice(index, 1);
+		live.push(updated);
+		this.write(live.slice(-MAX_SESSIONS));
+		return updated;
 	}
 
 	/** Record a session, drop the ended ones (as of `record.createdAt`) and the oldest beyond `MAX_SESSIONS`. */

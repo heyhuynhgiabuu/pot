@@ -5,7 +5,14 @@ import { chmodSync, readFileSync, rmSync, statSync, writeFileSync } from "node:f
 import path from "node:path";
 import test from "node:test";
 import { startWebServer } from "../../src/web/app.ts";
-import { Auth, loadOwnerKey, SESSION_COOKIE } from "../../src/web/auth.ts";
+import {
+	Auth,
+	extractSigninToken,
+	loadOwnerKey,
+	SESSION_COOKIE,
+	SESSION_REFRESH_THRESHOLD_MS,
+	SESSION_TTL_MS,
+} from "../../src/web/auth.ts";
 import { MAX_BODY_BYTES } from "../../src/web/http.ts";
 import { MAX_SESSIONS, SessionStore, sessionId } from "../../src/web/session-store.ts";
 import { httpRequest, openSse, tempDir, withServer } from "./helpers.ts";
@@ -56,7 +63,7 @@ test("Auth: sign-in token is single use and expires; cookies verify only with ou
 	assert.equal(auth.verifySession(parts.join(".")), false, "extended expiry without re-signing");
 });
 
-test("/api needs a session; / is a 401 sign-in page without one; sign-in flow sets an HttpOnly SameSite=Strict cookie (no Secure on loopback)", async () => {
+test("/api needs a session; / is a 401 sign-in page without one; sign-in flow sets an HttpOnly SameSite=Lax cookie (no Secure on loopback)", async () => {
 	await withServer(async (h) => {
 		assert.equal((await h.request("GET", "/api/bots", { cookie: false })).status, 401);
 		const unauth = await h.request("GET", "/api/bots", { cookie: false });
@@ -75,7 +82,7 @@ test("/api needs a session; / is a 401 sign-in page without one; sign-in flow se
 		const setCookie = ok.headers["set-cookie"]?.[0] ?? "";
 		assert.match(setCookie, new RegExp(`^${SESSION_COOKIE}=v2\\.`));
 		assert.match(setCookie, /; HttpOnly/);
-		assert.match(setCookie, /; SameSite=Strict/);
+		assert.match(setCookie, /; SameSite=Lax/);
 		assert.match(setCookie, /; Path=\//);
 		assert.doesNotMatch(setCookie, /Secure/);
 		assert.equal(ok.headers["cache-control"], "no-store");
@@ -594,4 +601,144 @@ test("sessions: a logout while sessions.json cannot be read leaves no record tha
 		false,
 		"after a restart too",
 	);
+});
+
+test("sliding 30-day sessions: keeps nonce, splits disk write vs Set-Cookie thresholds, protects LRU against MAX_SESSIONS", () => {
+	let now = 1_000_000;
+	const dir = tempDir();
+	const store = new SessionStore(dir);
+	let touches = 0;
+	const origTouch = store.touch.bind(store);
+	store.touch = (...args) => {
+		touches += 1;
+		return origTouch(...args);
+	};
+	const auth = new Auth(KEY, store, () => now);
+
+	const initial = auth.createSession();
+	const initialParts = initial.split(".");
+	assert.equal(Number(initialParts[1]) - now, SESSION_TTL_MS);
+	assert.equal(SESSION_TTL_MS, 30 * 24 * 60 * 60 * 1000);
+
+	// Before half lifetime: valid, no disk write, no Set-Cookie emitted.
+	now += SESSION_REFRESH_THRESHOLD_MS - 1000;
+	assert.deepEqual(auth.verifyAndRefreshSession(initial), { valid: true });
+	assert.equal(touches, 0);
+
+	// Past half lifetime: first call writes disk once and returns refreshed cookie with SAME nonce.
+	now += 2000;
+	const first = auth.verifyAndRefreshSession(initial);
+	assert.equal(first.valid, true);
+	assert.ok(first.refreshedCookie);
+	assert.equal(touches, 1);
+	const refreshedParts = first.refreshedCookie.split(".");
+	assert.equal(refreshedParts[2], initialParts[2], "nonce stays fixed");
+	assert.equal(Number(refreshedParts[1]), now + SESSION_TTL_MS);
+
+	// Concurrent/in-flight request with stale initial cookie: NO extra disk write, still emits refreshed Set-Cookie.
+	const concurrent = auth.verifyAndRefreshSession(initial);
+	assert.equal(concurrent.valid, true);
+	assert.equal(concurrent.refreshedCookie, first.refreshedCookie);
+	assert.equal(touches, 1, "concurrent burst does not re-write sessions.json");
+
+	// Subsequent request with the refreshed cookie: valid, no refresh needed.
+	assert.deepEqual(auth.verifyAndRefreshSession(first.refreshedCookie), { valid: true });
+	assert.equal(touches, 1);
+
+	// LRU protection: add MAX_SESSIONS - 1 more sessions; the touched session moved to tail so it survives.
+	for (let i = 0; i < MAX_SESSIONS - 1; i++) {
+		now += 1;
+		auth.createSession();
+	}
+	assert.equal(auth.verifySession(first.refreshedCookie), true);
+});
+
+test("sliding session over HTTP: refreshes on /api and static 304, keeps SSE alive, skips revoke-all, extracts pasted URL in POST /signin", async () => {
+	assert.equal(extractSigninToken("  abc123  "), "abc123");
+	assert.equal(extractSigninToken("https://my-mac.ts.net/signin?token=tok_42"), "tok_42");
+	assert.equal(extractSigninToken("/signin?token=tok_43"), "tok_43");
+	assert.equal(extractSigninToken("https://my-mac.ts.net/other?token=tok_44"), undefined);
+	assert.equal(extractSigninToken("   "), undefined);
+
+	const uiDir = tempDir();
+	writeFileSync(path.join(uiDir, "index.html"), "<!doctype html><title>Pot</title>\n");
+	try {
+		await withServer(
+			async (h) => {
+				// Create a session with remaining TTL < half threshold so the next request triggers sliding renewal.
+				const almostDue = h.auth.createSession(SESSION_REFRESH_THRESHOLD_MS - 60_000);
+				const staleCookie = `${SESSION_COOKIE}=${almostDue}`;
+				const staleNonce = almostDue.split(".")[2];
+
+				// Open SSE stream with the stale cookie; concurrent API burst triggers slide without breaking SSE.
+				const sse = await openSse(`${h.web.url}/api/bots/pi/stream`, {
+					Host: new URL(h.web.url).host,
+					Cookie: staleCookie,
+				});
+				await sse.waitFor((events) => events.some((e) => e.event === "snapshot"));
+
+				const burst = await Promise.all(
+					Array.from({ length: 6 }, () => h.request("GET", "/api/bots", { cookie: staleCookie })),
+				);
+				for (const res of burst) {
+					assert.equal(res.status, 200);
+					const setCookie = res.headers["set-cookie"]?.[0] ?? "";
+					assert.match(setCookie, new RegExp(`^${SESSION_COOKIE}=v2\\.`));
+					assert.match(setCookie, /; SameSite=Lax/);
+					const value = setCookie.split(";")[0]?.slice(`${SESSION_COOKIE}=`.length) ?? "";
+					assert.equal(value.split(".")[2], staleNonce, "nonce unchanged across sliding refresh");
+				}
+
+				// SSE stream stays alive past a heartbeat after the session slid.
+				await new Promise((resolve) => setTimeout(resolve, 90));
+				assert.equal(
+					sse.events.some((e) => e.event === "end"),
+					false,
+					"SSE stream not terminated by sliding refresh",
+				);
+				sse.close();
+
+				// Static `/` (including 304) preserves Set-Cookie when cookie is stale.
+				const firstIndex = await h.request("GET", "/", { cookie: staleCookie });
+				assert.equal(firstIndex.status, 200);
+				assert.ok(firstIndex.headers["set-cookie"]?.[0], "Set-Cookie on static 200");
+				const etag = firstIndex.headers.etag;
+				if (etag) {
+					const notModified = await h.request("GET", "/", {
+						cookie: staleCookie,
+						headers: { "If-None-Match": etag },
+					});
+					assert.equal(notModified.status, 304);
+					assert.ok(notModified.headers["set-cookie"]?.[0], "Set-Cookie on static 304");
+				}
+
+				// POST /signin accepts a pasted full `/signin?token=...` URL.
+				const pastedToken = h.auth.issueSigninToken();
+				const pastedUrl = `https://my-mac.ts.net/signin?token=${pastedToken}`;
+				const postRes = await httpRequest(
+					`${h.web.url}/signin`,
+					"POST",
+					{
+						Host: new URL(h.web.url).host,
+						Origin: h.web.url,
+						"Content-Type": "application/x-www-form-urlencoded",
+					},
+					`token=${encodeURIComponent(pastedUrl)}`,
+				);
+				assert.equal(postRes.status, 200);
+				assert.match(postRes.headers["set-cookie"]?.[0] ?? "", /; SameSite=Lax/);
+
+				// POST /api/sessions/revoke-all clears cookie instead of refreshing it.
+				const revokeRes = await h.request("POST", "/api/sessions/revoke-all", {
+					cookie: staleCookie,
+					body: {},
+				});
+				assert.equal(revokeRes.status, 200);
+				assert.match(revokeRes.headers["set-cookie"]?.[0] ?? "", /Max-Age=0/);
+			},
+			{ heartbeatMs: 40, uiDir },
+		);
+	} finally {
+		rmSync(uiDir, { recursive: true, force: true });
+	}
 });

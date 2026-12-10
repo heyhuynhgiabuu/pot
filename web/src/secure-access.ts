@@ -284,6 +284,12 @@ export type SecureAccessController = {
 	showQr(): Promise<void>;
 	newQrCode(): Promise<void>;
 	hideQr(): void;
+	/** Copy the currently shown QR code's bare one-time token synchronously inside a click handler. */
+	copyQrToken(
+		clipboard: { writeText?(data: string): Promise<void> } | undefined,
+		onCopied: () => void,
+		onError: (message: string) => void,
+	): Promise<void>;
 	dispose(): void;
 };
 
@@ -307,6 +313,7 @@ export function createSecureAccessController(
 	let qrSeq = 0;
 	let qrInFlightSeq = 0;
 	let qrShown = false;
+	let currentQrToken: string | undefined;
 	let qrTimer: ReturnType<typeof setTimeout> | undefined;
 	let disposed = false;
 
@@ -324,6 +331,7 @@ export function createSecureAccessController(
 	const clearQr = (announce: boolean): void => {
 		qrSeq += 1;
 		qrInFlightSeq = 0;
+		currentQrToken = undefined;
 		clearQrTimer();
 		const wasShown = qrShown;
 		qrShown = false;
@@ -360,7 +368,7 @@ export function createSecureAccessController(
 	};
 
 	const mintQr = async (): Promise<void> => {
-		if (disposed || !loopback || currentState !== "on" || !expectedAddress) return;
+		if (disposed || currentState !== "on" || !expectedAddress) return;
 		if (!isVisible()) return;
 		if (inFlight) return;
 		if (qrInFlightSeq !== 0 && qrInFlightSeq === qrSeq) return;
@@ -375,14 +383,17 @@ export function createSecureAccessController(
 				clearQr(false);
 				return;
 			}
-			const svg = buildQrSvg(url, expectedAddress);
-			if (!svg) {
+			const safe = safeHandoffUrl(url, expectedAddress);
+			const svg = safe ? buildQrSvg(safe, expectedAddress) : undefined;
+			const token = safe ? (new URL(safe).searchParams.get("token") ?? undefined) : undefined;
+			if (!svg || !token) {
 				clearQr(true);
 				owner.error(plainSecureAccessError(undefined, "qr"));
 				return;
 			}
 			clearQrTimer();
 			qrShown = true;
+			currentQrToken = token;
 			qrTimer = setTimeout(() => {
 				if (!disposed && mine === qrSeq) {
 					hideQr();
@@ -402,6 +413,26 @@ export function createSecureAccessController(
 				qrInFlightSeq = 0;
 				if (!disposed) owner.qrBusy?.(false);
 			}
+		}
+	};
+
+	const copyQrToken = async (
+		clipboard: { writeText?(data: string): Promise<void> } | undefined,
+		onCopied: () => void,
+		onError: (message: string) => void,
+	): Promise<void> => {
+		const token = currentQrToken;
+		if (disposed || !token) return;
+		if (!clipboard?.writeText) {
+			onError("Couldn't copy the token.");
+			return;
+		}
+		try {
+			// Called synchronously before any await so Safari keeps transient user activation.
+			await clipboard.writeText(token);
+			if (!disposed && currentQrToken === token) onCopied();
+		} catch {
+			if (!disposed) onError("Couldn't copy the token.");
 		}
 	};
 
@@ -487,6 +518,7 @@ export function createSecureAccessController(
 		showQr: mintQr,
 		newQrCode: mintQr,
 		hideQr,
+		copyQrToken,
 		dispose,
 	};
 }

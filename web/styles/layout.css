@@ -77,6 +77,22 @@
 	letter-spacing: -0.01em;
 }
 
+.signed-out-form {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+}
+
+.signed-out-form input {
+	flex: 1 1 220px;
+	min-width: 0;
+}
+
+.signed-out-form button {
+	flex: 0 0 auto;
+}
+
 .nav-toggle {
 	display: none;
 	position: relative;
