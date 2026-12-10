@@ -741,3 +741,303 @@ test("startVoiceSession cancel aborts in-flight transcribeVoice and suppresses s
 		else g.fetch = prevFetch;
 	}
 });
+
+test("startVoiceSession awaits releaseStreamPromise before SpeechRecognition.start and recovers cleanly across restart cycles and watchdogs", async () => {
+	const g = globalThis as unknown as {
+		window?: Record<string, unknown>;
+		MediaRecorder?: unknown;
+		navigator?: unknown;
+		fetch?: typeof globalThis.fetch;
+	};
+	const prevWindow = g.window;
+	const prevRecorder = g.MediaRecorder;
+	const prevNav = g.navigator;
+	const prevFetch = g.fetch;
+
+	try {
+		// 1. Browser dictation awaits streamPromise track cleanup BEFORE calling rec.start(), and supports repeated Start -> Stop -> Start cycles.
+		const events: string[] = [];
+		let activeRec:
+			| {
+					onend: (() => void) | null;
+					onerror: ((e: { error?: string }) => void) | null;
+					aborted: boolean;
+					stopBehavior: "normal" | "hang";
+					syncEndOnStart: boolean;
+			  }
+			| undefined;
+		let nextSyncEnd = false;
+		let nextStopBehavior: "normal" | "hang" = "normal";
+
+		class FakeSpeech {
+			lang = "";
+			continuous = false;
+			interimResults = false;
+			onresult = null;
+			onerror: ((e: { error?: string }) => void) | null = null;
+			onend: (() => void) | null = null;
+			aborted = false;
+			stopBehavior = nextStopBehavior;
+			syncEndOnStart = nextSyncEnd;
+			constructor() {
+				activeRec = this;
+			}
+			start() {
+				events.push("rec.start");
+				if (this.syncEndOnStart) this.onend?.();
+			}
+			stop() {
+				events.push("rec.stop");
+				if (this.stopBehavior === "normal") this.onend?.();
+			}
+			abort() {
+				this.aborted = true;
+				events.push("rec.abort");
+			}
+		}
+
+		g.window = { isSecureContext: true, SpeechRecognition: FakeSpeech };
+		delete g.MediaRecorder;
+
+		const statesA: VoiceSessionState[] = [];
+		const errorsA: string[] = [];
+		const handle1 = await startVoiceSession({
+			draft: "",
+			caret: 0,
+			isSafari: false,
+			streamPromise: Promise.resolve({
+				getTracks: () => [{ stop: () => events.push("track.stop") }],
+			}),
+			status: { engine: "auto", available: [], recommended: "browser", maxBytes: 1024 },
+			onUpdate: () => {},
+			onState: (s) => statesA.push(s),
+			onError: (msg) => errorsA.push(msg),
+			onUnauthorized: () => {},
+		});
+		assert.deepEqual(
+			events.slice(0, 2),
+			["track.stop", "rec.start"],
+			"pre-acquired getUserMedia track must stop before SpeechRecognition.start()",
+		);
+		assert.deepEqual(statesA, ["recording"]);
+		handle1.stop();
+		assert.deepEqual(statesA, ["recording", "idle"]);
+
+		// Second cycle starts cleanly after stop.
+		const statesB: VoiceSessionState[] = [];
+		const handle2 = await startVoiceSession({
+			draft: "first",
+			caret: 5,
+			isSafari: false,
+			status: { engine: "auto", available: [], recommended: "browser", maxBytes: 1024 },
+			onUpdate: () => {},
+			onState: (s) => statesB.push(s),
+			onError: (msg) => errorsA.push(msg),
+			onUnauthorized: () => {},
+		});
+		assert.deepEqual(statesB, ["recording"]);
+		// Unexpected aborted error when !stoppedByUser surfaces a clear error instead of failing silently.
+		activeRec?.onerror?.({ error: "aborted" });
+		assert.deepEqual(statesB, ["recording", "idle"]);
+		assert.match(errorsA[0] ?? "", /Voice input was interrupted/i);
+		handle2.stop();
+
+		// 2. Synchronous onend inside rec.start() never overwrites "idle" with "recording".
+		nextSyncEnd = true;
+		const statesSync: VoiceSessionState[] = [];
+		await startVoiceSession({
+			draft: "",
+			caret: 0,
+			isSafari: false,
+			status: { engine: "auto", available: [], recommended: "browser", maxBytes: 1024 },
+			onUpdate: () => {},
+			onState: (s) => statesSync.push(s),
+			onError: () => {},
+			onUnauthorized: () => {},
+		});
+		nextSyncEnd = false;
+		assert.deepEqual(statesSync, ["idle"]);
+
+		// 3. Stuck rec.stop() recovers via stopTimeoutMs watchdog.
+		nextStopBehavior = "hang";
+		const statesWatchdog: VoiceSessionState[] = [];
+		const handleHang = await startVoiceSession({
+			draft: "",
+			caret: 0,
+			isSafari: false,
+			stopTimeoutMs: 25,
+			status: { engine: "auto", available: [], recommended: "browser", maxBytes: 1024 },
+			onUpdate: () => {},
+			onState: (s) => statesWatchdog.push(s),
+			onError: () => {},
+			onUnauthorized: () => {},
+		});
+		nextStopBehavior = "normal";
+		handleHang.stop();
+		await new Promise((r) => setTimeout(r, 60));
+		assert.equal(activeRec?.aborted, true, "watchdog must abort hung SpeechRecognition");
+		assert.deepEqual(statesWatchdog, ["recording", "idle"]);
+
+		// 4. Server memo session: repeated cycles, stop() throw/inactive/watchdog recovery, ended-track guard, and aborted cancel().
+		let recorderMode: "normal" | "throwStop" | "alreadyInactive" | "hangStop" = "normal";
+		let stoppedTracks = 0;
+		class FakeMemoRecorder {
+			state = "inactive";
+			mimeType = "audio/mp4";
+			ondataavailable: ((e: { data?: Blob }) => void) | null = null;
+			onerror: (() => void) | null = null;
+			onstop: (() => void) | null = null;
+			start() {
+				this.state = recorderMode === "alreadyInactive" ? "inactive" : "recording";
+			}
+			stop() {
+				if (recorderMode === "throwStop") throw new Error("InvalidStateError");
+				this.state = "inactive";
+				if (recorderMode === "hangStop") return;
+				this.ondataavailable?.({
+					data: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/mp4" }),
+				});
+				this.onstop?.();
+			}
+		}
+
+		let transcribeCount = 0;
+		g.fetch = (async () => {
+			transcribeCount += 1;
+			return new Response(JSON.stringify({ text: `clip ${transcribeCount}`, engine: "groq" }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		}) as typeof globalThis.fetch;
+		g.window = { isSecureContext: true };
+		g.MediaRecorder = FakeMemoRecorder;
+		Object.defineProperty(globalThis, "navigator", {
+			configurable: true,
+			value: {
+				mediaDevices: {
+					getUserMedia: async () => ({
+						getTracks: () => [
+							{
+								stop: () => {
+									stoppedTracks += 1;
+								},
+							},
+						],
+					}),
+				},
+			},
+		});
+
+		const serverStatus = {
+			engine: "groq" as const,
+			available: [{ id: "groq" as const, label: "Groq", kind: "cloud" as const, model: "whisper" }],
+			recommended: "groq" as const,
+			maxBytes: 1024,
+		};
+
+		// Cycle 1 & Cycle 2 both transcribe cleanly.
+		const transcripts: string[] = [];
+		for (let i = 0; i < 2; i += 1) {
+			const sStates: VoiceSessionState[] = [];
+			const h = await startVoiceSession({
+				draft: "",
+				caret: 0,
+				status: serverStatus,
+				onUpdate: (next) => transcripts.push(next),
+				onState: (s) => sStates.push(s),
+				onError: (msg) => assert.fail(`unexpected error on cycle ${i + 1}: ${msg}`),
+				onUnauthorized: () => {},
+			});
+			h.stop();
+			await new Promise((r) => setTimeout(r, 20));
+			assert.deepEqual(sStates, ["recording", "transcribing", "idle"]);
+		}
+		assert.deepEqual(transcripts, ["clip 1", "clip 2"]);
+		assert.equal(stoppedTracks, 2);
+
+		// Recovery on stop() throw, already-inactive recorder, and missing onstop watchdog.
+		for (const mode of ["throwStop", "alreadyInactive", "hangStop"] as const) {
+			recorderMode = mode;
+			const sStates: VoiceSessionState[] = [];
+			const sErrors: string[] = [];
+			const h = await startVoiceSession({
+				draft: "",
+				caret: 0,
+				stopTimeoutMs: 25,
+				status: serverStatus,
+				onUpdate: () => {},
+				onState: (s) => sStates.push(s),
+				onError: (msg) => sErrors.push(msg),
+				onUnauthorized: () => {},
+			});
+			h.stop();
+			await new Promise((r) => setTimeout(r, 60));
+			assert.deepEqual(sStates, ["recording", "idle"], `mode=${mode} must return to idle`);
+			assert.match(sErrors[0] ?? "", /No audio was captured/i);
+		}
+		recorderMode = "normal";
+
+		// Ended-tracks stream fails fast with a clear error.
+		const endedErrors: string[] = [];
+		const endedStates: VoiceSessionState[] = [];
+		await startVoiceSession({
+			draft: "",
+			caret: 0,
+			status: serverStatus,
+			streamPromise: Promise.resolve({
+				getTracks: () => [{ readyState: "ended", stop() {} }],
+			}),
+			onUpdate: () => {},
+			onState: (s) => endedStates.push(s),
+			onError: (msg) => endedErrors.push(msg),
+			onUnauthorized: () => {},
+		});
+		assert.deepEqual(endedStates, ["idle"]);
+		assert.match(endedErrors[0] ?? "", /Microphone became unavailable/i);
+
+		// Aborted cancel() must not emit a late "idle" callback into a newer session.
+		const abortCtrl = new AbortController();
+		const lateStates: VoiceSessionState[] = [];
+		const hAborted = await startVoiceSession({
+			draft: "",
+			caret: 0,
+			signal: abortCtrl.signal,
+			status: serverStatus,
+			onUpdate: () => {},
+			onState: (s) => lateStates.push(s),
+			onError: () => {},
+			onUnauthorized: () => {},
+		});
+		abortCtrl.abort();
+		hAborted.cancel();
+		assert.deepEqual(lateStates, ["recording"], "aborted cancel must suppress late idle state");
+
+		// 5. VoiceStatusInfo cache in api.ts reports fresh/stale and clears cleanly.
+		const { api, clearVoiceStatusCache, peekVoiceStatus } = await import("../../web/src/api.ts");
+		clearVoiceStatusCache();
+		assert.equal(peekVoiceStatus(), undefined);
+		g.fetch = (async () =>
+			new Response(JSON.stringify(serverStatus), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			})) as typeof globalThis.fetch;
+		await api.voiceStatus();
+		const fresh = peekVoiceStatus(Date.now());
+		assert.equal(fresh?.stale, false);
+		assert.equal(fresh?.info.engine, "groq");
+		const stale = peekVoiceStatus(Date.now() + 31_000);
+		assert.equal(stale?.stale, true);
+		clearVoiceStatusCache();
+		assert.equal(peekVoiceStatus(), undefined);
+	} finally {
+		if (prevWindow === undefined) delete g.window;
+		else g.window = prevWindow;
+		if (prevRecorder === undefined) delete g.MediaRecorder;
+		else g.MediaRecorder = prevRecorder;
+		if (prevNav !== undefined) {
+			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+		}
+		if (prevFetch === undefined) delete g.fetch;
+		else g.fetch = prevFetch;
+	}
+});

@@ -1283,23 +1283,32 @@ export const api = {
 	secureAccessHandoff: (): Promise<{ url: string }> =>
 		call("POST", "/api/secure-access/handoff", {}),
 	/** Voice (M8): current preference and available server transcription engines. */
-	voiceStatus: (): Promise<VoiceStatusInfo> => call("GET", "/api/voice"),
+	voiceStatus: (): Promise<VoiceStatusInfo> => {
+		if (voiceStatusInflight) return voiceStatusInflight;
+		const req = call<VoiceStatusInfo>("GET", "/api/voice")
+			.then(rememberVoiceStatus)
+			.finally(() => {
+				if (voiceStatusInflight === req) voiceStatusInflight = undefined;
+			});
+		voiceStatusInflight = req;
+		return req;
+	},
 	/** Save the preferred voice engine (`auto`, local, cloud, or `browser`). */
 	setVoiceEngine: (engine: VoiceStatusInfo["engine"]): Promise<VoiceStatusInfo> =>
-		call("PUT", "/api/voice", { engine }),
+		call<VoiceStatusInfo>("PUT", "/api/voice", { engine }).then(rememberVoiceStatus),
 	/** Save the owner's preferred Live Voice provider (`openai` or `google`). */
 	setLiveProvider: (liveProvider: "openai" | "google"): Promise<VoiceStatusInfo> =>
-		call("PUT", "/api/voice", { liveProvider }),
+		call<VoiceStatusInfo>("PUT", "/api/voice", { liveProvider }).then(rememberVoiceStatus),
 	/** Save the owner's chosen Live voice (global default and optional per-bot override). */
 	setLiveVoice: (
 		voice: string,
 		botSlug?: string,
 		provider?: "openai" | "google",
 	): Promise<VoiceStatusInfo> =>
-		call("PUT", "/api/voice", {
+		call<VoiceStatusInfo>("PUT", "/api/voice", {
 			...(provider === "openai" ? { openaiLiveVoice: voice } : { liveVoice: voice }),
 			...(botSlug ? { botSlug } : {}),
-		}),
+		}).then(rememberVoiceStatus),
 	/** Synthesize a short audio sample of one prebuilt Live voice. */
 	previewLiveVoice: (
 		voice: string,
@@ -1332,7 +1341,45 @@ export const api = {
 			}),
 		);
 	},
-	logout: () => call("POST", "/api/logout"),
+	logout: () =>
+		call("POST", "/api/logout").finally(() => {
+			clearVoiceStatusCache();
+		}),
 	/** Sign out everywhere: every session on the server ends, this browser's included. */
-	revokeAllSessions: () => call("POST", "/api/sessions/revoke-all"),
+	revokeAllSessions: () =>
+		call("POST", "/api/sessions/revoke-all").finally(() => {
+			clearVoiceStatusCache();
+		}),
 };
+
+const VOICE_STATUS_TTL_MS = 30_000;
+let voiceStatusCache: { info: VoiceStatusInfo; at: number } | undefined;
+let voiceStatusInflight: Promise<VoiceStatusInfo> | undefined;
+
+function rememberVoiceStatus(info: VoiceStatusInfo): VoiceStatusInfo {
+	voiceStatusCache = { info, at: Date.now() };
+	return info;
+}
+
+/** Return the last cached `GET /api/voice` status and whether it is older than the 30s TTL. */
+export function peekVoiceStatus(
+	now = Date.now(),
+): { info: VoiceStatusInfo; stale: boolean } | undefined {
+	if (!voiceStatusCache) return undefined;
+	return { info: voiceStatusCache.info, stale: now - voiceStatusCache.at >= VOICE_STATUS_TTL_MS };
+}
+
+/** Clear the in-memory voice status cache (used on sign-out and tests). */
+export function clearVoiceStatusCache(): void {
+	voiceStatusCache = undefined;
+	voiceStatusInflight = undefined;
+}
+
+/** Best-effort background prefetch of `GET /api/voice` so the first mic click never waits on a round-trip. */
+export function prefetchVoiceStatus(): void {
+	if (typeof fetch !== "function") return;
+	const hit = peekVoiceStatus();
+	if (hit && !hit.stale) return;
+	if (voiceStatusInflight) return;
+	void api.voiceStatus().catch(() => {});
+}

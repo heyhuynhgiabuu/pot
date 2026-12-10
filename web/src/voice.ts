@@ -1,5 +1,6 @@
 // Pure browser voice input helpers (M8, docs/m8-design.md D3–D4): language preference in localStorage,
 // BCP-47 speech recognition mapping, cursor-safe transcript insertion (never auto-submits), and duration formatting.
+import type { VoiceStatusInfo } from "./api.ts";
 
 export type VoiceLang = "auto" | "vi" | "en";
 
@@ -76,6 +77,38 @@ export function isSafariUserAgent(userAgent?: string): boolean {
 	if (!ua || !/AppleWebKit/i.test(ua)) return false;
 	if (/Chrome|Chromium|CriOS|Edg|EdgiOS|OPR|OPiOS|FxiOS|Firefox|Android/i.test(ua)) return false;
 	return /Safari/i.test(ua) || /iPhone|iPad|iPod/i.test(ua);
+}
+
+/** Decide whether to record a server voice memo, use browser Web Speech, or report unsupported. */
+export function selectVoiceMode(options: {
+	status?: Pick<VoiceStatusInfo, "engine" | "available">;
+	hasSpeechRecognition: boolean;
+	hasMediaRecorder: boolean;
+	isSafari: boolean;
+}): "server" | "browser" | "unsupported" {
+	const { status, hasSpeechRecognition, hasMediaRecorder, isSafari } = options;
+	const explicitServerEngine =
+		status !== undefined &&
+		status.engine !== "auto" &&
+		status.engine !== "browser" &&
+		status.available.some((item) => item.id === status.engine);
+	// Safari's webkitSpeechRecognition often stalls or drops audio (especially in iOS PWA / over Tailscale),
+	// so prefer MediaRecorder + server STT whenever any backend is configured under `auto`.
+	const safariAutoServerEngine =
+		isSafari && status !== undefined && status.engine === "auto" && status.available.length > 0;
+	const fallbackServerEngine =
+		!hasSpeechRecognition &&
+		status !== undefined &&
+		status.engine !== "browser" &&
+		status.available.length > 0;
+	if (
+		hasMediaRecorder &&
+		(explicitServerEngine || safariAutoServerEngine || fallbackServerEngine)
+	) {
+		return "server";
+	}
+	if (hasSpeechRecognition) return "browser";
+	return "unsupported";
 }
 
 const LIVE_READY_KEY = "pibot.liveReady";

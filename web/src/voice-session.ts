@@ -6,8 +6,11 @@ import {
 	insertTranscript,
 	isSafariUserAgent,
 	loadVoiceLang,
+	selectVoiceMode,
 	speechRecognitionLang,
 } from "./voice.ts";
+
+export { selectVoiceMode };
 
 export type VoiceSessionState = "idle" | "recording" | "transcribing";
 
@@ -43,7 +46,7 @@ type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
 /** Minimal MediaStream surface needed by voice memo recording and track cleanup. */
 export type MediaStreamLike = {
-	getTracks(): { stop(): void }[];
+	getTracks(): { stop(): void; readonly readyState?: string }[];
 };
 
 type MediaRecorderLike = {
@@ -104,47 +107,30 @@ function pickRecorderMime(Ctor: MediaRecorderCtor): string | undefined {
 	return undefined;
 }
 
-/** Decide whether to record a server voice memo, use browser Web Speech, or report unsupported. */
-export function selectVoiceMode(options: {
-	status?: VoiceStatusInfo;
-	hasSpeechRecognition: boolean;
-	hasMediaRecorder: boolean;
-	isSafari: boolean;
-}): "server" | "browser" | "unsupported" {
-	const { status, hasSpeechRecognition, hasMediaRecorder, isSafari } = options;
-	const explicitServerEngine =
-		status !== undefined &&
-		status.engine !== "auto" &&
-		status.engine !== "browser" &&
-		status.available.some((item) => item.id === status.engine);
-	// Safari's webkitSpeechRecognition often stalls or drops audio (especially in iOS PWA / over Tailscale),
-	// so prefer MediaRecorder + server STT whenever any backend is configured under `auto`.
-	const safariAutoServerEngine =
-		isSafari && status !== undefined && status.engine === "auto" && status.available.length > 0;
-	const fallbackServerEngine =
-		!hasSpeechRecognition &&
-		status !== undefined &&
-		status.engine !== "browser" &&
-		status.available.length > 0;
-	if (
-		hasMediaRecorder &&
-		(explicitServerEngine || safariAutoServerEngine || fallbackServerEngine)
-	) {
-		return "server";
-	}
-	if (hasSpeechRecognition) return "browser";
-	return "unsupported";
-}
+const DEFAULT_STOP_TIMEOUT_MS = 1_500;
 
 /** Safely stop every track on a pre-acquired microphone stream promise so mic indicators never leak. */
-export function releaseStreamPromise(promise: Promise<MediaStreamLike> | undefined): void {
-	if (!promise) return;
-	void promise.then(
+export function releaseStreamPromise(promise: Promise<MediaStreamLike> | undefined): Promise<void> {
+	if (!promise) return Promise.resolve();
+	return promise.then(
 		(stream) => {
 			for (const track of stream.getTracks()) track.stop();
 		},
 		() => {},
 	);
+}
+
+function awaitWithAbort(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
+	if (!signal) return promise;
+	if (signal.aborted) return Promise.resolve();
+	return new Promise<void>((resolve) => {
+		const done = () => {
+			signal.removeEventListener("abort", done);
+			resolve();
+		};
+		signal.addEventListener("abort", done, { once: true });
+		void promise.finally(done);
+	});
 }
 
 /**
@@ -166,9 +152,11 @@ export async function startVoiceSession(options: {
 	signal?: AbortSignal;
 	/** Optional override for Safari detection (tests). */
 	isSafari?: boolean;
+	/** Optional override for stop watchdog timeout in ms (tests). */
+	stopTimeoutMs?: number;
 }): Promise<VoiceSessionHandle> {
 	if (browserGlobals().window?.isSecureContext === false) {
-		releaseStreamPromise(options.streamPromise);
+		void releaseStreamPromise(options.streamPromise);
 		options.onError("Microphone access requires HTTPS (for example via Tailscale Serve).");
 		options.onState("idle");
 		return { stop() {}, cancel() {} };
@@ -181,11 +169,11 @@ export async function startVoiceSession(options: {
 			status = await api.voiceStatus();
 		} catch (cause) {
 			if (options.signal?.aborted) {
-				releaseStreamPromise(options.streamPromise);
+				void releaseStreamPromise(options.streamPromise);
 				return { stop() {}, cancel() {} };
 			}
 			if (cause instanceof UnauthorizedError) {
-				releaseStreamPromise(options.streamPromise);
+				void releaseStreamPromise(options.streamPromise);
 				options.onUnauthorized();
 				options.onState("idle");
 				return { stop() {}, cancel() {} };
@@ -195,7 +183,7 @@ export async function startVoiceSession(options: {
 	}
 
 	if (options.signal?.aborted) {
-		releaseStreamPromise(options.streamPromise);
+		void releaseStreamPromise(options.streamPromise);
 		return { stop() {}, cancel() {} };
 	}
 
@@ -216,7 +204,11 @@ export async function startVoiceSession(options: {
 			lang,
 		});
 	}
-	releaseStreamPromise(options.streamPromise);
+	// Wait for any pre-acquired getUserMedia tracks to stop before starting SpeechRecognition so OS mic capture never collides.
+	if (options.streamPromise) {
+		await awaitWithAbort(releaseStreamPromise(options.streamPromise), options.signal);
+		if (options.signal?.aborted) return { stop() {}, cancel() {} };
+	}
 	if (mode === "browser" && SpeechCtor) {
 		return startLiveDictationSession({ ...options, Ctor: SpeechCtor, lang, isSafari: safari });
 	}
@@ -233,12 +225,15 @@ function startLiveDictationSession(options: {
 	caret: number;
 	lang: ReturnType<typeof loadVoiceLang>;
 	isSafari: boolean;
+	signal?: AbortSignal;
+	stopTimeoutMs?: number;
 	onUpdate: (nextText: string, nextCaret: number) => void;
 	onState: (state: VoiceSessionState) => void;
 	onError: (message: string) => void;
 }): VoiceSessionHandle {
 	const baseDraft = options.draft;
 	const baseCaret = options.caret;
+	const stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
 	const rec = new options.Ctor();
 	rec.lang = speechRecognitionLang(options.lang);
 	rec.continuous = !options.isSafari;
@@ -246,18 +241,42 @@ function startLiveDictationSession(options: {
 
 	let finalized = "";
 	let ended = false;
+	let stopping = false;
 	let gotTranscript = false;
 	let stoppedByUser = false;
 	let reportedError = false;
+	let stopTimer: ReturnType<typeof setTimeout> | undefined;
+
+	const clearStopTimer = () => {
+		if (stopTimer !== undefined) {
+			clearTimeout(stopTimer);
+			stopTimer = undefined;
+		}
+	};
+
+	const onSignalAbort = () => {
+		if (ended) return;
+		stoppedByUser = true;
+		try {
+			rec.abort();
+		} catch {
+			// Ignore already-stopped recognition.
+		}
+		finish();
+	};
 
 	const finish = () => {
 		if (ended) return;
 		ended = true;
+		clearStopTimer();
+		options.signal?.removeEventListener("abort", onSignalAbort);
 		rec.onresult = null;
 		rec.onerror = null;
 		rec.onend = null;
-		options.onState("idle");
+		if (!options.signal?.aborted) options.onState("idle");
 	};
+
+	options.signal?.addEventListener("abort", onSignalAbort, { once: true });
 
 	rec.onresult = (event) => {
 		let interim = "";
@@ -286,7 +305,12 @@ function startLiveDictationSession(options: {
 		} else if (code === "audio-capture") {
 			reportedError = true;
 			options.onError("No microphone was detected. Check microphone permission and input device.");
-		} else if (code !== "aborted" && code !== "no-speech") {
+		} else if (code === "aborted") {
+			if (!stoppedByUser && !reportedError && !options.signal?.aborted) {
+				reportedError = true;
+				options.onError("Voice input was interrupted. Try again or check microphone permission.");
+			}
+		} else if (code !== "no-speech") {
 			reportedError = true;
 			options.onError(`Voice input stopped (${code}).`);
 		}
@@ -304,7 +328,7 @@ function startLiveDictationSession(options: {
 
 	try {
 		rec.start();
-		options.onState("recording");
+		if (!ended && !options.signal?.aborted) options.onState("recording");
 	} catch (cause) {
 		reportedError = true;
 		options.onError(cause instanceof Error ? cause.message : "Could not start voice input.");
@@ -314,8 +338,17 @@ function startLiveDictationSession(options: {
 
 	return {
 		stop() {
-			if (ended) return;
+			if (ended || stopping) return;
+			stopping = true;
 			stoppedByUser = true;
+			stopTimer = setTimeout(() => {
+				try {
+					rec.abort();
+				} catch {
+					// Ignore already-stopped recognition.
+				}
+				finish();
+			}, stopTimeoutMs);
 			try {
 				rec.stop();
 			} catch {
@@ -342,11 +375,13 @@ async function startServerMemoSession(options: {
 	lang: ReturnType<typeof loadVoiceLang>;
 	streamPromise?: Promise<MediaStreamLike>;
 	signal?: AbortSignal;
+	stopTimeoutMs?: number;
 	onUpdate: (nextText: string, nextCaret: number) => void;
 	onState: (state: VoiceSessionState) => void;
 	onError: (message: string) => void;
 	onUnauthorized: () => void;
 }): Promise<VoiceSessionHandle> {
+	const stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
 	const getUserMedia = browserGlobals().navigator?.mediaDevices?.getUserMedia;
 	const pendingStream =
 		options.streamPromise ??
@@ -380,6 +415,14 @@ async function startServerMemoSession(options: {
 		return { stop() {}, cancel() {} };
 	}
 
+	const tracks = stream.getTracks();
+	if (tracks.length === 0 || tracks.every((track) => track.readyState === "ended")) {
+		releaseStream();
+		options.onError("Microphone became unavailable. Try recording again.");
+		options.onState("idle");
+		return { stop() {}, cancel() {} };
+	}
+
 	const chunks: Blob[] = [];
 	const mimeType = pickRecorderMime(options.RecorderCtor);
 	let recorder: MediaRecorderLike;
@@ -388,34 +431,67 @@ async function startServerMemoSession(options: {
 			? new options.RecorderCtor(stream, { mimeType })
 			: new options.RecorderCtor(stream);
 	} catch {
-		recorder = new options.RecorderCtor(stream);
+		try {
+			recorder = new options.RecorderCtor(stream);
+		} catch (cause) {
+			releaseStream();
+			options.onError(cause instanceof Error ? cause.message : "Could not record audio.");
+			options.onState("idle");
+			return { stop() {}, cancel() {} };
+		}
 	}
 	let cancelled = false;
+	let stopping = false;
+	let finalized = false;
+	let stopTimer: ReturnType<typeof setTimeout> | undefined;
 	const transcribeAbort = new AbortController();
-	const onSignalAbort = () => {
-		cancelled = true;
-		transcribeAbort.abort();
+
+	const clearStopTimer = () => {
+		if (stopTimer !== undefined) {
+			clearTimeout(stopTimer);
+			stopTimer = undefined;
+		}
 	};
-	options.signal?.addEventListener("abort", onSignalAbort, { once: true });
+
+	const clearRecorderHandlers = () => {
+		recorder.ondataavailable = null;
+		recorder.onerror = null;
+		recorder.onstop = null;
+	};
+
 	const cleanupSignal = () => {
 		options.signal?.removeEventListener("abort", onSignalAbort);
 	};
 
-	recorder.ondataavailable = (event) => {
-		if (event.data && event.data.size > 0) chunks.push(event.data);
-	};
-
-	recorder.onerror = () => {
+	const cancelSession = () => {
+		if (cancelled) return;
 		cancelled = true;
+		finalized = true;
+		clearStopTimer();
+		transcribeAbort.abort();
 		cleanupSignal();
-		releaseStream();
-		if (!options.signal?.aborted) {
-			options.onError("Could not record audio. Check microphone permission and try again.");
-			options.onState("idle");
+		clearRecorderHandlers();
+		if (recorder.state !== "inactive") {
+			try {
+				recorder.stop();
+			} catch {
+				// Ignore already-stopped recorder.
+			}
 		}
+		releaseStream();
+		if (!options.signal?.aborted) options.onState("idle");
 	};
 
-	recorder.onstop = () => {
+	const onSignalAbort = () => {
+		cancelSession();
+	};
+	options.signal?.addEventListener("abort", onSignalAbort, { once: true });
+
+	const finalizeRecording = () => {
+		if (finalized) return;
+		finalized = true;
+		clearStopTimer();
+		clearRecorderHandlers();
 		releaseStream();
 		if (cancelled || options.signal?.aborted) {
 			cleanupSignal();
@@ -434,8 +510,9 @@ async function startServerMemoSession(options: {
 			.transcribeVoice(blob, { lang: options.lang, signal: transcribeAbort.signal })
 			.then((res) => {
 				if (cancelled || options.signal?.aborted) return;
-				if (res.text) {
-					const next = insertTranscript(options.draft, options.caret, res.text);
+				const spoken = res.text.trim();
+				if (spoken) {
+					const next = insertTranscript(options.draft, options.caret, spoken);
 					options.onUpdate(next.text, next.caret);
 				}
 			})
@@ -450,35 +527,61 @@ async function startServerMemoSession(options: {
 			});
 	};
 
+	recorder.ondataavailable = (event) => {
+		if (event.data && event.data.size > 0) chunks.push(event.data);
+	};
+
+	recorder.onerror = () => {
+		if (finalized) return;
+		cancelled = true;
+		finalized = true;
+		clearStopTimer();
+		cleanupSignal();
+		clearRecorderHandlers();
+		releaseStream();
+		if (!options.signal?.aborted) {
+			options.onError("Could not record audio. Check microphone permission and try again.");
+			options.onState("idle");
+		}
+	};
+
+	recorder.onstop = () => {
+		finalizeRecording();
+	};
+
 	try {
+		// No timeslice: Safari audio/mp4 emits a single self-contained ftyp+moov+mdat blob on stop().
 		recorder.start();
 	} catch (cause) {
+		finalized = true;
 		cleanupSignal();
+		clearRecorderHandlers();
 		releaseStream();
 		options.onError(cause instanceof Error ? cause.message : "Could not record audio.");
 		options.onState("idle");
 		return { stop() {}, cancel() {} };
 	}
-	options.onState("recording");
+	if (!finalized && !options.signal?.aborted) options.onState("recording");
 
 	return {
 		stop() {
-			if (recorder.state !== "inactive") recorder.stop();
+			if (cancelled || finalized || stopping) return;
+			stopping = true;
+			if (recorder.state === "inactive") {
+				finalizeRecording();
+				return;
+			}
+			stopTimer = setTimeout(() => {
+				finalizeRecording();
+			}, stopTimeoutMs);
+			try {
+				recorder.stop();
+			} catch {
+				finalizeRecording();
+			}
 		},
 		cancel() {
-			cancelled = true;
-			transcribeAbort.abort();
-			cleanupSignal();
-			if (recorder.state !== "inactive") {
-				try {
-					recorder.stop();
-				} catch {
-					releaseStream();
-				}
-			} else {
-				releaseStream();
-			}
-			options.onState("idle");
+			cancelSession();
 		},
 	};
 }
