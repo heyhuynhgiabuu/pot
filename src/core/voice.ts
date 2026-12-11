@@ -774,7 +774,7 @@ async function convertToWav16kMono(
 	const exists = deps.exists ?? existsSync;
 	const which = deps.which ?? ((bin: string) => defaultWhich(bin, env));
 	const platform = deps.platform ?? process.platform;
-	const wavFile = path.join(tempDir, "input.wav");
+	const wavFile = path.join(tempDir, "converted.wav");
 
 	const ffmpeg = which("ffmpeg");
 	if (ffmpeg) {

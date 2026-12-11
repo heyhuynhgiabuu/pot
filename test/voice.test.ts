@@ -563,7 +563,10 @@ test("transcribeAudio: Handy uses 0600 temp files, parses JSON, converts audio v
 				execFile: async (file, args) => {
 					wav44Calls.push(file);
 					if (file === "/usr/bin/afconvert") {
-						writeFileSync(args[args.length - 1] ?? "", WAV_BYTES);
+						const inPath = args[args.length - 2] ?? "";
+						const outPath = args[args.length - 1] ?? "";
+						assert.notEqual(inPath, outPath, "afconvert output path must not collide with input");
+						writeFileSync(outPath, WAV_BYTES);
 						return { stdout: "", stderr: "" };
 					}
 					return {
@@ -575,6 +578,36 @@ test("transcribeAudio: Handy uses 0600 temp files, parses JSON, converts audio v
 		});
 		assert.deepEqual(wav44Calls, ["/usr/bin/afconvert", macApp]);
 		assert.equal(wav44Res.text, "prefixed ok");
+
+		// Ensure ffmpeg conversion of a non-16kHz WAV also uses distinct input and output paths.
+		const wavFfmpegRes = await transcribeAudio({
+			stateDir,
+			bytes: WAV_44K_STEREO_BYTES,
+			preference: "handy",
+			deps: {
+				env: { PI_BOT_HANDY_MODEL: "m" },
+				homeDir: "/Users/u",
+				platform: "linux",
+				exists: (p) => p === "/usr/local/bin/handy",
+				which: (bin) =>
+					bin === "handy"
+						? "/usr/local/bin/handy"
+						: bin === "ffmpeg"
+							? "/usr/bin/ffmpeg"
+							: undefined,
+				execFile: async (file, args) => {
+					if (file === "/usr/bin/ffmpeg") {
+						const inPath = args[args.indexOf("-i") + 1] ?? "";
+						const outPath = args[args.length - 1] ?? "";
+						assert.notEqual(inPath, outPath, "ffmpeg must never convert in-place over rawFile");
+						writeFileSync(outPath, WAV_BYTES);
+						return { stdout: "", stderr: "" };
+					}
+					return { stdout: JSON.stringify({ text: "ffmpeg wav44 ok" }), stderr: "" };
+				},
+			},
+		});
+		assert.equal(wavFfmpegRes.text, "ffmpeg wav44 ok");
 
 		await assert.rejects(
 			() =>
