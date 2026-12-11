@@ -455,7 +455,7 @@ export type UsageInfo = {
 };
 /** One available server-side voice transcription engine (M8, GET /api/voice). */
 export type VoiceEngineInfo = {
-	id: "whisper-cli" | "hex" | "groq" | "openai" | "google";
+	id: "whisper-cli" | "hex" | "handy" | "groq" | "openai" | "google";
 	label: string;
 	kind: "local" | "cloud";
 	model: string;
@@ -463,7 +463,7 @@ export type VoiceEngineInfo = {
 
 /** `GET /api/voice` / `PUT /api/voice`: owner's preference, server STT engines, and Live Voice state. */
 export type VoiceStatusInfo = {
-	engine: "auto" | "whisper-cli" | "hex" | "groq" | "openai" | "google" | "browser";
+	engine: "auto" | "whisper-cli" | "hex" | "handy" | "groq" | "openai" | "google" | "browser";
 	available: VoiceEngineInfo[];
 	recommended: VoiceEngineInfo["id"] | "browser";
 	maxBytes: number;

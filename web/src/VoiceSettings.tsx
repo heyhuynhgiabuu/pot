@@ -86,7 +86,7 @@ export function VoiceSettingsRows(props: { onUnauthorized: () => void }) {
 	const activeSummary = (() => {
 		if (!status)
 			return tr(
-				"Live dictation works in Chrome and Safari. Add a Groq, OpenAI, or Google Gemini API key in AI accounts — or install whisper-cli / hex — for server transcription.",
+				"Live dictation works in Chrome and Safari. Add a Groq, OpenAI, or Google Gemini API key in AI accounts — or install whisper-cli / hex / Handy — for server transcription.",
 			);
 		if (status.engine === "browser")
 			return tr(
@@ -103,7 +103,7 @@ export function VoiceSettingsRows(props: { onUnauthorized: () => void }) {
 				);
 			}
 			return tr(
-				"Using live browser dictation. To enable server transcription (or Firefox support), add a Groq, OpenAI, or Google Gemini API key in Settings › AI accounts, or install whisper-cli (model in ~/.cache/whisper) / hex.",
+				"Using live browser dictation. To enable server transcription (or Firefox support), add a Groq, OpenAI, or Google Gemini API key in Settings › AI accounts, or install whisper-cli (model in ~/.cache/whisper) / hex / Handy.",
 			);
 		}
 		const chosen = status.available.find((item) => item.id === status.engine);
@@ -114,7 +114,7 @@ export function VoiceSettingsRows(props: { onUnauthorized: () => void }) {
 					chosen.kind === "local" ? tr("offline on this computer") : tr("via your saved API key"),
 			});
 		return tr(
-			"Selected engine is unavailable; falling back to browser dictation. Check Settings › AI accounts (API key) or whisper-cli / hex.",
+			"Selected engine is unavailable; falling back to browser dictation. Check Settings › AI accounts (API key) or whisper-cli / hex / Handy.",
 		);
 	})();
 

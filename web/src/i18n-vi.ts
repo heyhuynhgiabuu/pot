@@ -157,17 +157,17 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Live voice provider": "Nhà cung cấp giọng trực tiếp",
 	"offline on this computer": "chạy ngoại tuyến trên máy này",
 	"via your saved API key": "qua API key đã lưu",
-	"Live dictation works in Chrome and Safari. Add a Groq, OpenAI, or Google Gemini API key in AI accounts — or install whisper-cli / hex — for server transcription.":
-		"Nhận diện giọng nói trực tiếp hoạt động trên Chrome và Safari. Thêm API key Groq, OpenAI hoặc Google Gemini trong Tài khoản AI — hoặc cài whisper-cli / hex — để dùng nhận diện trên máy chủ.",
+	"Live dictation works in Chrome and Safari. Add a Groq, OpenAI, or Google Gemini API key in AI accounts — or install whisper-cli / hex / Handy — for server transcription.":
+		"Nhận diện giọng nói trực tiếp hoạt động trên Chrome và Safari. Thêm API key Groq, OpenAI hoặc Google Gemini trong Tài khoản AI — hoặc cài whisper-cli / hex / Handy — để dùng nhận diện trên máy chủ.",
 	"Using browser dictation only (audio stays in your browser and is not sent to the server).":
 		"Chỉ dùng nhận diện của trình duyệt (âm thanh ở lại trình duyệt, không gửi lên máy chủ).",
 	"Live dictation in Chrome and Safari; automatic fallback to {label} ({where}) when browser dictation isn't available. Pick {label} above to use it always.":
 		"Nhận diện trực tiếp trên Chrome và Safari; tự động chuyển sang {label} ({where}) khi trình duyệt không hỗ trợ. Chọn {label} ở trên để luôn dùng.",
-	"Using live browser dictation. To enable server transcription (or Firefox support), add a Groq, OpenAI, or Google Gemini API key in Settings › AI accounts, or install whisper-cli (model in ~/.cache/whisper) / hex.":
-		"Đang dùng nhận diện trực tiếp của trình duyệt. Để bật nhận diện trên máy chủ (hoặc dùng trên Firefox), thêm API key Groq, OpenAI hoặc Google Gemini trong Cài đặt › Tài khoản AI, hoặc cài whisper-cli / hex.",
+	"Using live browser dictation. To enable server transcription (or Firefox support), add a Groq, OpenAI, or Google Gemini API key in Settings › AI accounts, or install whisper-cli (model in ~/.cache/whisper) / hex / Handy.":
+		"Đang dùng nhận diện trực tiếp của trình duyệt. Để bật nhận diện trên máy chủ (hoặc dùng trên Firefox), thêm API key Groq, OpenAI hoặc Google Gemini trong Cài đặt › Tài khoản AI, hoặc cài whisper-cli / hex / Handy.",
 	"Recording voice memos with {label} ({where}).": "Ghi âm giọng nói bằng {label} ({where}).",
-	"Selected engine is unavailable; falling back to browser dictation. Check Settings › AI accounts (API key) or whisper-cli / hex.":
-		"Công cụ đã chọn chưa sẵn sàng; tạm dùng nhận diện của trình duyệt. Kiểm tra Cài đặt › Tài khoản AI hoặc whisper-cli / hex.",
+	"Selected engine is unavailable; falling back to browser dictation. Check Settings › AI accounts (API key) or whisper-cli / hex / Handy.":
+		"Công cụ đã chọn chưa sẵn sàng; tạm dùng nhận diện của trình duyệt. Kiểm tra Cài đặt › Tài khoản AI hoặc whisper-cli / hex / Handy.",
 	"Close voice picker": "Đóng bảng chọn giọng",
 	Close: "Đóng",
 	"Choose {botName}'s Voice": "Chọn giọng cho {botName}",

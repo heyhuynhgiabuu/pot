@@ -1,9 +1,9 @@
 // Server-side Voice SpeechEngine (M8, docs/m8-design.md Slices 2 & 3): magic-byte audio sniffing,
-// durable voice engine preference (VoiceSettingsDoc), local-first whisper-cli / anomalyco/hex detection
-// & execution (0600 temp files, always cleaned up), and cloud STT via existing model-auth.json keys
-// (Groq whisper-large-v3-turbo, OpenAI gpt-4o-mini-transcribe, Google Gemini 2.5 Flash).
+// durable voice engine preference (VoiceSettingsDoc), local-first whisper-cli / anomalyco/hex / Handy
+// detection & execution (0600 temp files, always cleaned up), and cloud STT via existing model-auth.json
+// keys (Groq whisper-large-v3-turbo, OpenAI gpt-4o-mini-transcribe, Google Gemini 2.5 Flash).
 import { execFile as execFileCb } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -38,6 +38,7 @@ export const VOICE_PREFERENCES = [
 	"auto",
 	"whisper-cli",
 	"hex",
+	"handy",
 	"groq",
 	"openai",
 	"google",
@@ -46,7 +47,7 @@ export const VOICE_PREFERENCES = [
 export type VoicePreference = (typeof VOICE_PREFERENCES)[number];
 
 /** Concrete server-side STT engine identifiers. */
-export type VoiceEngineId = "whisper-cli" | "hex" | "groq" | "openai" | "google";
+export type VoiceEngineId = "whisper-cli" | "hex" | "handy" | "groq" | "openai" | "google";
 
 /** Public metadata for one available server-side STT engine (never contains secrets). */
 export type VoiceEngineInfo = {
@@ -325,7 +326,9 @@ export function sniffAudioFormat(bytes: Buffer): AudioFormat | undefined {
 export type VoiceDeps = {
 	env?: NodeJS.ProcessEnv;
 	homeDir?: string;
+	platform?: NodeJS.Platform;
 	exists?: (filePath: string) => boolean;
+	readFile?: (filePath: string) => string;
 	which?: (bin: string) => string | undefined;
 	execFile?: (
 		file: string,
@@ -407,6 +410,87 @@ export function detectLocalHex(deps: VoiceDeps = {}): { binPath: string } | unde
 	return binPath ? { binPath } : undefined;
 }
 
+function formatHandyModelName(modelId: string): string {
+	const base = path
+		.basename(modelId.trim())
+		.replace(/\.(gguf|bin)$/i, "")
+		.replace(/-[qQ][0-9A-Za-z_]+$/, "")
+		.trim();
+	return base || "handy";
+}
+
+function readHandySelectedModel(
+	deps: VoiceDeps,
+	home: string,
+	platform: NodeJS.Platform,
+	env: NodeJS.ProcessEnv,
+): string | undefined {
+	const exists = deps.exists ?? existsSync;
+	const readFile = deps.readFile ?? ((filePath: string) => readFileSync(filePath, "utf8"));
+	const xdgDataHome = env.XDG_DATA_HOME?.trim() || path.join(home, ".local", "share");
+	const settingsPath =
+		platform === "darwin"
+			? path.join(home, "Library", "Application Support", "com.pais.handy", "settings_store.json")
+			: path.join(xdgDataHome, "com.pais.handy", "settings_store.json");
+	if (!exists(settingsPath)) return undefined;
+	try {
+		const raw = JSON.parse(readFile(settingsPath)) as {
+			selected_model?: unknown;
+			settings?: { selected_model?: unknown };
+		};
+		const candidate = raw.settings?.selected_model ?? raw.selected_model;
+		return typeof candidate === "string" && candidate.trim() !== "" ? candidate.trim() : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Detect an installed Handy desktop CLI binary (`handy` / `/Applications/Handy.app`) with an active model. */
+export function detectLocalHandy(
+	deps: VoiceDeps = {},
+): { binPath: string; modelId?: string; modelName: string } | undefined {
+	const env = deps.env ?? process.env;
+	const exists = deps.exists ?? existsSync;
+	const which = deps.which ?? ((bin: string) => defaultWhich(bin, env));
+	const home = deps.homeDir ?? os.homedir();
+	const platform = deps.platform ?? process.platform;
+	const explicitBin = env.PI_BOT_HANDY_PATH?.trim();
+	let binPath: string | undefined;
+	if (explicitBin) {
+		binPath = exists(explicitBin) ? explicitBin : undefined;
+	} else {
+		binPath = which("handy");
+		if (!binPath && platform === "darwin") {
+			for (const candidate of [
+				"/Applications/Handy.app/Contents/MacOS/handy",
+				path.join(home, "Applications", "Handy.app", "Contents", "MacOS", "handy"),
+			]) {
+				if (exists(candidate)) {
+					binPath = candidate;
+					break;
+				}
+			}
+		}
+	}
+	if (!binPath) return undefined;
+
+	const explicitModel = env.PI_BOT_HANDY_MODEL?.trim();
+	if (explicitModel) {
+		return {
+			binPath,
+			modelId: explicitModel,
+			modelName: formatHandyModelName(explicitModel),
+		};
+	}
+
+	const selectedModel = readHandySelectedModel(deps, home, platform, env);
+	if (!selectedModel) return undefined;
+	return {
+		binPath,
+		modelName: formatHandyModelName(selectedModel),
+	};
+}
+
 async function readCloudApiKey(
 	stateDir: string,
 	provider: "groq" | "openai" | "google",
@@ -445,6 +529,15 @@ export async function listAvailableVoiceEngines(
 			label: "Hex local",
 			kind: "local",
 			model: "hex",
+		});
+	}
+	const handy = detectLocalHandy(deps);
+	if (handy) {
+		out.push({
+			id: "handy",
+			label: handy.modelName === "handy" ? "Handy local" : `Handy local (${handy.modelName})`,
+			kind: "local",
+			model: handy.modelName,
 		});
 	}
 	const [groqKey, openaiKey, googleKey] = await Promise.all([
@@ -617,8 +710,114 @@ async function transcribeWithGemini(options: {
 	return text;
 }
 
+function isWav16kMonoPcm(bytes: Buffer): boolean {
+	if (
+		bytes.length < 36 ||
+		bytes.toString("latin1", 0, 4) !== "RIFF" ||
+		bytes.toString("latin1", 8, 12) !== "WAVE"
+	) {
+		return false;
+	}
+	let offset = 12;
+	while (offset + 8 <= bytes.length) {
+		const chunkId = bytes.toString("latin1", offset, offset + 4);
+		const chunkSize = bytes.readUInt32LE(offset + 4);
+		if (chunkId === "fmt ") {
+			if (chunkSize < 16 || offset + 8 + 16 > bytes.length) return false;
+			const audioFormat = bytes.readUInt16LE(offset + 8);
+			const channels = bytes.readUInt16LE(offset + 10);
+			const sampleRate = bytes.readUInt32LE(offset + 12);
+			const bitsPerSample = bytes.readUInt16LE(offset + 22);
+			return audioFormat === 1 && channels === 1 && sampleRate === 16_000 && bitsPerSample === 16;
+		}
+		offset += 8 + chunkSize + (chunkSize % 2);
+	}
+	return false;
+}
+
+function parseHandyOutput(stdout: string, fallbackModel: string): { text: string; model: string } {
+	const trimmed = stdout.trim();
+	const lines = trimmed
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line.startsWith("{"));
+	const candidates = [trimmed, ...lines.reverse()];
+
+	for (const candidate of candidates) {
+		if (!candidate) continue;
+		try {
+			const parsed = JSON.parse(candidate) as { text?: unknown; model?: unknown };
+			if (parsed && typeof parsed.text === "string") {
+				const model =
+					typeof parsed.model === "string" && parsed.model.trim() !== ""
+						? formatHandyModelName(parsed.model)
+						: fallbackModel;
+				return { text: parsed.text.trim(), model };
+			}
+		} catch {
+			// Try fallback candidate if available.
+		}
+	}
+	throw new VoiceError("upstream", "Unexpected response from Handy transcription.");
+}
+
+async function convertToWav16kMono(
+	rawFile: string,
+	bytes: Buffer,
+	format: AudioFormat,
+	tempDir: string,
+	deps: VoiceDeps,
+	requireWav: boolean,
+): Promise<string> {
+	if (format.ext === "wav" && isWav16kMonoPcm(bytes)) return rawFile;
+	const env = deps.env ?? process.env;
+	const exists = deps.exists ?? existsSync;
+	const which = deps.which ?? ((bin: string) => defaultWhich(bin, env));
+	const platform = deps.platform ?? process.platform;
+	const wavFile = path.join(tempDir, "input.wav");
+
+	const ffmpeg = which("ffmpeg");
+	if (ffmpeg) {
+		await runExec(
+			ffmpeg,
+			["-y", "-i", rawFile, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wavFile],
+			deps,
+		);
+		chmodSync(wavFile, 0o600);
+		return wavFile;
+	}
+
+	if (
+		format.ext === "wav" ||
+		format.ext === "m4a" ||
+		format.ext === "mp3" ||
+		format.ext === "flac"
+	) {
+		const afconvert =
+			which("afconvert") ??
+			(platform === "darwin" && exists("/usr/bin/afconvert") ? "/usr/bin/afconvert" : undefined);
+		if (afconvert) {
+			await runExec(
+				afconvert,
+				["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", rawFile, wavFile],
+				deps,
+			);
+			chmodSync(wavFile, 0o600);
+			return wavFile;
+		}
+	}
+
+	if (requireWav) {
+		throw new VoiceError(
+			"unavailable",
+			`Handy requires 16 kHz mono WAV audio. Install ffmpeg (for example \`brew install ffmpeg\`) to transcribe ${format.ext.toUpperCase()} recordings.`,
+		);
+	}
+	return rawFile;
+}
+
 async function transcribeWithLocalBinary(options: {
-	engine: "whisper-cli" | "hex";
+	engine: "whisper-cli" | "hex" | "handy";
 	bytes: Buffer;
 	format: AudioFormat;
 	language: VoiceLanguage;
@@ -639,22 +838,14 @@ async function transcribeWithLocalBinary(options: {
 					"whisper-cli or its model file is not installed on this host.",
 				);
 			}
-			let targetFile = rawFile;
-			if (options.format.ext !== "wav") {
-				const env = options.deps.env ?? process.env;
-				const which = options.deps.which ?? ((bin: string) => defaultWhich(bin, env));
-				const ffmpeg = which("ffmpeg");
-				if (ffmpeg) {
-					const wavFile = path.join(tempDir, "input.wav");
-					await runExec(
-						ffmpeg,
-						["-y", "-i", rawFile, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wavFile],
-						options.deps,
-					);
-					chmodSync(wavFile, 0o600);
-					targetFile = wavFile;
-				}
-			}
+			const targetFile = await convertToWav16kMono(
+				rawFile,
+				options.bytes,
+				options.format,
+				tempDir,
+				options.deps,
+				false,
+			);
 			const args = [
 				"-m",
 				whisper.modelPath,
@@ -667,6 +858,25 @@ async function transcribeWithLocalBinary(options: {
 			];
 			const { stdout } = await runExec(whisper.binPath, args, options.deps);
 			return { text: stdout.trim(), model: whisper.modelName };
+		}
+
+		if (options.engine === "handy") {
+			const handy = detectLocalHandy(options.deps);
+			if (!handy) {
+				throw new VoiceError("unavailable", "Handy is not installed on this host.");
+			}
+			const targetFile = await convertToWav16kMono(
+				rawFile,
+				options.bytes,
+				options.format,
+				tempDir,
+				options.deps,
+				true,
+			);
+			const args = ["--transcribe-file", targetFile, "--json"];
+			if (handy.modelId) args.push("--model", handy.modelId);
+			const { stdout } = await runExec(handy.binPath, args, options.deps);
+			return parseHandyOutput(stdout, handy.modelName);
 		}
 
 		const hex = detectLocalHex(options.deps);
@@ -725,14 +935,14 @@ export async function transcribeAudio(options: {
 		throw new VoiceError(
 			"unavailable",
 			preference === "auto"
-				? "No server transcription engine is set up. Connect Groq, OpenAI, or Google Gemini in Settings › AI accounts, or install whisper-cli / hex."
+				? "No server transcription engine is set up. Connect Groq, OpenAI, or Google Gemini in Settings › AI accounts, or install whisper-cli / hex / Handy."
 				: `Voice engine "${preference}" is not available on this server.`,
 		);
 	}
 
 	if (chosen.kind === "local") {
 		const local = await transcribeWithLocalBinary({
-			engine: chosen.id as "whisper-cli" | "hex",
+			engine: chosen.id as "whisper-cli" | "hex" | "handy",
 			bytes: options.bytes,
 			format,
 			language,

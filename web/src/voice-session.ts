@@ -94,14 +94,12 @@ function getMediaRecorder(): MediaRecorderCtor | undefined {
 	return g.MediaRecorder;
 }
 
-function pickRecorderMime(Ctor: MediaRecorderCtor): string | undefined {
+function pickRecorderMime(Ctor: MediaRecorderCtor, preferMp4 = false): string | undefined {
 	if (typeof Ctor.isTypeSupported !== "function") return undefined;
-	for (const candidate of [
-		"audio/webm;codecs=opus",
-		"audio/webm",
-		"audio/mp4",
-		"audio/ogg;codecs=opus",
-	]) {
+	const candidates = preferMp4
+		? ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
+		: ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+	for (const candidate of candidates) {
 		if (Ctor.isTypeSupported(candidate)) return candidate;
 	}
 	return undefined;
@@ -201,11 +199,15 @@ export async function startVoiceSession(options: {
 		isSafari: safari,
 	});
 
+	const preferMp4 =
+		status?.engine === "handy" ||
+		(status?.engine === "auto" && status.available[0]?.id === "handy");
 	if (mode === "server" && RecorderCtor) {
 		return startServerMemoSession({
 			...options,
 			RecorderCtor,
 			lang,
+			preferMp4,
 		});
 	}
 	// Wait for any pre-acquired getUserMedia tracks to stop before starting SpeechRecognition so OS mic capture never collides.
@@ -377,6 +379,7 @@ async function startServerMemoSession(options: {
 	draft: string;
 	caret: number;
 	lang: ReturnType<typeof loadVoiceLang>;
+	preferMp4?: boolean;
 	streamPromise?: Promise<MediaStreamLike>;
 	signal?: AbortSignal;
 	stopTimeoutMs?: number;
@@ -432,7 +435,7 @@ async function startServerMemoSession(options: {
 	}
 
 	const chunks: Blob[] = [];
-	const mimeType = pickRecorderMime(options.RecorderCtor);
+	const mimeType = pickRecorderMime(options.RecorderCtor, options.preferMp4);
 	let recorder: MediaRecorderLike;
 	try {
 		recorder = mimeType

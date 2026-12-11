@@ -1234,3 +1234,99 @@ test("resolveVoiceToggleAction, minDurationMs short-tap cancel, and api voiceSta
 		else g.fetch = prevFetch;
 	}
 });
+
+test("startVoiceSession prefers audio/mp4 over audio/webm when Handy engine is active", async () => {
+	const g = globalThis as Record<string, unknown>;
+	const prevWindow = g.window;
+	const prevRecorder = g.MediaRecorder;
+	const prevNav = g.navigator;
+	try {
+		let startedMime: string | undefined;
+		class DualMimeRecorder {
+			static isTypeSupported = (mime: string) =>
+				mime === "audio/webm;codecs=opus" || mime === "audio/mp4";
+			state = "inactive";
+			mimeType = "";
+			ondataavailable = null;
+			onerror = null;
+			onstop = null;
+			constructor(_stream: unknown, opts?: { mimeType?: string }) {
+				startedMime = opts?.mimeType;
+				this.mimeType = opts?.mimeType ?? "";
+			}
+			start() {
+				this.state = "recording";
+			}
+			stop() {
+				this.state = "inactive";
+			}
+		}
+		g.window = { isSecureContext: true };
+		g.MediaRecorder = DualMimeRecorder;
+		Object.defineProperty(globalThis, "navigator", {
+			configurable: true,
+			value: {
+				mediaDevices: {
+					getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+				},
+			},
+		});
+
+		const handle = await startVoiceSession({
+			draft: "",
+			caret: 0,
+			status: {
+				engine: "handy",
+				available: [
+					{
+						id: "handy",
+						label: "Handy local (cohere-transcribe-2.0)",
+						kind: "local",
+						model: "cohere-transcribe-2.0",
+					},
+				],
+				recommended: "handy",
+				maxBytes: 1024,
+			},
+			onUpdate: () => {},
+			onState: () => {},
+			onError: () => {},
+			onUnauthorized: () => {},
+		});
+		assert.equal(startedMime, "audio/mp4");
+		handle.cancel();
+
+		startedMime = undefined;
+		const autoHandle = await startVoiceSession({
+			draft: "",
+			caret: 0,
+			status: {
+				engine: "auto",
+				available: [
+					{
+						id: "handy",
+						label: "Handy local (cohere-transcribe-2.0)",
+						kind: "local",
+						model: "cohere-transcribe-2.0",
+					},
+				],
+				recommended: "handy",
+				maxBytes: 1024,
+			},
+			onUpdate: () => {},
+			onState: () => {},
+			onError: () => {},
+			onUnauthorized: () => {},
+		});
+		assert.equal(startedMime, "audio/mp4");
+		autoHandle.cancel();
+	} finally {
+		if (prevWindow === undefined) delete g.window;
+		else g.window = prevWindow;
+		if (prevRecorder === undefined) delete g.MediaRecorder;
+		else g.MediaRecorder = prevRecorder;
+		if (prevNav !== undefined) {
+			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+		}
+	}
+});
