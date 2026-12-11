@@ -1,5 +1,5 @@
 // Unit & durability tests for M8 Voice core (src/core/voice.ts): magic-byte audio sniffing,
-// local whisper-cli / hex detection & 0600 temp-file cleanup, cloud STT (Groq/OpenAI/Gemini with
+// local whisper-cli / hex / Handy detection & 0600 temp-file cleanup, cloud STT (Groq/OpenAI/Gemini with
 // key redaction and spend-limit gate), and VoiceSettingsDoc SQLite restart persistence.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+	detectLocalHandy,
 	detectLocalHex,
 	detectLocalWhisper,
 	getVoicePreference,
@@ -25,7 +26,29 @@ function makeTempDir(prefix = "pibot-voice-test-"): string {
 
 const WEBM_BYTES = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00]);
 const OGG_BYTES = Buffer.from("OggS\x00\x02\x00\x00", "latin1");
-const WAV_BYTES = Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt ", "latin1");
+const WAV_BYTES = (() => {
+	const buf = Buffer.alloc(44);
+	buf.write("RIFF", 0);
+	buf.writeUInt32LE(36, 4);
+	buf.write("WAVE", 8);
+	buf.write("fmt ", 12);
+	buf.writeUInt32LE(16, 16);
+	buf.writeUInt16LE(1, 20);
+	buf.writeUInt16LE(1, 22);
+	buf.writeUInt32LE(16_000, 24);
+	buf.writeUInt32LE(32_000, 28);
+	buf.writeUInt16LE(2, 32);
+	buf.writeUInt16LE(16, 34);
+	buf.write("data", 36);
+	buf.writeUInt32LE(0, 40);
+	return buf;
+})();
+const WAV_44K_STEREO_BYTES = (() => {
+	const buf = Buffer.from(WAV_BYTES);
+	buf.writeUInt16LE(2, 22);
+	buf.writeUInt32LE(44_100, 24);
+	return buf;
+})();
 const M4A_BYTES = Buffer.from("\x00\x00\x00\x18ftypM4A ", "latin1");
 const MP3_BYTES = Buffer.from("ID3\x03\x00\x00\x00\x00\x00\x00", "latin1");
 const FLAC_BYTES = Buffer.from("fLaC\x00\x00\x00\x22", "latin1");
@@ -77,6 +100,77 @@ test("detectLocalWhisper and detectLocalHex respect env overrides, PATH lookup, 
 		which: () => undefined,
 	});
 	assert.deepEqual(hex, { binPath: "/custom/hex" });
+});
+
+test("detectLocalHandy respects env overrides, PATH lookup, macOS app bundle, and settings_store.json model", () => {
+	// 1. Explicit env overrides for binary and model.
+	const explicit = detectLocalHandy({
+		env: {
+			PI_BOT_HANDY_PATH: "/custom/handy",
+			PI_BOT_HANDY_MODEL: "handy-computer/whisper-medium-gguf/whisper-medium-Q8_0.gguf",
+		},
+		exists: (p) => p === "/custom/handy",
+		which: () => undefined,
+	});
+	assert.deepEqual(explicit, {
+		binPath: "/custom/handy",
+		modelId: "handy-computer/whisper-medium-gguf/whisper-medium-Q8_0.gguf",
+		modelName: "whisper-medium",
+	});
+
+	// 2. PATH lookup with Linux settings_store.json.
+	const linuxSettings = "/home/u/.local/share/com.pais.handy/settings_store.json";
+	const pathHandy = detectLocalHandy({
+		env: {},
+		homeDir: "/home/u",
+		platform: "linux",
+		exists: (p) => p === "/usr/local/bin/handy" || p === linuxSettings,
+		readFile: () =>
+			JSON.stringify({
+				settings: {
+					selected_model: "handy-computer/canary-180m-flash-gguf/canary-180m-flash-q5_0.bin",
+				},
+			}),
+		which: (bin) => (bin === "handy" ? "/usr/local/bin/handy" : undefined),
+	});
+	assert.deepEqual(pathHandy, {
+		binPath: "/usr/local/bin/handy",
+		modelName: "canary-180m-flash",
+	});
+
+	// 3. macOS app bundle fallback with settings_store.json model formatting.
+	const macApp = "/Applications/Handy.app/Contents/MacOS/handy";
+	const macSettings = "/Users/u/Library/Application Support/com.pais.handy/settings_store.json";
+	const macHandy = detectLocalHandy({
+		env: {},
+		homeDir: "/Users/u",
+		platform: "darwin",
+		exists: (p) => p === macApp || p === macSettings,
+		readFile: () =>
+			JSON.stringify({
+				settings: {
+					selected_model:
+						"handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q8_0.gguf",
+				},
+			}),
+		which: () => undefined,
+	});
+	assert.deepEqual(macHandy, {
+		binPath: macApp,
+		modelName: "cohere-transcribe-2.0",
+	});
+
+	// 4. Unconfigured Handy without selected_model or env model returns undefined so it does not shadow cloud keys.
+	assert.equal(
+		detectLocalHandy({
+			env: {},
+			homeDir: "/Users/u",
+			platform: "darwin",
+			exists: (p) => p === macApp,
+			which: () => undefined,
+		}),
+		undefined,
+	);
 });
 
 test("transcribeAudio: Groq, OpenAI, and Google Gemini use saved model-auth.json keys, never leak keys, and honor spend limits", async () => {
@@ -265,7 +359,298 @@ test("VoiceSettingsDoc persists voice engine preference across SQLite close and 
 
 		const second = await openFauxBot(dir);
 		assert.equal(await getVoicePreference(second.harness), "whisper-cli");
+		await setVoicePreference(second.harness, "handy");
+		assert.equal(await getVoicePreference(second.harness), "handy");
 		await second.close();
+
+		const third = await openFauxBot(dir);
+		assert.equal(await getVoicePreference(third.harness), "handy");
+		await third.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("transcribeAudio: Handy uses 0600 temp files, parses JSON, converts audio via afconvert/ffmpeg, and cleans up", async () => {
+	const dir = makeTempDir();
+	const stateDir = path.join(dir, "state");
+	mkdirSync(stateDir, { recursive: true });
+	const macApp = "/Applications/Handy.app/Contents/MacOS/handy";
+	const macSettings = "/Users/u/Library/Application Support/com.pais.handy/settings_store.json";
+	const present = new Set([macApp, macSettings, "/usr/bin/afconvert"]);
+	try {
+		// 1. Listed in available engines when installed.
+		const engines = await listAvailableVoiceEngines(stateDir, {
+			env: {},
+			homeDir: "/Users/u",
+			platform: "darwin",
+			exists: (p) => present.has(p),
+			readFile: () =>
+				JSON.stringify({
+					settings: {
+						selected_model:
+							"handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q8_0.gguf",
+					},
+				}),
+			which: () => undefined,
+		});
+		assert.deepEqual(engines, [
+			{
+				id: "handy",
+				label: "Handy local (cohere-transcribe-2.0)",
+				kind: "local",
+				model: "cohere-transcribe-2.0",
+			},
+		]);
+
+		// 2. WAV input invokes handy directly with 0600 temp file, parses JSON, and cleans up.
+		let wavTempFile = "";
+		let wavMode = 0;
+		const wavRes = await transcribeAudio({
+			stateDir,
+			bytes: WAV_BYTES,
+			preference: "handy",
+			deps: {
+				env: {},
+				homeDir: "/Users/u",
+				platform: "darwin",
+				exists: (p) => present.has(p),
+				readFile: () =>
+					JSON.stringify({
+						settings: {
+							selected_model:
+								"handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q8_0.gguf",
+						},
+					}),
+				which: () => undefined,
+				execFile: async (file, args) => {
+					assert.equal(file, macApp);
+					assert.deepEqual(args.slice(0, 1), ["--transcribe-file"]);
+					assert.equal(args[2], "--json");
+					wavTempFile = args[1] ?? "";
+					wavMode = statSync(wavTempFile).mode & 0o777;
+					return {
+						stdout: JSON.stringify({
+							text: "  Xin chào Handy  ",
+							model: "handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q8_0.gguf",
+						}),
+						stderr: "[info] metal init",
+					};
+				},
+			},
+		});
+		assert.equal(wavRes.text, "Xin chào Handy");
+		assert.equal(wavRes.engine, "handy");
+		assert.equal(wavRes.model, "cohere-transcribe-2.0");
+		assert.equal(wavMode, 0o600);
+		assert.equal(existsSync(path.dirname(wavTempFile)), false, "temp dir removed after WAV run");
+
+		// 3. M4A input on macOS without ffmpeg converts via /usr/bin/afconvert then runs handy.
+		const calls: { file: string; args: string[] }[] = [];
+		const m4aRes = await transcribeAudio({
+			stateDir,
+			bytes: M4A_BYTES,
+			preference: "handy",
+			deps: {
+				env: { PI_BOT_HANDY_MODEL: "custom-parakeet" },
+				homeDir: "/Users/u",
+				platform: "darwin",
+				exists: (p) => present.has(p),
+				which: () => undefined,
+				execFile: async (file, args) => {
+					calls.push({ file, args });
+					if (file === "/usr/bin/afconvert") {
+						const outPath = args[args.length - 1] ?? "";
+						writeFileSync(outPath, WAV_BYTES);
+						return { stdout: "", stderr: "" };
+					}
+					return { stdout: JSON.stringify({ text: "converted m4a" }), stderr: "" };
+				},
+			},
+		});
+		assert.equal(calls.length, 2);
+		assert.equal(calls[0]?.file, "/usr/bin/afconvert");
+		assert.deepEqual(calls[0]?.args.slice(0, 6), ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]);
+		assert.equal(calls[1]?.file, macApp);
+		assert.deepEqual(calls[1]?.args.slice(2), ["--json", "--model", "custom-parakeet"]);
+		assert.equal(m4aRes.text, "converted m4a");
+		assert.equal(m4aRes.model, "custom-parakeet");
+
+		// 4. WebM input without ffmpeg fails clearly with unavailable and cleans up temp dir.
+		await assert.rejects(
+			() =>
+				transcribeAudio({
+					stateDir,
+					bytes: WEBM_BYTES,
+					preference: "handy",
+					deps: {
+						env: { PI_BOT_HANDY_MODEL: "m" },
+						homeDir: "/Users/u",
+						platform: "darwin",
+						exists: (p) => present.has(p),
+						which: () => undefined,
+						execFile: async () => {
+							throw new Error("should not execute");
+						},
+					},
+				}),
+			(err: unknown) =>
+				err instanceof VoiceError && err.code === "unavailable" && /ffmpeg/i.test(err.message),
+		);
+
+		// 5. WebM input with ffmpeg converts first then runs handy.
+		const webmCalls: { file: string; args: string[] }[] = [];
+		let convertedWavPath = "";
+		const webmRes = await transcribeAudio({
+			stateDir,
+			bytes: WEBM_BYTES,
+			preference: "handy",
+			deps: {
+				env: { PI_BOT_HANDY_MODEL: "m" },
+				homeDir: "/Users/u",
+				platform: "linux",
+				exists: (p) => p === "/usr/local/bin/handy",
+				which: (bin) =>
+					bin === "handy"
+						? "/usr/local/bin/handy"
+						: bin === "ffmpeg"
+							? "/opt/homebrew/bin/ffmpeg"
+							: undefined,
+				execFile: async (file, args) => {
+					webmCalls.push({ file, args });
+					if (file === "/opt/homebrew/bin/ffmpeg") {
+						convertedWavPath = args[args.length - 1] ?? "";
+						writeFileSync(convertedWavPath, WAV_BYTES);
+						return { stdout: "", stderr: "" };
+					}
+					return {
+						stdout: JSON.stringify({ text: "converted webm", model: "whisper-small-Q8_0.gguf" }),
+						stderr: "",
+					};
+				},
+			},
+		});
+		assert.equal(webmCalls.length, 2);
+		assert.equal(webmCalls[0]?.file, "/opt/homebrew/bin/ffmpeg");
+		assert.equal(webmCalls[1]?.file, "/usr/local/bin/handy");
+		assert.equal(webmRes.text, "converted webm");
+		assert.equal(webmRes.model, "whisper-small");
+		assert.equal(
+			existsSync(path.dirname(convertedWavPath)),
+			false,
+			"temp dir removed after WebM run",
+		);
+
+		// 6. Non-16kHz/stereo WAV converts via afconvert/ffmpeg, stdout prefix logs fallback works, and malformed JSON fails cleanly.
+		const wav44Calls: string[] = [];
+		const wav44Res = await transcribeAudio({
+			stateDir,
+			bytes: WAV_44K_STEREO_BYTES,
+			preference: "handy",
+			deps: {
+				env: {},
+				homeDir: "/Users/u",
+				platform: "darwin",
+				exists: (p) => present.has(p),
+				readFile: () =>
+					JSON.stringify({
+						settings: {
+							selected_model:
+								"handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q8_0.gguf",
+						},
+					}),
+				which: () => undefined,
+				execFile: async (file, args) => {
+					wav44Calls.push(file);
+					if (file === "/usr/bin/afconvert") {
+						const inPath = args[args.length - 2] ?? "";
+						const outPath = args[args.length - 1] ?? "";
+						assert.notEqual(inPath, outPath, "afconvert output path must not collide with input");
+						writeFileSync(outPath, WAV_BYTES);
+						return { stdout: "", stderr: "" };
+					}
+					return {
+						stdout: `[info] initializing metal\n{"text":"prefixed ok"}\n{"status":"done"}`,
+						stderr: "",
+					};
+				},
+			},
+		});
+		assert.deepEqual(wav44Calls, ["/usr/bin/afconvert", macApp]);
+		assert.equal(wav44Res.text, "prefixed ok");
+
+		// Ensure ffmpeg conversion of a non-16kHz WAV also uses distinct input and output paths.
+		const wavFfmpegRes = await transcribeAudio({
+			stateDir,
+			bytes: WAV_44K_STEREO_BYTES,
+			preference: "handy",
+			deps: {
+				env: { PI_BOT_HANDY_MODEL: "m" },
+				homeDir: "/Users/u",
+				platform: "linux",
+				exists: (p) => p === "/usr/local/bin/handy",
+				which: (bin) =>
+					bin === "handy"
+						? "/usr/local/bin/handy"
+						: bin === "ffmpeg"
+							? "/usr/bin/ffmpeg"
+							: undefined,
+				execFile: async (file, args) => {
+					if (file === "/usr/bin/ffmpeg") {
+						const inPath = args[args.indexOf("-i") + 1] ?? "";
+						const outPath = args[args.length - 1] ?? "";
+						assert.notEqual(inPath, outPath, "ffmpeg must never convert in-place over rawFile");
+						writeFileSync(outPath, WAV_BYTES);
+						return { stdout: "", stderr: "" };
+					}
+					return { stdout: JSON.stringify({ text: "ffmpeg wav44 ok" }), stderr: "" };
+				},
+			},
+		});
+		assert.equal(wavFfmpegRes.text, "ffmpeg wav44 ok");
+
+		await assert.rejects(
+			() =>
+				transcribeAudio({
+					stateDir,
+					bytes: WAV_BYTES,
+					preference: "handy",
+					deps: {
+						env: { PI_BOT_HANDY_MODEL: "m" },
+						homeDir: "/Users/u",
+						platform: "darwin",
+						exists: (p) => present.has(p),
+						which: () => undefined,
+						execFile: async () => ({ stdout: "not json", stderr: "" }),
+					},
+				}),
+			(err: unknown) => err instanceof VoiceError && err.code === "upstream",
+		);
+
+		// 7. Handy process failure still cleans up temp dir.
+		let failedWav = "";
+		await assert.rejects(
+			() =>
+				transcribeAudio({
+					stateDir,
+					bytes: WAV_BYTES,
+					preference: "handy",
+					deps: {
+						env: { PI_BOT_HANDY_MODEL: "m" },
+						homeDir: "/Users/u",
+						platform: "darwin",
+						exists: (p) => present.has(p),
+						which: () => undefined,
+						execFile: async (_file, args) => {
+							failedWav = args[1] ?? "";
+							throw new Error("handy exited 1");
+						},
+					},
+				}),
+			(err: unknown) => err instanceof VoiceError && err.code === "upstream",
+		);
+		assert.ok(failedWav);
+		assert.equal(existsSync(path.dirname(failedWav)), false, "temp dir removed after Handy error");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

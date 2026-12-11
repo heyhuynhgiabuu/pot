@@ -63,7 +63,10 @@ What `scripts/update.sh` does and does **not** do:
 - **Server `SpeechEngine`** (`src/core/voice.ts`, `GET/PUT /api/voice`, `POST /api/voice/transcribe`):
   - Validates magic bytes (WebM, Ogg, WAV, M4A, MP3, FLAC) and caps uploads at 25 MiB (`413` above).
   - Auto-detection order: local `whisper-cli` (`PI_BOT_WHISPER_PATH` + `PI_BOT_WHISPER_MODEL` or `~/.cache/whisper/ggml-*.bin`),
-    local `hex` (`PI_BOT_HEX_PATH`), then cloud API keys already saved in `state/model-auth.json` (Groq `whisper-large-v3-turbo`,
+    local `hex` (`PI_BOT_HEX_PATH`), local `handy` (`PI_BOT_HANDY_PATH`, `PI_BOT_HANDY_MODEL`, `handy` on `PATH` or
+    `/Applications/Handy.app/Contents/MacOS/handy` when a model is configured, converting to 16 kHz mono WAV via `ffmpeg`
+    or macOS `afconvert`; Handy uses its own app language setting),
+    then cloud API keys already saved in `state/model-auth.json` (Groq `whisper-large-v3-turbo`,
     OpenAI `gpt-4o-mini-transcribe`, Google Gemini `gemini-2.5-flash`). Local temp files are `0600` and removed in `finally`.
   - Cloud STT respects monthly API-key spend limits (`409` when reached). Engine preference persists in `VoiceSettingsDoc`
     (Settings › General › Appearance).
