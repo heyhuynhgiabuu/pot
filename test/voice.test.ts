@@ -627,7 +627,36 @@ test("transcribeAudio: Handy uses 0600 temp files, parses JSON, converts audio v
 			(err: unknown) => err instanceof VoiceError && err.code === "upstream",
 		);
 
-		// 7. Handy process failure still cleans up temp dir.
+		// 7. afconvert failure under Handy throws clear unavailable error mentioning ffmpeg & 16 kHz mono WAV.
+		await assert.rejects(
+			() =>
+				transcribeAudio({
+					stateDir,
+					bytes: M4A_BYTES,
+					preference: "handy",
+					deps: {
+						env: { PI_BOT_HANDY_MODEL: "m" },
+						homeDir: "/Users/u",
+						platform: "darwin",
+						exists: (p) => present.has(p),
+						which: () => undefined,
+						execFile: async (file) => {
+							if (file === "/usr/bin/afconvert") {
+								throw new Error("Error: ExtAudioFileOpenURL failed ('wht?')");
+							}
+							throw new Error("should not reach handy");
+						},
+					},
+				}),
+			(err: unknown) =>
+				err instanceof VoiceError &&
+				err.code === "unavailable" &&
+				/afconvert/i.test(err.message) &&
+				/ffmpeg/i.test(err.message) &&
+				/16 kHz mono WAV/i.test(err.message),
+		);
+
+		// 8. Handy process failure cleans up temp dir and prefers stderr details when present.
 		let failedWav = "";
 		await assert.rejects(
 			() =>
@@ -643,11 +672,17 @@ test("transcribeAudio: Handy uses 0600 temp files, parses JSON, converts audio v
 						which: () => undefined,
 						execFile: async (_file, args) => {
 							failedWav = args[1] ?? "";
-							throw new Error("handy exited 1");
+							const err = Object.assign(new Error("Command failed: /Applications/Handy..."), {
+								stderr: "model failed to load",
+							});
+							throw err;
 						},
 					},
 				}),
-			(err: unknown) => err instanceof VoiceError && err.code === "upstream",
+			(err: unknown) =>
+				err instanceof VoiceError &&
+				err.code === "upstream" &&
+				/model failed to load/.test(err.message),
 		);
 		assert.ok(failedWav);
 		assert.equal(existsSync(path.dirname(failedWav)), false, "temp dir removed after Handy error");
