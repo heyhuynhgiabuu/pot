@@ -83,7 +83,7 @@ export function requestLine(
 	card: Pick<ApprovalInfo, "method" | "host" | "pathPreview"> & Partial<Pick<ApprovalInfo, "kind">>,
 ): string {
 	const { kind, method, host, pathPreview } = card;
-	if (kind === "computer") return `${method}: ${pathPreview}`;
+	if (kind === "computer") return pathPreview ? `${method}: ${pathPreview}` : method;
 	if (kind === "tool")
 		return pathPreview ? `${host}: ${method} ${pathPreview}` : `${host}: ${method}`;
 	if (kind === "web") {

@@ -248,6 +248,7 @@
 .perm-request-toggle {
 	display: flex;
 	align-items: center;
+	justify-content: flex-start;
 	width: 100%;
 	min-width: 0;
 	padding: 0;

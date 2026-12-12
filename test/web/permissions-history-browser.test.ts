@@ -134,6 +134,18 @@ void (async () => {
 		note("nextDisabledP3=" + Boolean(nextBtn()?.disabled));
 		note("focusPreserved=" + (await wait(() => document.activeElement?.tagName === "UL")));
 
+		// Previous page works (Page 3 -> Page 2)
+		prevBtn()?.click();
+		await wait(() => document.querySelector("#perm-history .perm-page-status")?.textContent === "Page 2 of 3");
+		note("prevToPage2=" + (document.querySelector("#perm-history .perm-page-status")?.textContent === "Page 2 of 3"));
+
+		// Closing and reopening History unmounts Log and resets to Page 1
+		document.querySelector("#perm-history > summary")?.click();
+		await wait(() => document.querySelector("#perm-history .perm-page-status") === null);
+		document.querySelector("#perm-history > summary")?.click();
+		await wait(() => document.querySelector("#perm-history .perm-page-status")?.textContent === "Page 1 of 3");
+		note("reopenResetsP1=" + (document.querySelector("#perm-history .perm-page-status")?.textContent === "Page 1 of 3"));
+
 		// Switch bot to Scout (3 items) -> pager hides and rule stays collapsed
 		document.querySelector("#perm-history .perm-pick .perm-mode-btn")?.click();
 		await wait(() => document.querySelectorAll('[role="menuitemradio"]').length === 2);
@@ -196,6 +208,8 @@ test("Permissions mounts: lazy History pagination, How it works open persistence
 		assert.match(report, /page3Count=5/);
 		assert.match(report, /nextDisabledP3=true/);
 		assert.match(report, /focusPreserved=true/);
+		assert.match(report, /prevToPage2=true/);
+		assert.match(report, /reopenResetsP1=true/);
 		assert.match(report, /scoutNoPager=true/);
 		assert.match(report, /ruleStayedCollapsed=true/);
 	} finally {
