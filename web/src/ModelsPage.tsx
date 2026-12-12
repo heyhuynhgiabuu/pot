@@ -12,7 +12,7 @@ import {
 	UnauthorizedError,
 } from "./api.ts";
 import { tr, trPlural } from "./i18n.ts";
-import { Icon, ProviderMark } from "./icons.tsx";
+import { Icon } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
 import { DefaultModel } from "./ModelSelect.tsx";
 import {
@@ -25,6 +25,7 @@ import {
 	subscriptionChoiceLabel,
 } from "./model-providers.ts";
 import { useLoad } from "./Panels.tsx";
+import { ProviderMark } from "./ProviderMark.tsx";
 import { WebSearchGroup } from "./WebSearchRow.tsx";
 
 export const POLL_MS = 1500;
@@ -432,7 +433,7 @@ export function ConnectedAccounts(props: {
 						<li key={provider.id} className="model-account-row">
 							<div className="model-account-main">
 								<span className="provider-mark" aria-hidden="true">
-									<ProviderMark id={provider.id} size={16} />
+									<ProviderMark id={provider.id} name={provider.displayName} size={16} />
 								</span>
 								<span className="model-account-name">{provider.displayName}</span>
 								{provider.activeMethod ? (
@@ -509,7 +510,7 @@ export function AddAccountSection(props: {
 						<li key={provider.id} className="provider-tile-item">
 							<button type="button" className="provider-tile" onClick={() => onPick(provider)}>
 								<span className="provider-mark" aria-hidden="true">
-									<ProviderMark id={provider.id} size={20} />
+									<ProviderMark id={provider.id} name={provider.displayName} size={20} />
 								</span>
 								<span className="provider-tile-text">
 									<span className="provider-tile-name">{provider.displayName}</span>
@@ -608,7 +609,7 @@ export function MoreProvidersModal(props: {
 						<li key={provider.id}>
 							<button type="button" className="more-provider-row" onClick={() => onPick(provider)}>
 								<span className="provider-mark" aria-hidden="true">
-									<ProviderMark id={provider.id} size={16} />
+									<ProviderMark id={provider.id} name={provider.displayName} size={16} />
 								</span>
 								<span className="provider-tile-text">
 									<span className="provider-tile-name">{provider.displayName}</span>
@@ -926,7 +927,7 @@ export function ImportPiAuthModal(props: {
 												disabled={importing}
 											/>
 											<span className="provider-mark" aria-hidden="true">
-												<ProviderMark id={item.providerId} size={16} />
+												<ProviderMark id={item.providerId} name={item.providerLabel} size={16} />
 											</span>
 											<span className="import-pi-name">{item.providerLabel}</span>
 										</label>
@@ -969,7 +970,7 @@ export function ImportPiAuthModal(props: {
 									<li key={item.providerId} className="import-pi-row">
 										<span className="import-pi-main">
 											<span className="provider-mark" aria-hidden="true">
-												<ProviderMark id={item.providerId} size={16} />
+												<ProviderMark id={item.providerId} name={item.providerLabel} size={16} />
 											</span>
 											<span className="import-pi-name">{item.providerLabel}</span>
 										</span>
@@ -999,7 +1000,7 @@ export function ImportPiAuthModal(props: {
 								<li key={item.providerId} className="import-pi-row">
 									<span className="import-pi-main">
 										<span className="provider-mark" aria-hidden="true">
-											<ProviderMark id={item.providerId} size={16} />
+											<ProviderMark id={item.providerId} name={item.providerLabel} size={16} />
 										</span>
 										<span className="import-pi-name">{item.providerLabel}</span>
 									</span>

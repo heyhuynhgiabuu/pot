@@ -149,6 +149,55 @@
 	place-items: center;
 }
 
+.provider-logo {
+	display: block;
+}
+
+.provider-badge {
+	width: 100%;
+	height: 100%;
+	border-radius: inherit;
+	display: inline-grid;
+	place-items: center;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	line-height: 1;
+	color: var(--markup-white);
+}
+
+.provider-badge[data-tone="0"] {
+	background: var(--av-0);
+}
+
+.provider-badge[data-tone="1"] {
+	background: var(--av-1);
+}
+
+.provider-badge[data-tone="2"] {
+	background: var(--av-2);
+}
+
+.provider-badge[data-tone="3"] {
+	background: var(--av-3);
+}
+
+.provider-badge[data-tone="4"] {
+	background: var(--av-4);
+}
+
+.provider-badge[data-tone="5"] {
+	background: var(--av-5);
+}
+
+.provider-badge[data-tone="6"] {
+	background: var(--av-6);
+}
+
+.provider-badge[data-tone="7"] {
+	background: var(--av-7);
+}
+
 .provider-tile-text {
 	flex: 1;
 	min-width: 0;
