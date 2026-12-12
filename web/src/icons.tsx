@@ -5,7 +5,7 @@
 // eye colour as the one custom property, `--blob-dot`, for app.css's third waiting dot).
 import { type CSSProperties, createContext, useContext } from "react";
 import type { ConnectorPresetIcon } from "../../src/shared/connector-presets.ts";
-import { APP_LOGOS, type PopularProviderLogoId, PROVIDER_LOGOS } from "./app-logos.ts";
+import { APP_LOGOS } from "./app-logos.ts";
 import {
 	type AvatarSize,
 	type AvatarState,
@@ -330,28 +330,6 @@ export function StepIcon({
 			{glyph.fill?.map((d) => (
 				<path key={d} d={d} fill="currentColor" stroke="none" />
 			))}
-		</svg>
-	);
-}
-
-function isPopularLogoId(id: string): id is PopularProviderLogoId {
-	return Object.hasOwn(PROVIDER_LOGOS, id);
-}
-
-/** Monochrome inline brand mark for a model provider, falling back to the local globe icon for others. */
-export function ProviderMark({ id, size = 16 }: { id: string; size?: 16 | 20 }) {
-	const logo = isPopularLogoId(id) ? PROVIDER_LOGOS[id] : undefined;
-	if (!logo) return <Icon name="globe" size={size} />;
-	return (
-		<svg
-			className="provider-logo"
-			viewBox="0 0 24 24"
-			width={size}
-			height={size}
-			fill={logo.fill}
-			aria-hidden="true"
-		>
-			<path d={logo.path} />
 		</svg>
 	);
 }
