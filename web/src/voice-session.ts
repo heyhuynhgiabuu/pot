@@ -64,12 +64,30 @@ type MediaRecorderCtor = {
 	isTypeSupported?: (mime: string) => boolean;
 };
 
+type AudioBufferLike = {
+	readonly sampleRate: number;
+	readonly length: number;
+	readonly numberOfChannels: number;
+	getChannelData(channel: number): Float32Array;
+};
+
+type AudioContextLike = {
+	decodeAudioData(data: ArrayBuffer): Promise<AudioBufferLike>;
+	close(): Promise<void>;
+};
+
+type AudioContextCtor = new () => AudioContextLike;
+
 type BrowserVoiceGlobals = {
 	window?: {
 		isSecureContext?: boolean;
 		SpeechRecognition?: SpeechRecognitionCtor;
 		webkitSpeechRecognition?: SpeechRecognitionCtor;
+		AudioContext?: AudioContextCtor;
+		webkitAudioContext?: AudioContextCtor;
 	};
+	AudioContext?: AudioContextCtor;
+	webkitAudioContext?: AudioContextCtor;
 	MediaRecorder?: MediaRecorderCtor;
 	navigator?: {
 		mediaDevices?: {
@@ -94,15 +112,125 @@ function getMediaRecorder(): MediaRecorderCtor | undefined {
 	return g.MediaRecorder;
 }
 
-function pickRecorderMime(Ctor: MediaRecorderCtor, preferMp4 = false): string | undefined {
+function pickRecorderMime(Ctor: MediaRecorderCtor): string | undefined {
 	if (typeof Ctor.isTypeSupported !== "function") return undefined;
-	const candidates = preferMp4
-		? ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
-		: ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
-	for (const candidate of candidates) {
+	for (const candidate of [
+		"audio/webm;codecs=opus",
+		"audio/webm",
+		"audio/mp4",
+		"audio/ogg;codecs=opus",
+	]) {
 		if (Ctor.isTypeSupported(candidate)) return candidate;
 	}
 	return undefined;
+}
+
+function writeAscii(view: DataView, offset: number, text: string): void {
+	for (let i = 0; i < text.length; i += 1) {
+		view.setUint8(offset + i, text.charCodeAt(i));
+	}
+}
+
+function downsampleToMonoFloat32(
+	samples: Float32Array,
+	inputRate: number,
+	targetRate: number,
+): Float32Array {
+	if (samples.length === 0 || inputRate <= 0 || targetRate <= 0) return new Float32Array(0);
+	if (inputRate === targetRate) return samples;
+	const ratio = inputRate / targetRate;
+	const outLen = Math.max(1, Math.floor(samples.length / ratio));
+	const cutoff = Math.min(0.45 * targetRate, 0.45 * inputRate);
+	const rc = 1 / (2 * Math.PI * cutoff);
+	const dt = 1 / inputRate;
+	const alpha = dt / (rc + dt);
+	const filtered = new Float32Array(samples.length);
+	let prev = samples[0] ?? 0;
+	filtered[0] = prev;
+	for (let i = 1; i < samples.length; i += 1) {
+		prev += alpha * ((samples[i] ?? 0) - prev);
+		filtered[i] = prev;
+	}
+	const out = new Float32Array(outLen);
+	for (let i = 0; i < outLen; i += 1) {
+		const pos = i * ratio;
+		const idx = Math.floor(pos);
+		const frac = pos - idx;
+		const a = filtered[idx] ?? 0;
+		const b = filtered[Math.min(idx + 1, filtered.length - 1)] ?? a;
+		out[i] = a + frac * (b - a);
+	}
+	return out;
+}
+
+/** Encode mono Float32 PCM samples (resampled to `targetRate`, default 16 kHz) as a 16-bit PCM WAV Blob. */
+export function encodePcm16Wav(
+	samples: Float32Array,
+	inputRate: number,
+	targetRate = 16_000,
+): Blob {
+	const resampled = downsampleToMonoFloat32(samples, inputRate, targetRate);
+	const dataSize = resampled.length * 2;
+	const buffer = new ArrayBuffer(44 + dataSize);
+	const view = new DataView(buffer);
+	writeAscii(view, 0, "RIFF");
+	view.setUint32(4, 36 + dataSize, true);
+	writeAscii(view, 8, "WAVE");
+	writeAscii(view, 12, "fmt ");
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, 1, true);
+	view.setUint32(24, targetRate, true);
+	view.setUint32(28, targetRate * 2, true);
+	view.setUint16(32, 2, true);
+	view.setUint16(34, 16, true);
+	writeAscii(view, 36, "data");
+	view.setUint32(40, dataSize, true);
+	for (let i = 0; i < resampled.length; i += 1) {
+		const clamped = Math.max(-1, Math.min(1, resampled[i] ?? 0));
+		const pcm = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+		view.setInt16(44 + i * 2, pcm, true);
+	}
+	return new Blob([buffer], { type: "audio/wav" });
+}
+
+function mixAudioBufferToMono(audioBuffer: AudioBufferLike): Float32Array {
+	const channels = audioBuffer.numberOfChannels;
+	const length = audioBuffer.length;
+	if (channels <= 0 || length <= 0) return new Float32Array(0);
+	if (channels === 1) return audioBuffer.getChannelData(0);
+	const mono = new Float32Array(length);
+	for (let ch = 0; ch < channels; ch += 1) {
+		const data = audioBuffer.getChannelData(ch);
+		for (let i = 0; i < length; i += 1) {
+			mono[i] = (mono[i] ?? 0) + (data[i] ?? 0) / channels;
+		}
+	}
+	return mono;
+}
+
+/** Decode a recorded browser audio Blob and re-encode it to 16 kHz mono PCM WAV (returns `undefined` on fallback). */
+export async function convertBlobToWav16kMono(blob: Blob): Promise<Blob | undefined> {
+	const g = browserGlobals();
+	const Ctor =
+		g.AudioContext ??
+		g.webkitAudioContext ??
+		g.window?.AudioContext ??
+		g.window?.webkitAudioContext;
+	if (!Ctor) return undefined;
+	let audioCtx: AudioContextLike | undefined;
+	try {
+		audioCtx = new Ctor();
+		const encoded = await blob.arrayBuffer();
+		const decoded = await audioCtx.decodeAudioData(encoded);
+		const mono = mixAudioBufferToMono(decoded);
+		if (mono.length === 0 || decoded.sampleRate <= 0) return undefined;
+		return encodePcm16Wav(mono, decoded.sampleRate, 16_000);
+	} catch {
+		return undefined;
+	} finally {
+		await audioCtx?.close().catch(() => {});
+	}
 }
 
 const DEFAULT_STOP_TIMEOUT_MS = 1_500;
@@ -199,15 +327,14 @@ export async function startVoiceSession(options: {
 		isSafari: safari,
 	});
 
-	const preferMp4 =
-		status?.engine === "handy" ||
-		(status?.engine === "auto" && status.available[0]?.id === "handy");
+	const activeEngine = status?.engine === "auto" ? status.available[0]?.id : status?.engine;
+	const preferWav = activeEngine === "handy" || activeEngine === "whisper-cli";
 	if (mode === "server" && RecorderCtor) {
 		return startServerMemoSession({
 			...options,
 			RecorderCtor,
 			lang,
-			preferMp4,
+			preferWav,
 		});
 	}
 	// Wait for any pre-acquired getUserMedia tracks to stop before starting SpeechRecognition so OS mic capture never collides.
@@ -379,7 +506,7 @@ async function startServerMemoSession(options: {
 	draft: string;
 	caret: number;
 	lang: ReturnType<typeof loadVoiceLang>;
-	preferMp4?: boolean;
+	preferWav?: boolean;
 	streamPromise?: Promise<MediaStreamLike>;
 	signal?: AbortSignal;
 	stopTimeoutMs?: number;
@@ -435,7 +562,7 @@ async function startServerMemoSession(options: {
 	}
 
 	const chunks: Blob[] = [];
-	const mimeType = pickRecorderMime(options.RecorderCtor, options.preferMp4);
+	const mimeType = pickRecorderMime(options.RecorderCtor);
 	let recorder: MediaRecorderLike;
 	try {
 		recorder = mimeType
@@ -517,25 +644,33 @@ async function startServerMemoSession(options: {
 		}
 		const blob = new Blob(chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
 		options.onState("transcribing");
-		void api
-			.transcribeVoice(blob, { lang: options.lang, signal: transcribeAbort.signal })
-			.then((res) => {
+		void (async () => {
+			try {
+				let uploadBlob = blob;
+				if (options.preferWav) {
+					const wav = await convertBlobToWav16kMono(blob);
+					if (cancelled || options.signal?.aborted) return;
+					if (wav) uploadBlob = wav;
+				}
+				const res = await api.transcribeVoice(uploadBlob, {
+					lang: options.lang,
+					signal: transcribeAbort.signal,
+				});
 				if (cancelled || options.signal?.aborted) return;
 				const spoken = res.text.trim();
 				if (spoken) {
 					const next = insertTranscript(options.draft, options.caret, spoken);
 					options.onUpdate(next.text, next.caret);
 				}
-			})
-			.catch((cause) => {
+			} catch (cause) {
 				if (cancelled || options.signal?.aborted) return;
 				if (cause instanceof UnauthorizedError) options.onUnauthorized();
 				else options.onError(cause instanceof Error ? cause.message : String(cause));
-			})
-			.finally(() => {
+			} finally {
 				cleanupSignal();
 				if (!cancelled && !options.signal?.aborted) options.onState("idle");
-			});
+			}
+		})();
 	};
 
 	recorder.ondataavailable = (event) => {

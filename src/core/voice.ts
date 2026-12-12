@@ -797,13 +797,23 @@ async function convertToWav16kMono(
 			which("afconvert") ??
 			(platform === "darwin" && exists("/usr/bin/afconvert") ? "/usr/bin/afconvert" : undefined);
 		if (afconvert) {
-			await runExec(
-				afconvert,
-				["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", rawFile, wavFile],
-				deps,
-			);
-			chmodSync(wavFile, 0o600);
-			return wavFile;
+			try {
+				await runExec(
+					afconvert,
+					["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", rawFile, wavFile],
+					deps,
+				);
+				chmodSync(wavFile, 0o600);
+				return wavFile;
+			} catch {
+				if (requireWav) {
+					throw new VoiceError(
+						"unavailable",
+						"Could not convert audio for Handy with afconvert. Install ffmpeg (for example `brew install ffmpeg`) or send 16 kHz mono WAV.",
+					);
+				}
+				return rawFile;
+			}
 		}
 	}
 
@@ -889,9 +899,17 @@ async function transcribeWithLocalBinary(options: {
 		return { text: stdout.trim(), model: "hex" };
 	} catch (error) {
 		if (error instanceof VoiceError) throw error;
+		const stderr =
+			typeof error === "object" &&
+			error !== null &&
+			"stderr" in error &&
+			typeof (error as { stderr?: unknown }).stderr === "string"
+				? (error as { stderr: string }).stderr.trim()
+				: "";
+		const detail = stderr || (error instanceof Error ? error.message : String(error));
 		throw new VoiceError(
 			"upstream",
-			`Local transcription (${options.engine}) failed: ${sanitizeError(error instanceof Error ? error.message : String(error))}`,
+			`Local transcription (${options.engine}) failed: ${sanitizeError(detail)}`,
 		);
 	} finally {
 		rmSync(tempDir, { recursive: true, force: true });

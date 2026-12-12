@@ -26,6 +26,8 @@ import {
 	normalizeAudioLevel,
 } from "../../web/src/voice-live-audio.ts";
 import {
+	convertBlobToWav16kMono,
+	encodePcm16Wav,
 	selectVoiceMode,
 	startVoiceSession,
 	type VoiceSessionState,
@@ -1235,21 +1237,55 @@ test("resolveVoiceToggleAction, minDurationMs short-tap cancel, and api voiceSta
 	}
 });
 
-test("startVoiceSession prefers audio/mp4 over audio/webm when Handy engine is active", async () => {
+test("encodePcm16Wav produces valid 16 kHz mono 16-bit PCM RIFF/WAVE bytes", async () => {
+	// 4800 samples at 48 kHz (0.1s) -> 1600 samples at 16 kHz (3200 data bytes + 44 header bytes).
+	const samples = new Float32Array(4_800);
+	for (let i = 0; i < samples.length; i += 1) {
+		samples[i] = Math.sin((2 * Math.PI * 440 * i) / 48_000) * 0.5;
+	}
+	const wav = encodePcm16Wav(samples, 48_000);
+	assert.equal(wav.type, "audio/wav");
+	const buf = await wav.arrayBuffer();
+	assert.equal(buf.byteLength, 44 + 1_600 * 2);
+	const view = new DataView(buf);
+	const ascii = (offset: number, len: number) => Buffer.from(buf, offset, len).toString("latin1");
+	assert.equal(ascii(0, 4), "RIFF");
+	assert.equal(view.getUint32(4, true), 36 + 3_200);
+	assert.equal(ascii(8, 4), "WAVE");
+	assert.equal(ascii(12, 4), "fmt ");
+	assert.equal(view.getUint32(16, true), 16);
+	assert.equal(view.getUint16(20, true), 1); // PCM
+	assert.equal(view.getUint16(22, true), 1); // Mono
+	assert.equal(view.getUint32(24, true), 16_000);
+	assert.equal(view.getUint16(34, true), 16); // 16-bit
+	assert.equal(ascii(36, 4), "data");
+	assert.equal(view.getUint32(40, true), 3_200);
+
+	const emptyWav = encodePcm16Wav(new Float32Array(0), 48_000);
+	assert.equal(emptyWav.size, 44);
+});
+
+test("startVoiceSession encodes 16 kHz mono WAV client-side when Handy is active, cancels cleanly during decode, and falls back if decode fails", async () => {
 	const g = globalThis as Record<string, unknown>;
 	const prevWindow = g.window;
 	const prevRecorder = g.MediaRecorder;
 	const prevNav = g.navigator;
+	const prevFetch = g.fetch;
+	const prevAudioCtx = g.AudioContext;
 	try {
 		let startedMime: string | undefined;
+		let uploadedType = "";
+		let uploadedPrefix = "";
+		let uploadedByteLen = 0;
+		let audioCtxClosed = 0;
 		class DualMimeRecorder {
 			static isTypeSupported = (mime: string) =>
 				mime === "audio/webm;codecs=opus" || mime === "audio/mp4";
 			state = "inactive";
 			mimeType = "";
-			ondataavailable = null;
-			onerror = null;
-			onstop = null;
+			ondataavailable: ((e: { data?: Blob }) => void) | null = null;
+			onerror: (() => void) | null = null;
+			onstop: (() => void) | null = null;
 			constructor(_stream: unknown, opts?: { mimeType?: string }) {
 				startedMime = opts?.mimeType;
 				this.mimeType = opts?.mimeType ?? "";
@@ -1259,10 +1295,46 @@ test("startVoiceSession prefers audio/mp4 over audio/webm when Handy engine is a
 			}
 			stop() {
 				this.state = "inactive";
+				this.ondataavailable?.({
+					data: new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])], { type: "audio/webm" }),
+				});
+				this.onstop?.();
 			}
 		}
+
+		class FakeAudioContext {
+			async decodeAudioData() {
+				const ch0 = new Float32Array(4_800).fill(0.25);
+				const ch1 = new Float32Array(4_800).fill(-0.25);
+				return {
+					sampleRate: 48_000,
+					length: 4_800,
+					numberOfChannels: 2,
+					getChannelData: (ch: number) => (ch === 0 ? ch0 : ch1),
+				};
+			}
+			async close() {
+				audioCtxClosed += 1;
+			}
+		}
+
+		let fetchCalls = 0;
+		g.fetch = (async (_url: unknown, init?: RequestInit) => {
+			fetchCalls += 1;
+			const blob = init?.body as Blob;
+			uploadedType = blob.type;
+			const bytes = new Uint8Array(await blob.arrayBuffer());
+			uploadedByteLen = bytes.byteLength;
+			uploadedPrefix = Buffer.from(bytes.slice(0, 4)).toString("latin1");
+			return new Response(JSON.stringify({ text: "Xin chào WAV", engine: "handy" }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		}) as typeof globalThis.fetch;
+
 		g.window = { isSecureContext: true };
 		g.MediaRecorder = DualMimeRecorder;
+		g.AudioContext = FakeAudioContext;
 		Object.defineProperty(globalThis, "navigator", {
 			configurable: true,
 			value: {
@@ -1272,31 +1344,9 @@ test("startVoiceSession prefers audio/mp4 over audio/webm when Handy engine is a
 			},
 		});
 
-		const handle = await startVoiceSession({
-			draft: "",
-			caret: 0,
-			status: {
-				engine: "handy",
-				available: [
-					{
-						id: "handy",
-						label: "Handy local (cohere-transcribe-2.0)",
-						kind: "local",
-						model: "cohere-transcribe-2.0",
-					},
-				],
-				recommended: "handy",
-				maxBytes: 1024,
-			},
-			onUpdate: () => {},
-			onState: () => {},
-			onError: () => {},
-			onUnauthorized: () => {},
-		});
-		assert.equal(startedMime, "audio/mp4");
-		handle.cancel();
-
-		startedMime = undefined;
+		// 1. Auto with Handy first keeps native WebM recording on Chrome and uploads converted WAV.
+		const updates: string[] = [];
+		const doneStates: VoiceSessionState[] = [];
 		const autoHandle = await startVoiceSession({
 			draft: "",
 			caret: 0,
@@ -1313,13 +1363,87 @@ test("startVoiceSession prefers audio/mp4 over audio/webm when Handy engine is a
 				recommended: "handy",
 				maxBytes: 1024,
 			},
-			onUpdate: () => {},
-			onState: () => {},
-			onError: () => {},
+			onUpdate: (text) => updates.push(text),
+			onState: (s) => doneStates.push(s),
+			onError: (msg) => assert.fail(`unexpected error: ${msg}`),
 			onUnauthorized: () => {},
 		});
-		assert.equal(startedMime, "audio/mp4");
-		autoHandle.cancel();
+		assert.equal(startedMime, "audio/webm;codecs=opus");
+		autoHandle.stop();
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(fetchCalls, 1);
+		assert.equal(uploadedType, "audio/wav");
+		assert.equal(uploadedPrefix, "RIFF");
+		assert.equal(uploadedByteLen, 44 + 1_600 * 2);
+		assert.equal(audioCtxClosed, 1);
+		assert.deepEqual(updates, ["Xin chào WAV"]);
+		assert.deepEqual(doneStates, ["recording", "transcribing", "idle"]);
+
+		// 2. Abort while AudioContext.decodeAudioData is pending skips fetch cleanly.
+		let resolveDecode!: (buf: unknown) => void;
+		g.AudioContext = class PendingAudioContext {
+			decodeAudioData() {
+				return new Promise((resolve) => {
+					resolveDecode = resolve;
+				});
+			}
+			async close() {
+				audioCtxClosed += 1;
+			}
+		};
+		fetchCalls = 0;
+		const cancelHandle = await startVoiceSession({
+			draft: "keep",
+			caret: 4,
+			status: {
+				engine: "handy",
+				available: [
+					{
+						id: "handy",
+						label: "Handy local (cohere-transcribe-2.0)",
+						kind: "local",
+						model: "cohere-transcribe-2.0",
+					},
+				],
+				recommended: "handy",
+				maxBytes: 1024,
+			},
+			onUpdate: () => assert.fail("cancelled decode must not update composer"),
+			onState: () => {},
+			onError: (msg) => assert.fail(`cancelled decode must not error: ${msg}`),
+			onUnauthorized: () => {},
+		});
+		cancelHandle.stop();
+		for (let i = 0; i < 20 && !resolveDecode; i += 1) {
+			await new Promise((r) => setTimeout(r, 5));
+		}
+		assert.ok(resolveDecode, "decodeAudioData should start before cancel");
+		cancelHandle.cancel();
+		resolveDecode({
+			sampleRate: 16_000,
+			length: 100,
+			numberOfChannels: 1,
+			getChannelData: () => new Float32Array(100),
+		});
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(fetchCalls, 0, "cancelled decode must never upload audio");
+
+		// 3. convertBlobToWav16kMono returns undefined when decode fails or AudioContext is missing.
+		g.AudioContext = class FailingAudioContext {
+			async decodeAudioData() {
+				throw new Error("corrupt audio");
+			}
+			async close() {}
+		};
+		assert.equal(
+			await convertBlobToWav16kMono(new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" })),
+			undefined,
+		);
+		delete g.AudioContext;
+		assert.equal(
+			await convertBlobToWav16kMono(new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" })),
+			undefined,
+		);
 	} finally {
 		if (prevWindow === undefined) delete g.window;
 		else g.window = prevWindow;
@@ -1328,5 +1452,9 @@ test("startVoiceSession prefers audio/mp4 over audio/webm when Handy engine is a
 		if (prevNav !== undefined) {
 			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
 		}
+		if (prevFetch === undefined) delete g.fetch;
+		else g.fetch = prevFetch;
+		if (prevAudioCtx === undefined) delete g.AudioContext;
+		else g.AudioContext = prevAudioCtx;
 	}
 });
