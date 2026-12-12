@@ -102,10 +102,7 @@ export async function createCustomProviderApi(
 	const { store, models, credentials } = needDeps(deps);
 	try {
 		const { config, apiKey } = validateCustomProviderInput(body);
-		if (store.get(config.id)) {
-			throw new HttpError(409, `custom provider "${config.id}" already exists`);
-		}
-		await store.upsert(config);
+		await store.upsert(config, { createOnly: true });
 		if (apiKey !== undefined) {
 			await credentials.modify(config.id, async () => ({ type: "api_key", key: apiKey }));
 		}

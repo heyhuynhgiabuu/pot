@@ -659,6 +659,11 @@
 	cursor: pointer;
 }
 
+.custom-provider-reasoning {
+	flex: none;
+	white-space: nowrap;
+}
+
 .custom-provider-models-block {
 	display: flex;
 	flex-direction: column;

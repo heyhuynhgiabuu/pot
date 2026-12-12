@@ -224,7 +224,7 @@ export function CustomProviderModal(props: {
 					className="ghost icon-btn"
 					aria-label={tr("Close")}
 					onClick={onClose}
-					disabled={saving}
+					disabled={saving || discovering}
 				>
 					<Icon name="x" />
 				</button>
@@ -274,7 +274,7 @@ export function CustomProviderModal(props: {
 							type="text"
 							required
 							readOnly={isEdit}
-							pattern="^[a-z][a-z0-9-]{0,31}$"
+							pattern="[a-z][a-z0-9\-]{0,31}"
 							maxLength={32}
 							placeholder="ollama"
 							value={id}
@@ -411,7 +411,7 @@ export function CustomProviderModal(props: {
 					)}
 				</div>
 				<div className="tile-actions">
-					<button type="button" onClick={onClose} disabled={saving}>
+					<button type="button" onClick={onClose} disabled={saving || discovering}>
 						{tr("Cancel")}
 					</button>
 					<button

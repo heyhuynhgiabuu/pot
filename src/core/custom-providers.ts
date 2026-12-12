@@ -128,26 +128,22 @@ export function isBlockedCustomProviderIp(rawIp: string): boolean {
 		const embeddedV4 = ((groups[6] ?? 0) << 16) | (groups[7] ?? 0);
 		return embeddedV4 === 0 ? true : isBlockedIpv4(embeddedV4 >>> 0);
 	}
-	// IPv4-mapped (::ffff:0:0/96)
+	// IPv4-mapped (::ffff:0:0/96) and IPv4-translated (::ffff:0:0:0/96)
 	if (
 		groups[0] === 0 &&
 		groups[1] === 0 &&
 		groups[2] === 0 &&
 		groups[3] === 0 &&
-		groups[4] === 0 &&
-		groups[5] === 0xffff
+		((groups[4] === 0 && groups[5] === 0xffff) || (groups[4] === 0xffff && groups[5] === 0))
 	) {
 		const embeddedV4 = ((groups[6] ?? 0) << 16) | (groups[7] ?? 0);
 		return isBlockedIpv4(embeddedV4 >>> 0);
 	}
-	// NAT64 well-known prefix (64:ff9b::/96)
+	// NAT64 well-known prefix (64:ff9b::/96) and local-use NAT64 (64:ff9b:1::/48)
 	if (
 		groups[0] === 0x0064 &&
 		groups[1] === 0xff9b &&
-		groups[2] === 0 &&
-		groups[3] === 0 &&
-		groups[4] === 0 &&
-		groups[5] === 0
+		((groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) || groups[2] === 1)
 	) {
 		const embeddedV4 = ((groups[6] ?? 0) << 16) | (groups[7] ?? 0);
 		return isBlockedIpv4(embeddedV4 >>> 0);
@@ -245,10 +241,16 @@ export class CustomProviderStore {
 	}
 
 	/** Insert or update one custom provider atomically (dir 0700, file 0600). */
-	upsert(config: CustomProviderConfig): Promise<CustomProviderConfig> {
+	upsert(
+		config: CustomProviderConfig,
+		options: { createOnly?: boolean } = {},
+	): Promise<CustomProviderConfig> {
 		return this.#exclusive(() => {
 			const current = this.#readForWrite();
 			const index = current.findIndex((item) => item.id === config.id);
+			if (options.createOnly && index !== -1) {
+				throw new CustomProviderError(409, `custom provider "${config.id}" already exists`);
+			}
 			if (index === -1 && current.length >= CUSTOM_PROVIDER_MAX) {
 				throw new CustomProviderError(
 					400,
@@ -362,6 +364,12 @@ export async function discoverCustomProviderModels(
 			: undefined;
 	if (apiKey !== undefined && (apiKey.length > KEY_MAX_CHARS || hasControlChars(apiKey))) {
 		throw new CustomProviderError(400, "invalid API key format");
+	}
+	if (api === "anthropic-messages" && apiKey?.includes("sk-ant-oat")) {
+		throw new CustomProviderError(
+			400,
+			'"apiKey" cannot use a Claude OAuth token on a custom provider',
+		);
 	}
 	const targetUrl = new URL(
 		api === "anthropic-messages" ? `${baseUrl}/v1/models` : `${baseUrl}/models`,
@@ -682,8 +690,8 @@ function fetchPinnedJson(
 					}
 				},
 				servername:
-					isHttps && net.isIP(stripIpv6Brackets(targetUrl.hostname)) === 0
-						? targetUrl.hostname
+					isHttps && net.isIP(stripIpv6Brackets(targetUrl.hostname.replace(/\.+$/, ""))) === 0
+						? targetUrl.hostname.replace(/\.+$/, "")
 						: undefined,
 				agent: false,
 			},
