@@ -175,6 +175,19 @@ function StartOver(props: { slug: string; name: string; onUnauthorized: () => vo
 	);
 }
 
+function WebAccessRow() {
+	return (
+		<div className="role-row" id="web-access">
+			<h4>{tr("Web search & browser")}</h4>
+			<p className="quiet">
+				{tr(
+					"Public web search & reading: Enabled (safe mode). Opens links you share or from search results; asks before unfamiliar links or submitting forms.",
+				)}
+			</p>
+		</div>
+	);
+}
+
 /** Delete, inside the Danger zone: not for the main bot (the server refuses it too); disabled while the bot works. */
 function Delete(props: {
 	bot: BotInfo;
@@ -367,6 +380,7 @@ export function BotPage(props: {
 			/>
 			<Card id="safety" title={tr("Safety")}>
 				<ComputerRow bot={bot} busy={busy} onChanged={onChanged} onUnauthorized={onUnauthorized} />
+				<WebAccessRow />
 				<SitesSection
 					bot={bot}
 					botName={name}

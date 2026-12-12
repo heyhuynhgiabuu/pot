@@ -703,7 +703,7 @@ test("vocabulary: Simple-mode views (app, sidebar, chat in every state, Settings
 		const blocked = readable(views["chat (blocked website, running)"] as string);
 		assert.match(
 			blocked,
-			/isn't allowed to open blocked\.example\. Add it under Websites it may open\. Edit websites/,
+			/isn't allowed to reach blocked\.example from commands\. Add it under Websites scripts & commands may reach\. Edit websites/,
 		);
 		// M3: one persistent sr-only live region carries the working phrase (StatusRow itself announces nothing).
 		assert.match(
@@ -1564,7 +1564,8 @@ test("bot page (SSR): About, Notifications, Model, Routines, Memory, Connected a
 			"the role row has an Edit button, closed to start with",
 		);
 		assert.doesNotMatch(html, /<textarea/, "the editor only opens after Edit");
-		assert.match(html, /Websites it may open/);
+		assert.match(html, /Web search &amp; browser/);
+		assert.match(html, /Websites scripts &amp; commands may reach/);
 		assert.match(html, /<h2 id="danger-title">Danger zone<\/h2>/);
 		assert.match(html, /<h4>Start over<\/h4>/);
 		assert.match(html, /<button type="button" class="danger-ghost">Start over…<\/button>/);
@@ -1795,7 +1796,11 @@ test("new bot dialog (SSR): a dialog with the preview, Name your bot, shapes, co
 		assert.doesNotMatch(html, /<textarea/, "no role textarea");
 		assert.doesNotMatch(html, /new-bot-role|What should it do/);
 		assert.doesNotMatch(html, /chip-button|data-role|data-name|starters/, "no preset chips");
-		assert.doesNotMatch(html, /Websites it may open|class="radio"|class="radios"/, "no websites");
+		assert.doesNotMatch(
+			html,
+			/Websites scripts &amp; commands may reach|class="radio"|class="radios"/,
+			"no websites",
+		);
 		assert.equal(
 			[...html.matchAll(/<input type="radio"/g)].length,
 			24,
