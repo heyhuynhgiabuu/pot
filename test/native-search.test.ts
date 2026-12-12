@@ -213,6 +213,8 @@ test("web-answers section: every bot, even one set to no websites, is told to an
 			"in your own words",
 			"Do not paste sentences from the sources",
 			"Give the link",
+			"[Source](url)",
+			"compact markdown table",
 		])
 			assert.ok(WEB_ANSWERS_TEXT.includes(rule), rule);
 	} finally {

@@ -47,7 +47,7 @@ export const NATIVE_WEB_SEARCH_TOOL = {
 
 /** How a bot writes an answer built from web results. */
 export const WEB_ANSWERS_TEXT =
-	"When an answer uses web search results or web pages, write it in the language the user writes in (or the one they ask for) and in your own words. Do not paste sentences from the sources; keep only names, product names, commands and short quotes as they are. Give the link for facts you took from the web. If a site blocks automated reading (HTTP 403 or bot check), do not open Google or other search engines in the browser to search; try another result URL, refine web_search, or answer from verified snippets and note the restriction.";
+	"When an answer uses web search results or web pages, write it in the language the user writes in (or the one they ask for) and in your own words. Do not paste sentences from the sources; keep only names, product names, commands and short quotes as they are. Give the link as a descriptive markdown link ([Source](url) or inline anchor text) for facts you took from the web — never leave source names unlinked when you have the URL. Format structured comparisons, prices, schedules, or weather as a compact markdown table with clear headings. If a site blocks automated reading (HTTP 403 or bot check), do not open Google or other search engines in the browser to search; try another result URL, refine web_search, or answer from verified snippets and note the restriction.";
 
 type Tool = { type?: unknown; name?: unknown };
 type Block = { type?: unknown; tool?: { name?: unknown; definition?: { name?: unknown } } };

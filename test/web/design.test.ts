@@ -3350,3 +3350,19 @@ test("tool-group drawer css: unified fold trailing chevron, bounded scrollable d
 	assert.doesNotMatch(css, /\.step-details\b/);
 	assert.doesNotMatch(css, /\.step-toggle\b/);
 });
+
+test("markdown rich formatting css: bounded answer flex item, table card scroll, non-breaking cells, high-contrast callout", () => {
+	assert.match(css, /\.answer \{[^}]*max-width: 100%;[^}]*min-width: 0;/);
+	assert.match(
+		css,
+		/\.md \.table-wrap \{[^}]*overflow-x: auto;[^}]*border: 1px solid var\(--line\);[^}]*background: var\(--raised\);/,
+	);
+	assert.match(css, /\.md td \{[^}]*overflow-wrap: normal;/);
+	assert.match(
+		css,
+		/\.md blockquote \{[^}]*border-left: 3px solid var\(--ink-3\);[^}]*background: var\(--sunken\);/,
+	);
+	const thIdx = css.indexOf(".md th {");
+	const alignRightIdx = css.indexOf(".md th.align-right");
+	assert.ok(thIdx >= 0 && alignRightIdx > thIdx, "table align selectors override th default");
+});

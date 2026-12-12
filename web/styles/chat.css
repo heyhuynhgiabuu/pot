@@ -523,6 +523,8 @@ button.picker-emoji:focus-visible {
 
 /* The answer is the page: plain prose, no bubble. */
 .answer {
+	max-width: 100%;
+	min-width: 0;
 	font-size: 15px;
 	line-height: 24px;
 	overflow-wrap: anywhere;

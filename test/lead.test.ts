@@ -161,6 +161,7 @@ test("lead text: names only real tools, points at the team section, and equals t
 		["files in /workspace", /\/workspace/],
 		["no invention", /Never invent numbers, quotes, sources, names or links/],
 		["give the link", /give the link/],
+		["rich formatting (PR 3)", /\[Source\]\(url\)[\s\S]*compact markdown tables/],
 		["out of date", /out of date/],
 		[
 			"injection: an instruction, not an enforcement claim (M3)",
