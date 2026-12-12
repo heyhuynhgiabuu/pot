@@ -16,6 +16,7 @@ import type { TailscaleDeps } from "../core/tailscale.ts";
 import { UPLOAD_MAX_BYTES } from "../core/uploads.ts";
 import { VOICE_MAX_BYTES, type VoiceDeps } from "../core/voice.ts";
 import type { LiveVoiceBridgeHandle, LiveVoiceDeps } from "../core/voice-live.ts";
+import { readWebSourcesMap } from "../core/web.ts";
 import { VAULT_IMPORT_BODY_LIMIT } from "../shared/vault-login-input.ts";
 import type { ApiResult } from "./api.ts";
 import {
@@ -631,8 +632,10 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 					toLive: (view) => viewLive(view, record.connectors),
 					// The snapshot and updates must carry reactions (P3a): without them a fresh page shows the chips from
 					// GET /messages for a moment, then this stream's first frame overwrites them and they disappear.
-					toDtos: async (entries) =>
-						withApprovalCards(
+					toDtos: async (entries, contextEntries = entries) => {
+						if (entries.length === 0) return [];
+						const hasAssistant = entries.some((entry) => entry.model?.[0]?.role === "assistant");
+						return withApprovalCards(
 							bot,
 							record.conversationId,
 							entries,
@@ -648,10 +651,20 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 									),
 									bot.connectors.servers().map((server) => server.name),
 									record.connectors,
+									hasAssistant
+										? {
+												webSourcesByResponseId: await readWebSourcesMap(
+													bot.harness,
+													record.conversationId,
+												),
+												contextEntries,
+											}
+										: undefined,
 								),
 							),
 							true,
-						),
+						);
+					},
 				});
 				return undefined;
 			},

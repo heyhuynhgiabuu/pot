@@ -96,14 +96,17 @@ export async function serveStream(options: {
 	/** Entries a stream window holds (default 50..500); small values only for tests. */
 	window?: StreamWindow;
 	/** Entry → wire DTOs; default `entryDtos` (a bot's chat). A room's log passes its own (`roomEntryDtos`). */
-	toDtos?: (entries: readonly EntryRecord[]) => unknown[] | Promise<unknown[]>;
+	toDtos?: (
+		entries: readonly EntryRecord[],
+		contextEntries?: readonly EntryRecord[],
+	) => unknown[] | Promise<unknown[]>;
 	/** Live → wire DTO, with the bot's connector catalog when streaming its chat. */
 	toLive?: (view: ConversationView) => LiveDto;
 	/** Asked at every heartbeat: false (logged out, signed out everywhere) ends the stream. */
 	signedIn: () => boolean;
 }): Promise<void> {
 	const { req, res, conversation, registry, heartbeatMs, resumeFrom } = options;
-	const toDtos = options.toDtos ?? entryDtos;
+	const toDtos = options.toDtos ?? ((items: readonly EntryRecord[]) => entryDtos(items));
 	const toLive = options.toLive ?? viewLive;
 	let closed = false;
 	let watch: ConversationWatch | undefined;
@@ -179,7 +182,7 @@ export async function serveStream(options: {
 			: undefined;
 	const firstLive = toLive(first);
 	let lastLive = JSON.stringify(firstLive);
-	const firstDtos = await toDtos(firstNew);
+	const firstDtos = await toDtos(firstNew, first.entries);
 	if (closed) {
 		await watch.stop();
 		return;
@@ -202,7 +205,7 @@ export async function serveStream(options: {
 		const fresh = call.value.entries.filter((entry) => (entry.id as number) > lastSent);
 		const live = toLive(call.value);
 		const liveText = JSON.stringify(live);
-		const dtos = await toDtos(fresh);
+		const dtos = await toDtos(fresh, call.value.entries);
 		if (closed) return;
 		if (fresh.length > 0) lastSent = fresh[fresh.length - 1]?.id as number;
 		if (dtos.length === 0 && liveText === lastLive) return;

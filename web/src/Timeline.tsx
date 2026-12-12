@@ -18,6 +18,7 @@ import { type ReactionDto, reactionChips, splitQuote } from "./message-actions.t
 import { botEntryHref } from "./open-target.ts";
 import { QuestionCardView } from "./QuestionCard.tsx";
 import { parseQuestionCard } from "./question-card.ts";
+import { SourcesStrip } from "./SourcesStrip.tsx";
 import {
 	type Family,
 	failureMessage,
@@ -785,6 +786,7 @@ export function TurnView(props: {
 								<Markdown text={turn.answer.text} />
 							</div>
 						) : null}
+						{turn.answer.sources?.length ? <SourcesStrip sources={turn.answer.sources} /> : null}
 						{turn.answer.card ? (
 							<CardView
 								id={turn.answer.id}

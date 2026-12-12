@@ -3,6 +3,7 @@
 // technical: nothing here puts a raw tool name, exit code or JSON into a title or into the rendered UI. Everything in
 // the DTOs is model/tool output: these functions only build strings, the UI renders them as text.
 
+import { normalizeWebSources, type WebSourceDto } from "../../src/shared/web-sources.ts";
 import type { AppCallDto, ApprovalInfo } from "./api.ts";
 import { cardKey, foldApprovals } from "./approvals.ts";
 import type { Card } from "./cards.ts";
@@ -139,6 +140,8 @@ export type Turn = {
 		card?: Card;
 		/** The text of the first user message that answers the card (its `answers` names this entry); absent = still open. */
 		answeredWith?: string;
+		/** Grounded external web sources cited or fetched for this answer (PR 4). */
+		sources?: WebSourceDto[];
 	};
 	/** Text streamed so far (open turn only). */
 	partial?: string;
@@ -956,7 +959,15 @@ export function workingPhrase(turn: Turn | undefined): string {
 // ───────────────────────────── turns ─────────────────────────────
 
 type Segment =
-	| { type: "text"; id: number; text: string; at?: number; reactions?: ReactionDto[]; card?: Card }
+	| {
+			type: "text";
+			id: number;
+			text: string;
+			at?: number;
+			reactions?: ReactionDto[];
+			card?: Card;
+			sources?: WebSourceDto[];
+	  }
 	| { type: "call"; call: Call };
 
 function emptyTurn(key: string): Turn {
@@ -989,6 +1000,7 @@ function fillTurn(
 		at?: number;
 		reactions?: ReactionDto[];
 		card?: Card;
+		sources?: WebSourceDto[];
 	}[] = [];
 	let tail: { family: Family; calls: Call[]; key: string } | undefined;
 	const flush = (): void => {
@@ -1037,12 +1049,14 @@ function fillTurn(
 				...(segment.at ? { at: segment.at } : {}),
 				...(segment.reactions ? { reactions: segment.reactions } : {}),
 				...(segment.card ? { card: segment.card } : {}),
+				...(segment.sources?.length ? { sources: segment.sources } : {}),
 			});
 		}
 	});
 	flush();
 	const last = answers.at(-1);
 	if (last) {
+		const sources = normalizeWebSources(answers.flatMap((answer) => answer.sources ?? []));
 		turn.answer = {
 			id: last.id,
 			text: answers
@@ -1053,6 +1067,7 @@ function fillTurn(
 			...(last.reactions ? { reactions: last.reactions } : {}),
 			...(last.card ? { card: last.card } : {}),
 			...(last.card && answeredBy.has(last.id) ? { answeredWith: answeredBy.get(last.id) } : {}),
+			...(sources.length > 0 ? { sources } : {}),
 		};
 	}
 	turn.summary = summarize(turn.steps.flatMap((step) => step.calls));
@@ -1435,6 +1450,7 @@ export function buildTimeline(
 						...(entry.at ? { at: entry.at } : {}),
 						...(entry.reactions ? { reactions: entry.reactions } : {}),
 						...(entry.card ? { card: entry.card } : {}),
+						...(entry.sources?.length ? { sources: entry.sources } : {}),
 					});
 				}
 				for (const call of entry.toolCalls) {

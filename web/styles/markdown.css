@@ -98,14 +98,138 @@
 
 .md a {
 	color: var(--link);
-	text-decoration: underline;
-	text-decoration-thickness: 1px;
-	text-underline-offset: 2px;
+	text-decoration: none;
 	overflow-wrap: anywhere;
 }
 
 .md a:hover {
-	text-decoration-thickness: 2px;
+	text-decoration: none;
+	opacity: 0.8;
+}
+
+.md a:focus-visible {
+	outline: 2px solid var(--link);
+	outline-offset: 2px;
+	border-radius: 3px;
+}
+
+.sources-strip {
+	margin-top: 10px;
+	max-width: 100%;
+	min-width: 0;
+}
+
+.sources-head {
+	font-size: 11px;
+	line-height: 16px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	color: var(--ink-3);
+	margin-bottom: 6px;
+}
+
+.sources-list {
+	display: flex;
+	flex-wrap: nowrap;
+	overflow-x: auto;
+	overscroll-behavior-x: contain;
+	gap: 6px;
+	padding-bottom: 2px;
+	max-width: 100%;
+}
+
+.source-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	flex: 0 0 auto;
+	max-width: 220px;
+	padding: 6px 10px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-field);
+	background: var(--raised);
+	color: var(--ink);
+	text-decoration: none;
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.source-pill:hover {
+	background: var(--hover);
+	text-decoration: none;
+}
+
+.source-pill:focus-visible {
+	outline: 2px solid var(--link);
+	outline-offset: var(--focus-inset);
+}
+
+.source-badge {
+	width: 20px;
+	height: 20px;
+	border-radius: 50%;
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--markup-white);
+}
+
+.source-badge[data-tone="0"] {
+	background: var(--av-0);
+}
+
+.source-badge[data-tone="1"] {
+	background: var(--av-1);
+}
+
+.source-badge[data-tone="2"] {
+	background: var(--av-2);
+}
+
+.source-badge[data-tone="3"] {
+	background: var(--av-3);
+}
+
+.source-badge[data-tone="4"] {
+	background: var(--av-4);
+}
+
+.source-badge[data-tone="5"] {
+	background: var(--av-5);
+}
+
+.source-badge[data-tone="6"] {
+	background: var(--av-6);
+}
+
+.source-badge[data-tone="7"] {
+	background: var(--av-7);
+}
+
+.source-meta {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.source-title {
+	font-weight: 500;
+	color: var(--ink);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.source-host {
+	font-size: 11px;
+	line-height: 14px;
+	color: var(--ink-3);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .md .table-wrap {
