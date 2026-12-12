@@ -494,20 +494,15 @@ test("new tools: start_job clips its title and handles an absent title", () => {
 	);
 });
 
-test("new tools: policy-blocked web_fetch is an error with a Websites action", () => {
-	for (const args of [{ url: "https://example.com" }, {}]) {
-		const step = oneTurn([
-			user("go"),
-			said("", [call("f", "web_fetch", args)]),
-			result("f", "web_fetch", "403 blocked by request policy", false),
-		]).steps[0];
-		assert.equal(step?.status, "error");
-		assert.equal(step?.title, `Couldn't open ${"url" in args ? "example.com" : "a site"}`);
-		assert.deepEqual(step?.explanation, {
-			text: `This bot isn't allowed to open ${"url" in args ? "example.com" : "that site"}. Add it under Websites it may open.`,
-			action: "edit-hosts",
-		});
-	}
+test("new tools: web_fetch HTTP 403 does not trigger edit-hosts because web_fetch ignores VM allowHosts", () => {
+	const step = oneTurn([
+		user("go"),
+		said("", [call("f", "web_fetch", { url: "https://example.com" })]),
+		result("f", "web_fetch", "403 blocked by request policy", false),
+	]).steps[0];
+	assert.equal(step?.status, "error");
+	assert.equal(step?.title, "Couldn't open example.com");
+	assert.equal(step?.explanation, undefined);
 });
 
 test("new tools: a fetched page mentioning blocked by request policy is still done", () => {
@@ -1407,7 +1402,7 @@ test("errors: an egress policy block is explained with the host and an action th
 	assert.equal(step?.title, "Couldn't open blocked.example");
 	assert.equal(
 		step?.explanation?.text,
-		"This bot isn't allowed to open blocked.example. Add it under Websites it may open.",
+		"This bot isn't allowed to reach blocked.example from commands. Add it under Websites scripts & commands may reach.",
 	);
 	assert.equal(step?.explanation?.action, "edit-hosts");
 	assert.doesNotMatch(
@@ -1453,7 +1448,7 @@ test("errors: an egress policy block is explained with the host and an action th
 	]);
 	assert.equal(
 		other.steps[0]?.explanation?.text,
-		"This bot isn't allowed to open that site. Add it under Websites it may open.",
+		"This bot isn't allowed to reach that site from commands. Add it under Websites scripts & commands may reach.",
 	);
 	assert.equal(other.steps[0]?.title, "A command didn't work");
 });

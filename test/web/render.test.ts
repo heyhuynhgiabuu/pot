@@ -802,13 +802,19 @@ test("SSR websites section: chips (removable only on the bot's own list), defaul
 		const [own, inherited, hostile, anyBusy, empty] = ssr
 			.renderSites()
 			.map((html) => html.replaceAll("<!-- -->", ""));
-		assert.match(own ?? "", /<div class="role-row" id="sites"><h4>Websites it may open<\/h4>/);
+		assert.match(
+			own ?? "",
+			/<div class="role-row" id="sites"><h4>Websites scripts &amp; commands may reach<\/h4>/,
+		);
 		assert.match(
 			own ?? "",
 			/<li class="chip"><span>example\.com<\/span><button[^>]*aria-label="Remove example\.com"/,
 		);
 		assert.match(own ?? "", /<li class="chip"><span>\*\.github\.com<\/span>/);
-		assert.match(own ?? "", /Everything else is blocked\./);
+		assert.match(
+			own ?? "",
+			/Other websites are blocked for commands \(web search and browser still work\)\./,
+		);
 		assert.equal(
 			[...(own ?? "").matchAll(/<p class="quiet">/g)].length,
 			1,
@@ -822,16 +828,20 @@ test("SSR websites section: chips (removable only on the bot's own list), defaul
 		assert.match(hostile ?? "", /isn&#x27;t enforced/, "says when the sandbox is off");
 		assert.match(
 			hostile ?? "",
-			/<p class="quiet">Everything else is blocked\. The sandbox is off/,
+			/<p class="quiet">Other websites are blocked for commands \(web search and browser still work\)\. The sandbox is off/,
 			"the facts share one line",
 		);
 		assert.doesNotMatch(hostile ?? "", /<img src=x/);
 		assert.match(hostile ?? "", /&lt;img src=x onerror=alert\(1\)&gt;/);
 		assert.match(anyBusy ?? "", /<span>Any website<\/span>/);
-		assert.match(anyBusy ?? "", /Any website is allowed\./);
+		assert.match(anyBusy ?? "", /Scripts and commands may reach any website\./);
 		assert.match(anyBusy ?? "", /Pi is busy\. Change this when it&#x27;s done\./);
 		assert.match(anyBusy ?? "", /class="chip-x" disabled=""/, "locked while the bot works");
 		assert.match(empty ?? "", /None yet\./);
+		assert.match(
+			empty ?? "",
+			/No direct network access for commands yet \(web search and browser still work\)\./,
+		);
 		assert.match(
 			own ?? "",
 			/<input placeholder="example\.com or \*\.example\.com" aria-label="Add a website for Pi"/,

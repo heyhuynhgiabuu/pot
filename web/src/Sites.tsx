@@ -113,9 +113,14 @@ export function SitesSection(props: {
 	};
 	const disabled = saving || busy;
 	const any = bot.hosts.includes("*");
+	const policyNote = any
+		? tr("Scripts and commands may reach any website.")
+		: bot.hosts.length === 0
+			? tr("No direct network access for commands yet (web search and browser still work).")
+			: tr("Other websites are blocked for commands (web search and browser still work).");
 	// One status line: what the list lets through, whose list it is, and when it is not enforced.
 	const status = [
-		any ? tr("Any website is allowed.") : tr("Everything else is blocked."),
+		policyNote,
 		own ? "" : tr("Uses the default list."),
 		bot.sandboxed ? "" : tr("The sandbox is off, so this list isn't enforced right now."),
 	]
@@ -124,7 +129,7 @@ export function SitesSection(props: {
 
 	return (
 		<div className="role-row" id="sites">
-			<h4>{tr("Websites it may open")}</h4>
+			<h4>{tr("Websites scripts & commands may reach")}</h4>
 			<Chips
 				sites={bot.hosts}
 				disabled={disabled}
@@ -179,7 +184,7 @@ export function SitePicker(props: { value: SiteChoice; onChange: (value: SiteCho
 	const { value, onChange } = props;
 	return (
 		<fieldset className="field">
-			<legend>{tr("Websites it may open")}</legend>
+			<legend>{tr("Websites scripts & commands may reach")}</legend>
 			<div className="radios">
 				{(
 					[

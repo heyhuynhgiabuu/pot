@@ -521,13 +521,10 @@ function explain(step: { status: StepStatus; calls: Call[] }): Explanation | und
 	if (step.status !== "error") return undefined;
 	for (const call of step.calls) {
 		const output = call.output ?? "";
-		if (
-			(call.category === "bash" || call.category === "web" || call.category === "web_fetch") &&
-			EGRESS_BLOCKED.test(output)
-		) {
+		if ((call.category === "bash" || call.category === "web") && EGRESS_BLOCKED.test(output)) {
 			const host = call.host ?? URL_HOST.exec(output)?.[1]?.toLowerCase();
 			return {
-				text: `This bot isn't allowed to open ${host ?? "that site"}. Add it under Websites it may open.`,
+				text: `This bot isn't allowed to reach ${host ?? "that site"} from commands. Add it under Websites scripts & commands may reach.`,
 				action: "edit-hosts",
 			};
 		}

@@ -847,15 +847,21 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Connected apps": "Ứng dụng đã kết nối",
 	"No apps added yet. Add one in Connect apps.":
 		"Chưa thêm ứng dụng nào. Hãy thêm trong mục Kết nối ứng dụng.",
+	"Web search & browser": "Tìm kiếm & trình duyệt web",
+	"Public web search & reading: Enabled (safe mode). Opens links you share or from search results; asks before unfamiliar links or submitting forms.":
+		"Tìm kiếm & đọc web công khai: Đang bật (chế độ an toàn). Mở link bạn gửi hoặc từ kết quả tìm kiếm; hỏi xác nhận trước khi mở link lạ hoặc gửi biểu mẫu.",
 	"None yet.": "Chưa có.",
 	"Remove {site}": "Xoá {site}",
 	"example.com or *.example.com": "example.com hoặc *.example.com",
-	"Any website is allowed.": "Cho phép mọi trang web.",
-	"Everything else is blocked.": "Mọi trang khác đều bị chặn.",
+	"Scripts and commands may reach any website.": "Lệnh và script được phép gọi mọi trang web.",
+	"No direct network access for commands yet (web search and browser still work).":
+		"Lệnh và script chưa được gọi trực tiếp ra mạng (tìm kiếm web và trình duyệt vẫn hoạt động bình thường).",
+	"Other websites are blocked for commands (web search and browser still work).":
+		"Mọi trang web khác bị chặn đối với lệnh chạy trên máy (tìm kiếm web và trình duyệt vẫn hoạt động bình thường).",
 	"Uses the default list.": "Đang dùng danh sách mặc định.",
 	"The sandbox is off, so this list isn't enforced right now.":
 		"Chế độ cách ly đang tắt nên danh sách này hiện chưa được áp dụng.",
-	"Websites it may open": "Trang web được phép mở",
+	"Websites scripts & commands may reach": "Trang web lệnh trên máy tính được phép gọi",
 	"Add a website for {name}": "Thêm trang web cho {name}",
 	"Use the default list": "Dùng danh sách mặc định",
 	"Use its own list": "Dùng danh sách riêng",
