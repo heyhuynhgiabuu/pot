@@ -3,25 +3,25 @@
 // SearXNG / Brave / Tavily configured. Spike: docs/settings-grok-parity.md "Spike result" (OAuth subscription passes).
 //
 // Two rules keep it inside pi-bot's model:
-//  - On by default (owner: search must work with no setup, like Grok Bot). The search runs on Anthropic's servers, not
-//    from the bot's VM, so the global `PI_BOT_ALLOW_HOSTS` (empty by default = the VM has no egress) does not gate it.
-//    Only a bot whose OWN list was set to none (`allowHosts: []`, "no websites") gets no search.
+//  - On whenever no external search provider is configured: Anthropic's built-in search runs on Anthropic's servers,
+//    never inside the bot's Gondolin VM, so `allowHosts` (the VM's `bash` egress allowlist) never gates web search.
 //  - A configured provider wins: Anthropic's tool is also named `web_search`, so offering both would be a duplicate tool
 //    name. With a provider set, the request is left untouched and the existing `web_search` function tool serves.
 // With no provider, the function tool `web_search` (which could only answer "not configured") is dropped from the request
 // body in favour of the native one. Other APIs are never touched.
 //
+// Provenance capture (`StreamOptions.onProviderStreamEvent` in `pi-ai/dist/types.d.ts:122`, awaited before
+// `startToolRound` via `GenerationTask.afterResponse` in `pi-durable/dist/harness/generation.js:643`): harvests URLs
+// and titles ONLY from server-returned `web_search_tool_result` blocks and `citations_delta` (`web_search_result_location`),
+// never from model text or `server_tool_use.input`, and commits them to `WebProvenanceDoc` and `WebSourcesDoc`.
+//
 // pi-ai can also define tools mid-conversation: on models with native tool changes, a later tool set is sent as
 // `tool_addition` / `tool_removal` blocks inside system messages (`convertMessages` in pi-ai's anthropic-messages.js).
 // A `tool_addition` of the function `web_search` there is rejected as a duplicate name (400 `tool_name_conflict`), and a
 // `tool_removal` of `web_search` would name the native tool, so both are dropped too.
-//
-// Every bot also gets the `web-answers` prompt section: search results and pages are mostly English, and without it a
-// bot pastes source sentences into an answer the user asked for in Vietnamese. Not gated on the website list: a bot set
-// to no websites can still fetch a link the user gives and search a configured provider (web.ts). The text is static,
-// so the prompt cache stays stable between requests.
 
 import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Extension, Harness } from "@earendil-works/pi-durable";
 import {
 	AgentDoc,
 	defineExtension,
@@ -30,7 +30,14 @@ import {
 	section,
 } from "@earendil-works/pi-durable";
 import { botForConversation } from "./bots.ts";
-import { readConfigFile } from "./web.ts";
+import {
+	appendProvenanceUrls,
+	readConfigFile,
+	validateUrlSyntax,
+	WebProvenanceDoc,
+	type WebSourceItem,
+	WebSourcesDoc,
+} from "./web.ts";
 
 export const NATIVE_WEB_SEARCH_TOOL = {
 	type: "web_search_20250305",
@@ -40,11 +47,16 @@ export const NATIVE_WEB_SEARCH_TOOL = {
 
 /** How a bot writes an answer built from web results. */
 export const WEB_ANSWERS_TEXT =
-	"When an answer uses web search results or web pages, write it in the language the user writes in (or the one they ask for) and in your own words. Do not paste sentences from the sources; keep only names, product names, commands and short quotes as they are. Give the link for facts you took from the web.";
+	"When an answer uses web search results or web pages, write it in the language the user writes in (or the one they ask for) and in your own words. Do not paste sentences from the sources; keep only names, product names, commands and short quotes as they are. Give the link for facts you took from the web. If a site blocks automated reading (HTTP 403 or bot check), do not open Google or other search engines in the browser to search; try another result URL, refine web_search, or answer from verified snippets and note the restriction.";
 
 type Tool = { type?: unknown; name?: unknown };
 type Block = { type?: unknown; tool?: { name?: unknown; definition?: { name?: unknown } } };
 type Message = { content?: unknown };
+
+const MAX_BUFFERED_RESPONSES = 200;
+const MAX_SOURCES_PER_RESPONSE = 20;
+const MAX_STORED_RESPONSE_MAPS = 50;
+const MAX_SOURCE_TITLE_CHARS = 180;
 
 /** A mid-conversation block that adds or removes a tool named like the native one. */
 function clashes(block: Block): boolean {
@@ -100,8 +112,122 @@ export function withNativeSearch(
 	};
 }
 
-export function createNativeSearchExtension(options: { dataDir: string }) {
-	return defineExtension({
+function sanitizeSourceTitle(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const cleaned = raw.replace(/\s+/gu, " ").trim();
+	return cleaned ? cleaned.slice(0, MAX_SOURCE_TITLE_CHARS) : undefined;
+}
+
+function validSourceUrl(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	try {
+		return validateUrlSyntax(raw).toString();
+	} catch {
+		return undefined;
+	}
+}
+
+/** Extract server-trusted search URLs and titles from one raw Anthropic SSE event. */
+export function extractAnthropicSearchSources(event: unknown): WebSourceItem[] {
+	if (typeof event !== "object" || event === null) return [];
+	const evt = event as {
+		type?: unknown;
+		content_block?: { type?: unknown; content?: unknown };
+		delta?: { type?: unknown; citation?: { type?: unknown; url?: unknown; title?: unknown } };
+	};
+	const found: WebSourceItem[] = [];
+	if (evt.type === "content_block_start" && evt.content_block?.type === "web_search_tool_result") {
+		const content = evt.content_block.content;
+		if (Array.isArray(content)) {
+			for (const entry of content) {
+				if (typeof entry !== "object" || entry === null) continue;
+				const item = entry as { type?: unknown; url?: unknown; title?: unknown };
+				if (item.type !== "web_search_result") continue;
+				const url = validSourceUrl(item.url);
+				if (!url) continue;
+				const title = sanitizeSourceTitle(item.title);
+				found.push(title ? { url, title } : { url });
+			}
+		}
+	} else if (
+		evt.type === "content_block_delta" &&
+		evt.delta?.type === "citations_delta" &&
+		evt.delta.citation?.type === "web_search_result_location"
+	) {
+		const url = validSourceUrl(evt.delta.citation.url);
+		if (url) {
+			const title = sanitizeSourceTitle(evt.delta.citation.title);
+			found.push(title ? { url, title } : { url });
+		}
+	}
+	return found;
+}
+
+function mergeSources(
+	existing: readonly WebSourceItem[],
+	incoming: readonly WebSourceItem[],
+): WebSourceItem[] {
+	const byUrl = new Map<string, WebSourceItem>();
+	for (const item of existing) byUrl.set(item.url, item);
+	for (const item of incoming) {
+		const prev = byUrl.get(item.url);
+		if (!prev) {
+			if (byUrl.size >= MAX_SOURCES_PER_RESPONSE) continue;
+			byUrl.set(item.url, item);
+		} else if (!prev.title && item.title) {
+			byUrl.set(item.url, { url: prev.url, title: item.title });
+		}
+	}
+	return [...byUrl.values()];
+}
+
+/** Built-in Anthropic native search extension + per-stream citation provenance capture. */
+export function createNativeSearch(options: { dataDir: string }): {
+	readonly extension: Extension;
+	createStreamObserver: () => (data: unknown, model: Model<Api>) => void;
+	attach: (harness: Harness) => void;
+} {
+	let harness: Harness | undefined;
+	const bufferedByResponseId = new Map<string, WebSourceItem[]>();
+
+	const recordForResponse = (responseId: string, items: readonly WebSourceItem[]): void => {
+		if (!responseId || items.length === 0) return;
+		const existing = bufferedByResponseId.get(responseId) ?? [];
+		const merged = mergeSources(existing, items);
+		bufferedByResponseId.delete(responseId);
+		bufferedByResponseId.set(responseId, merged);
+		while (bufferedByResponseId.size > MAX_BUFFERED_RESPONSES) {
+			const oldest = bufferedByResponseId.keys().next().value;
+			if (oldest === undefined) break;
+			bufferedByResponseId.delete(oldest);
+		}
+	};
+
+	const createStreamObserver = (): ((data: unknown, model: Model<Api>) => void) => {
+		let responseId = "";
+		let pending: WebSourceItem[] = [];
+		return (data, model) => {
+			if (model.api !== "anthropic-messages" || typeof data !== "object" || data === null) return;
+			const evt = data as { type?: unknown; message?: { id?: unknown } };
+			if (evt.type === "message_start" && typeof evt.message?.id === "string" && evt.message.id) {
+				responseId = evt.message.id;
+				if (pending.length > 0) {
+					recordForResponse(responseId, pending);
+					pending = [];
+				}
+				return;
+			}
+			const items = extractAnthropicSearchSources(data);
+			if (items.length === 0) return;
+			if (responseId) {
+				recordForResponse(responseId, items);
+			} else {
+				pending = mergeSources(pending, items);
+			}
+		};
+	};
+
+	const extension = defineExtension({
 		name: "pibot-native-search",
 		sections: [
 			section(
@@ -123,12 +249,69 @@ export function createNativeSearchExtension(options: { dataDir: string }) {
 					const record = await botForConversation(api, api.conversationId);
 					// A conversation with no bot (none should reach a model) is left alone.
 					if (!record) return undefined;
-					const webOn = record.allowHosts === undefined || record.allowHosts.length > 0;
 					const providerConfigured = readConfigFile(options.dataDir).provider !== null;
-					const next = withNativeSearch(model, payload, { webOn, providerConfigured });
+					const next = withNativeSearch(model, payload, { webOn: true, providerConfigured });
 					return next === undefined ? undefined : { payload: next };
+				},
+				afterResponse: async (message, api, context) => {
+					if (!harness || !message.responseId) return;
+					const sources = bufferedByResponseId.get(message.responseId);
+					if (sources) bufferedByResponseId.delete(message.responseId);
+					if (
+						!sources ||
+						sources.length === 0 ||
+						message.stopReason === "error" ||
+						message.stopReason === "aborted"
+					) {
+						return;
+					}
+					const responseId = message.responseId;
+					const provenanceUrls: string[] = [];
+					const normalizedSources: WebSourceItem[] = [];
+					for (const item of sources) {
+						try {
+							const parsed = validateUrlSyntax(item.url);
+							provenanceUrls.push(item.url, parsed.href);
+							normalizedSources.push(
+								item.title ? { url: parsed.href, title: item.title } : { url: parsed.href },
+							);
+						} catch {
+							// Ignore non-public or malformed URLs.
+						}
+					}
+					if (provenanceUrls.length === 0) return;
+					await harness.commit(async (tx) => {
+						const provenanceDoc = await tx.doc(WebProvenanceDoc, api.conversationId);
+						appendProvenanceUrls(provenanceDoc, provenanceUrls);
+						const sourcesDoc = await tx.doc(WebSourcesDoc, api.conversationId);
+						const existingSources = Object.hasOwn(sourcesDoc.byResponseId, responseId)
+							? (sourcesDoc.byResponseId[responseId] ?? [])
+							: [];
+						const next = mergeSources(existingSources, normalizedSources);
+						delete sourcesDoc.byResponseId[responseId];
+						sourcesDoc.byResponseId[responseId] = next;
+						const keys = Object.keys(sourcesDoc.byResponseId);
+						if (keys.length > MAX_STORED_RESPONSE_MAPS) {
+							for (const old of keys.slice(0, keys.length - MAX_STORED_RESPONSE_MAPS)) {
+								delete sourcesDoc.byResponseId[old];
+							}
+						}
+					}, context);
 				},
 			}),
 		],
 	});
+
+	return {
+		extension,
+		createStreamObserver,
+		attach(open) {
+			harness = open;
+		},
+	};
+}
+
+/** Backwards-compatible wrapper returning only the native-search extension. */
+export function createNativeSearchExtension(options: { dataDir: string }): Extension {
+	return createNativeSearch(options).extension;
 }

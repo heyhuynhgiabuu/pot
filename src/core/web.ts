@@ -84,6 +84,11 @@ export type WebFetchFn = (input: string | URL, init?: RequestInit) => Promise<Re
  */
 export type PinnedAddress = { address: string; family: 4 | 6 };
 
+export type WebSourceItem = {
+	url: string;
+	title?: string;
+};
+
 export type WebBlockedRecord = {
 	url: string;
 	reason: string;
@@ -131,7 +136,7 @@ export const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_MAX_OUTPUT_CHARS = 50_000;
 export const MAX_REDIRECTS = 5;
 export const MAX_SHORT_PATH_CHARS = 64;
-const MAX_PROVENANCE_URLS = 500;
+export const MAX_PROVENANCE_URLS = 500;
 export const MAX_BLOCKED_RECORDS = 100;
 /**
  * The vault "server" namespace the search-provider keys live in.
@@ -173,6 +178,30 @@ export const WebProvenanceDoc = defineDoc<{ urls: string[] }>({
 	initial: () => ({ urls: [] }),
 	checkpointWhen,
 });
+
+export const WebSourcesDoc = defineDoc<{ byResponseId: Record<string, WebSourceItem[]> }>({
+	kind: "pibot.web-sources",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "current",
+	initial: () => ({ byResponseId: {} }),
+	checkpointWhen,
+});
+
+/** Append deduplicated proven URLs into `doc.urls`, capping at `MAX_PROVENANCE_URLS`. */
+export function appendProvenanceUrls(doc: { urls: string[] }, urls: readonly string[]): void {
+	const seen = new Set(doc.urls);
+	for (const url of urls) {
+		if (!seen.has(url)) {
+			seen.add(url);
+			doc.urls.push(url);
+		}
+	}
+	if (doc.urls.length > MAX_PROVENANCE_URLS) {
+		doc.urls.splice(0, doc.urls.length - MAX_PROVENANCE_URLS);
+	}
+}
 
 export const WebBlockedDoc = defineDoc<{ records: WebBlockedRecord[] }>({
 	kind: "pibot.web-blocked",
@@ -1201,16 +1230,10 @@ export function createWeb(options: WebOptions): Web {
 			if (outcome.results.length > 0) {
 				await api.commit(async (tx) => {
 					const doc = await tx.doc(WebProvenanceDoc, api.conversationId);
-					const seen = new Set(doc.urls);
-					for (const item of outcome.results) {
-						if (!seen.has(item.url)) {
-							seen.add(item.url);
-							doc.urls.push(item.url);
-						}
-					}
-					if (doc.urls.length > MAX_PROVENANCE_URLS) {
-						doc.urls.splice(0, doc.urls.length - MAX_PROVENANCE_URLS);
-					}
+					appendProvenanceUrls(
+						doc,
+						outcome.results.map((item) => item.url),
+					);
 				}, context);
 			}
 			const fetchedAt = new Date(clock()).toISOString();

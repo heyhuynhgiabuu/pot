@@ -35,7 +35,12 @@ import {
 	BrowserHandoffDoc,
 	isMutatingBrowserAction,
 } from "../src/core/browser.ts";
-import { type CdpAxNode, serializeAxTree } from "../src/core/browser-ax.ts";
+import {
+	type CdpAxNode,
+	detectAntiBotPage,
+	formatUntrustedBrowserSnapshot,
+	serializeAxTree,
+} from "../src/core/browser-ax.ts";
 import {
 	type BrowserElementMeta,
 	type BrowserEngine,
@@ -1734,4 +1739,47 @@ test("real Chrome security hardening: type refuses non-editable button, fillLogi
 		rmSync(dataDir, { recursive: true, force: true });
 		rmSync(outsideDir, { recursive: true, force: true });
 	}
+});
+
+test("detectAntiBotPage flags HTTP 403/429, Google sorry pages, and Cloudflare interstitials cleanly", () => {
+	const http403 = detectAntiBotPage({
+		url: "https://baolamdong.vn/kinh-te/gia-vang.htm",
+		title: "Example",
+		httpStatus: 403,
+		text: "Some body",
+	});
+	assert.ok(http403);
+	assert.match(http403, /HTTP 403/);
+	assert.match(http403, /Do NOT open Google/i);
+
+	const googleSorry = detectAntiBotPage({
+		url: "https://www.google.com/sorry/index?continue=...",
+		title: "Google",
+		text: "Our systems have detected unusual traffic",
+	});
+	assert.ok(googleSorry);
+
+	assert.equal(
+		detectAntiBotPage({
+			url: "https://dantri.com.vn/",
+			title: "Tin tức Việt Nam",
+			httpStatus: 200,
+			text: "Tin mới hôm nay",
+		}),
+		undefined,
+	);
+
+	const formatted = formatUntrustedBrowserSnapshot({
+		url: "https://baolamdong.vn/x",
+		title: "403 Forbidden",
+		gen: 1,
+		tabId: "t1",
+		tabCount: 1,
+		snapshot: serializeAxTree([], { focus: "all" }),
+		capturedAt: "2026-12-12T00:00:00Z",
+		antiBotHint: http403,
+	});
+	assert.ok(
+		formatted.includes("</untrusted-web>\nNote: Blocked by site automated-access protection"),
+	);
 });

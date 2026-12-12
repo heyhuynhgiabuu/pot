@@ -246,6 +246,38 @@ function escapeCloseTag(text: string): string {
 	);
 }
 
+const ANTI_BOT_TITLE_RE =
+	/\b(?:403 forbidden|access denied|just a moment|attention required|verify you are human|unusual traffic)\b/i;
+
+const ANTI_BOT_BODY_RE =
+	/having trouble accessing google search|unusual traffic from your computer|checking your browser before accessing|cf-browser-verification|please enable js and disable any ad blocker/i;
+
+/** Detect HTTP 403/429 or obvious anti-bot / search-engine block interstitials from page metadata and AX text. */
+export function detectAntiBotPage(input: {
+	url: string;
+	title: string;
+	httpStatus?: number;
+	text: string;
+}): string | undefined {
+	let isGoogleSorry = false;
+	try {
+		const parsed = new URL(input.url);
+		isGoogleSorry =
+			/(?:^|\.)google\.[a-z.]+$/i.test(parsed.hostname) && parsed.pathname.startsWith("/sorry");
+	} catch {
+		// Ignore unparseable URL strings.
+	}
+	const blockedStatus = input.httpStatus === 403 || input.httpStatus === 429;
+	const flaggedTitle = ANTI_BOT_TITLE_RE.test(input.title);
+	const flaggedBody = ANTI_BOT_BODY_RE.test(input.text);
+	if (!isGoogleSorry && !blockedStatus && !flaggedTitle && !flaggedBody) {
+		return undefined;
+	}
+	const statusLabel =
+		input.httpStatus !== undefined ? `HTTP ${input.httpStatus}` : "anti-bot check";
+	return `Blocked by site automated-access protection (${statusLabel}). Do NOT open Google/Bing/DuckDuckGo in the browser to search and do NOT attempt to solve or bypass bot checks; pick another result URL, refine web_search, or answer from verified snippets and note that this site blocked access.`;
+}
+
 /** Wrap a browser AX snapshot inside `<untrusted-web>` boundary tags, escaping any closing-tag spoofing. */
 export function formatUntrustedBrowserSnapshot(input: {
 	url: string;
@@ -255,6 +287,7 @@ export function formatUntrustedBrowserSnapshot(input: {
 	tabCount: number;
 	snapshot: AxSnapshot;
 	capturedAt: string;
+	antiBotHint?: string;
 }): string {
 	const safeUrl = escapeCloseTag(cleanInline(input.url));
 	const safeTitle = escapeCloseTag(cleanInline(input.title));
@@ -265,6 +298,7 @@ export function formatUntrustedBrowserSnapshot(input: {
 		safeBody,
 		...(input.snapshot.truncated ? ["[truncated due to size limit]"] : []),
 		"</untrusted-web>",
+		...(input.antiBotHint ? [`Note: ${input.antiBotHint}`] : []),
 	];
 	return lines.join("\n");
 }

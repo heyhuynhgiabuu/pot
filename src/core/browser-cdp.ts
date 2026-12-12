@@ -71,6 +71,7 @@ export type BrowserPageSnapshot = {
 	readonly tabs: readonly BrowserTabInfo[];
 	readonly nodes: readonly CdpAxNode[];
 	readonly gen: number;
+	readonly httpStatus?: number;
 };
 
 /** JPEG screenshot payload returned by `BrowserEngine.screenshot`. */
@@ -1144,6 +1145,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 		const sessionId = String(attached.sessionId ?? "");
 		if (!sessionId) throw new Error("CDP Target.attachToTarget returned no sessionId");
 		await chrome.client.send("Page.enable", undefined, sessionId);
+		await chrome.client.send("Network.enable", undefined, sessionId).catch(() => {});
 		await chrome.client.send("DOM.enable", undefined, sessionId);
 		await chrome.client.send("Accessibility.enable", undefined, sessionId);
 		await applyViewport(chrome.client, sessionId, {
@@ -1394,6 +1396,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 		chrome: RunningChrome,
 		state: BotContextState,
 		tab: TabState,
+		httpStatus?: number,
 	): Promise<BrowserPageSnapshot> => {
 		await refreshTabMeta(chrome, tab);
 		const ax = await chrome.client.send("Accessibility.getFullAXTree", undefined, tab.sessionId);
@@ -1406,6 +1409,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			tabs: tabInfos(state),
 			nodes,
 			gen: state.gen,
+			...(httpStatus !== undefined ? { httpStatus } : {}),
 		};
 	};
 
@@ -1441,20 +1445,39 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 				(await openTab(chrome, state));
 			ensureBotScreencast(botKey, state);
 
-			const loadPromise = waitForLoad(
-				chrome.client,
-				tab.sessionId,
-				navTimeoutMs,
-				callOptions?.signal,
-			);
-			const nav = await chrome.client.send("Page.navigate", { url }, tab.sessionId, navTimeoutMs);
-			if (typeof nav.errorText === "string" && nav.errorText !== "") {
-				throw new Error(`Navigation failed: ${nav.errorText}`);
+			const docResponses: { frameId?: string; status: number }[] = [];
+			let navFrameId: string | undefined;
+			const unsubNet = chrome.client.on("Network.responseReceived", (params, evtSession) => {
+				if (evtSession !== tab.sessionId || params.type !== "Document") return;
+				const frameId =
+					typeof params.frameId === "string" && params.frameId ? params.frameId : undefined;
+				const resp = params.response as { status?: unknown } | undefined;
+				if (typeof resp?.status === "number") {
+					docResponses.push({ frameId, status: resp.status });
+				}
+			});
+			try {
+				const loadPromise = waitForLoad(
+					chrome.client,
+					tab.sessionId,
+					navTimeoutMs,
+					callOptions?.signal,
+				);
+				const nav = await chrome.client.send("Page.navigate", { url }, tab.sessionId, navTimeoutMs);
+				if (typeof nav.frameId === "string" && nav.frameId) navFrameId = nav.frameId;
+				if (typeof nav.errorText === "string" && nav.errorText !== "") {
+					throw new Error(`Navigation failed: ${nav.errorText}`);
+				}
+				await loadPromise;
+			} finally {
+				unsubNet();
 			}
-			await loadPromise;
+			const matchedDoc = navFrameId
+				? docResponses.filter((r) => r.frameId === navFrameId).at(-1)
+				: docResponses.at(-1);
 			await persistBotCookies(chrome, botKey, state);
 			ensureBotScreencast(botKey, state);
-			return captureSnapshot(chrome, state, tab);
+			return captureSnapshot(chrome, state, tab, matchedDoc?.status);
 		},
 
 		async snapshot(botKey) {

@@ -47,7 +47,7 @@ import type { LibraryRoots } from "./library.ts";
 import { Memory } from "./memory.ts";
 import type { ModelChoice } from "./models.ts";
 import { pickModel } from "./models.ts";
-import { createNativeSearchExtension } from "./native-search.ts";
+import { createNativeSearch } from "./native-search.ts";
 import { createNotifications, type Notifications, roomTarget } from "./notify.ts";
 import { type Notifier, parseNotifyDelayMs } from "./notify-policy.ts";
 import { registerPermissionsSync } from "./permissions-store.ts";
@@ -369,9 +369,14 @@ export async function openBotHarness(options: {
 	install(ChatRecall);
 	// Reactions (P3a follow-up): the `reactions` section — the owner's acknowledgements for the bot's next turn.
 	install(Reactions);
-	// Passive provider quota capture (Pot UI v5 Slice 3): wraps `options.models` via `StreamOptions.onResponse`.
+	// Passive provider quota capture + native-search provenance capture: wraps `options.models` via `onResponse` & `onProviderStreamEvent`.
 	const providerQuota = createProviderQuota({ stateDir, now: options.now });
-	const observedModels = withQuotaObserver(options.models, providerQuota.observeResponse);
+	const nativeSearch = createNativeSearch({ dataDir: dir });
+	const observedModels = withQuotaObserver(
+		options.models,
+		providerQuota.observeResponse,
+		nativeSearch.createStreamObserver,
+	);
 	// Usage (Settings › Usage): records every model call and holds API-key spend to the monthly limit (usage.ts).
 	const usage = createUsage({
 		models: observedModels,
@@ -575,7 +580,7 @@ export async function openBotHarness(options: {
 		maxRunningVms: options.maxRunningVms,
 	});
 	// Built-in web search for Anthropic models (native-search.ts); in the baseline like the web tools it stands in for.
-	install(createNativeSearchExtension({ dataDir: dir }));
+	install(nativeSearch.extension);
 
 	let releaseLock: (() => void) | undefined;
 	if (options.exclusive) {
@@ -677,6 +682,7 @@ export async function openBotHarness(options: {
 	approvals.onAllowApp(appDesigner.onAllowed);
 	web.attach(harness);
 	browser.attach(harness);
+	nativeSearch.attach(harness);
 	vaultLogin.attach(harness);
 	connectors.attach(harness, {
 		install: (extension) => registry.install(extension),
