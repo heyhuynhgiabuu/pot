@@ -422,6 +422,10 @@ export type TimezoneInfo = {
 	/** The server's own zone: what "Auto-detect" means (routines run on the server, which may be another computer). */
 	detected: string;
 };
+export type LocationInfo = {
+	city: string | null;
+	country: string | null;
+};
 /** `GET /api/settings/web-search`: the search provider set in Settings, or none (`builtIn`: Anthropic models use their own). */
 export type WebSearchInfo = {
 	provider: "searxng" | "brave" | "tavily" | null;
@@ -1058,6 +1062,11 @@ export const api = {
 		call("PUT", "/api/settings/timezone", { timezone }),
 	/** Back to auto-detect: routines follow this computer's time zone again. */
 	autoTimezone: (): Promise<TimezoneInfo> => call("PUT", "/api/settings/timezone", { auto: true }),
+	/** Approximate location used in chat prompts and search localization. */
+	location: (): Promise<LocationInfo> => call("GET", "/api/settings/location"),
+	/** Save or clear the owner's approximate location. */
+	setLocation: (patch: { city?: string | null; country?: string | null }): Promise<LocationInfo> =>
+		call("PUT", "/api/settings/location", patch),
 	/** Quiet hours setting (OFF by default; defers external phone alerts). */
 	quietHours: (): Promise<QuietHoursInfo> => call("GET", "/api/settings/quiet-hours"),
 	/** Save quiet hours toggle or HH:MM window. */

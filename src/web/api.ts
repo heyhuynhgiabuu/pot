@@ -68,6 +68,7 @@ import { suggestionFromEntry, untrustedReviewData } from "../core/routine-feedba
 import { safePreauths, validatePreauth } from "../core/routine-preauth.ts";
 import type { Routine } from "../core/routine-store.ts";
 import {
+	getOwnerLocation,
 	getOwnerTimezone,
 	getQuietHours,
 	listRoutines,
@@ -75,6 +76,7 @@ import {
 	RoutineDoc,
 	RoutineIndexDoc,
 	readRoutine,
+	saveOwnerLocation,
 	saveQuietHours,
 } from "../core/routine-store.ts";
 import { ONCE_DONE, TEST_RUNNING } from "../core/routines.ts";
@@ -1537,4 +1539,44 @@ export async function setTimezoneApi(
 		status: 200,
 		json: { timezone: stored, autoDetected: auto, detected: defaultTimeZone() },
 	};
+}
+
+/** `GET /api/settings/location`: the owner's saved approximate location (`{ city, country }`). */
+export async function locationApi(bot: BotHarness): Promise<ApiResult> {
+	const saved = await getOwnerLocation(bot.harness);
+	return {
+		status: 200,
+		json: {
+			city: saved?.city ?? null,
+			country: saved?.country ?? null,
+		},
+	};
+}
+
+/** `PUT /api/settings/location`: validate and save or clear `{ city?: string | null, country?: string | null }`. */
+export async function setLocationApi(
+	bot: BotHarness,
+	body: Record<string, unknown>,
+): Promise<ApiResult> {
+	if (body.city !== undefined && body.city !== null && typeof body.city !== "string") {
+		throw new HttpError(400, "City must be a string or null.");
+	}
+	if (body.country !== undefined && body.country !== null && typeof body.country !== "string") {
+		throw new HttpError(400, "Country must be a string or null.");
+	}
+	try {
+		const saved = await saveOwnerLocation(bot.harness, {
+			...(body.city !== undefined ? { city: body.city as string | null } : {}),
+			...(body.country !== undefined ? { country: body.country as string | null } : {}),
+		});
+		return {
+			status: 200,
+			json: {
+				city: saved?.city ?? null,
+				country: saved?.country ?? null,
+			},
+		};
+	} catch (error) {
+		throw new HttpError(400, error instanceof Error ? error.message : String(error));
+	}
 }

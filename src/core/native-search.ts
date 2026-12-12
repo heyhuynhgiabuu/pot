@@ -29,7 +29,9 @@ import {
 	hook,
 	section,
 } from "@earendil-works/pi-durable";
+import { cleanLocationCity, isIsoCountryCode, type OwnerLocation } from "../shared/location.ts";
 import { botForConversation } from "./bots.ts";
+import { OwnerDoc } from "./routine-store.ts";
 import {
 	appendProvenanceUrls,
 	readConfigFile,
@@ -44,6 +46,42 @@ export const NATIVE_WEB_SEARCH_TOOL = {
 	name: "web_search",
 	max_uses: 5,
 } as const;
+
+/** Approximate owner location sent on Anthropic's `web_search_20250305` tool. */
+export type NativeSearchUserLocation = {
+	type: "approximate";
+	country: string;
+	city?: string;
+	timezone?: string;
+};
+
+function placeTimezone(raw: string | undefined): string | undefined {
+	if (!raw) return undefined;
+	const zone = raw.trim();
+	if (zone === "Asia/Saigon") return "Asia/Ho_Chi_Minh";
+	if (!zone.includes("/") || zone.startsWith("Etc/")) return undefined;
+	return zone;
+}
+
+/** Build a validated `user_location` payload only when a valid ISO country is set (avoids Anthropic HTTP 400). */
+export function buildUserLocation(
+	location: OwnerLocation | undefined,
+	explicitTimezone?: string,
+): NativeSearchUserLocation | undefined {
+	const country =
+		typeof location?.country === "string" && isIsoCountryCode(location.country.toUpperCase())
+			? location.country.toUpperCase()
+			: undefined;
+	if (!country) return undefined;
+	const city = cleanLocationCity(location?.city);
+	const timezone = placeTimezone(explicitTimezone);
+	return {
+		type: "approximate",
+		country,
+		...(city ? { city } : {}),
+		...(timezone ? { timezone } : {}),
+	};
+}
 
 /** How a bot writes an answer built from web results. */
 export const WEB_ANSWERS_TEXT =
@@ -92,7 +130,11 @@ function withoutClashingToolBlocks(messages: unknown): unknown[] | undefined {
 export function withNativeSearch(
 	model: Pick<Model<Api>, "api">,
 	payload: unknown,
-	facts: { webOn: boolean; providerConfigured: boolean },
+	facts: {
+		webOn: boolean;
+		providerConfigured: boolean;
+		userLocation?: NativeSearchUserLocation;
+	},
 ): unknown {
 	if (model.api !== "anthropic-messages") return undefined;
 	if (!facts.webOn || facts.providerConfigured) return undefined;
@@ -100,15 +142,29 @@ export function withNativeSearch(
 	const tools = (payload as { tools?: unknown }).tools;
 	const current: Tool[] = Array.isArray(tools) ? (tools as Tool[]) : [];
 	const messages = withoutClashingToolBlocks((payload as { messages?: unknown }).messages);
-	if (current.some((tool) => tool.type === NATIVE_WEB_SEARCH_TOOL.type)) {
-		return messages === undefined ? undefined : { ...payload, messages };
+	const nativeTool = facts.userLocation
+		? { ...NATIVE_WEB_SEARCH_TOOL, user_location: facts.userLocation }
+		: { ...NATIVE_WEB_SEARCH_TOOL };
+	const existingIndex = current.findIndex((tool) => tool.type === NATIVE_WEB_SEARCH_TOOL.type);
+	if (existingIndex >= 0) {
+		const existing = current[existingIndex];
+		const existingLoc = (existing as { user_location?: unknown } | undefined)?.user_location;
+		if (JSON.stringify(existingLoc) === JSON.stringify(facts.userLocation)) {
+			return messages === undefined ? undefined : { ...payload, messages };
+		}
+		const updated = current.map((tool, index) => (index === existingIndex ? nativeTool : tool));
+		return {
+			...payload,
+			...(messages === undefined ? {} : { messages }),
+			tools: updated,
+		};
 	}
 	// Drop only the function tool of the same name (it would clash with, and could only refuse, the native one).
 	const kept = current.filter((tool) => tool.name !== NATIVE_WEB_SEARCH_TOOL.name);
 	return {
 		...payload,
 		...(messages === undefined ? {} : { messages }),
-		tools: [...kept, { ...NATIVE_WEB_SEARCH_TOOL }],
+		tools: [...kept, nativeTool],
 	};
 }
 
@@ -250,7 +306,13 @@ export function createNativeSearch(options: { dataDir: string }): {
 					// A conversation with no bot (none should reach a model) is left alone.
 					if (!record) return undefined;
 					const providerConfigured = readConfigFile(options.dataDir).provider !== null;
-					const next = withNativeSearch(model, payload, { webOn: true, providerConfigured });
+					const owner = providerConfigured ? undefined : await api.snapshot(OwnerDoc, context);
+					const userLocation = buildUserLocation(owner?.location, owner?.timezone || undefined);
+					const next = withNativeSearch(model, payload, {
+						webOn: true,
+						providerConfigured,
+						...(userLocation ? { userLocation } : {}),
+					});
 					return next === undefined ? undefined : { payload: next };
 				},
 				afterResponse: async (message, api, context) => {

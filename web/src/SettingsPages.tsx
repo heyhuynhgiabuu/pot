@@ -25,6 +25,7 @@ import { formatTokens } from "./format.ts";
 import { ImportMemoryRows } from "./ImportMemory.tsx";
 import { tr, trPlural } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
+import { LocationRow } from "./LocationRow.tsx";
 import { NotificationsRow } from "./NotifyDevice.tsx";
 import { DollarLimitForm, Refresh, useLoad } from "./Panels.tsx";
 import type { PushStatus } from "./push.ts";
@@ -325,6 +326,7 @@ export function GeneralPage({
 						/>
 					) : null}
 				</SettingRow>
+				<LocationRow onUnauthorized={onUnauthorized} />
 				<ImportMemoryRows onUnauthorized={onUnauthorized} />
 			</SettingGroup>
 			<SettingGroup id="phone" title={tr("On your phone")}>
