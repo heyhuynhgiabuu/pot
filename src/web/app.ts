@@ -109,6 +109,14 @@ import {
 	retryBotConnectorsApi,
 } from "./connectors-api.ts";
 import { compactApi, contextApi } from "./context-api.ts";
+import {
+	type CustomProvidersDeps,
+	createCustomProviderApi,
+	deleteCustomProviderApi,
+	discoverCustomProviderModelsApi,
+	listCustomProvidersApi,
+	updateCustomProviderApi,
+} from "./custom-providers-api.ts";
 import { deskApi } from "./desk-api.ts";
 import { entryDtos, viewLive } from "./dto.ts";
 import { createGoogleClientApi } from "./google-client-api.ts";
@@ -259,6 +267,8 @@ export type WebServerOptions = {
 	publicUrl?: string;
 	/** Connect / sign out subscriptions (M1); absent = the `/api/settings/subscriptions` routes answer 503. */
 	subscriptions?: Subscriptions;
+	/** User-configured custom AI providers; absent = `/api/settings/models/custom*` routes answer 503. */
+	customProviders?: CustomProvidersDeps;
 	/**
 	 * Secure access (docs/secure-access-design.md S2): how the Tailscale program is found (`binaryPath` from
 	 * `PI_BOT_TAILSCALE_PATH`). Absent, or unless the socket is bound on exactly 127.0.0.1 (the address Serve forwards to):
@@ -907,6 +917,36 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			method: "GET",
 			pattern: /^\/api\/settings\/models\/available$/,
 			handler: () => availableModelsApi(options.subscriptions),
+		},
+		{
+			method: "GET",
+			pattern: /^\/api\/settings\/models\/custom$/,
+			handler: () => listCustomProvidersApi(options.customProviders),
+		},
+		{
+			method: "POST",
+			pattern: /^\/api\/settings\/models\/custom\/discover$/,
+			body: true,
+			handler: ({ body }) => discoverCustomProviderModelsApi(options.customProviders, body),
+		},
+		{
+			method: "POST",
+			pattern: /^\/api\/settings\/models\/custom$/,
+			body: true,
+			handler: ({ body }) => createCustomProviderApi(bot, options.customProviders, body),
+		},
+		{
+			method: "PUT",
+			pattern: /^\/api\/settings\/models\/custom\/([^/]+)$/,
+			body: true,
+			handler: ({ params, body }) =>
+				updateCustomProviderApi(bot, options.customProviders, params[0] as string, body),
+		},
+		{
+			method: "DELETE",
+			pattern: /^\/api\/settings\/models\/custom\/([^/]+)$/,
+			handler: ({ params }) =>
+				deleteCustomProviderApi(bot, options.customProviders, params[0] as string),
 		},
 		{
 			method: "GET",

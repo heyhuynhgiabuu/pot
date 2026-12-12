@@ -41,6 +41,7 @@ const TOP_LEVEL_DIRS = ["workspace", "skills", "apps", "avatars"] as const;
 /** Explicit allowlist of durable non-secret files under `<dataDir>/state/`. */
 const STATE_NON_SECRET_FILES = [
 	"connector-servers.json",
+	"custom-providers.json",
 	"web-search.json",
 	"app-pack-pins.json",
 	"seen.json",

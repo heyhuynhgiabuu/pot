@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { errorMessage } from "./core/cli-session.ts";
 import { fileCredentialStore, loadOrCreateDeviceId, modelAuthPath } from "./core/credentials.ts";
+import { CustomProviderStore } from "./core/custom-providers.ts";
 import { botDataDir, openBotHarness } from "./core/harness.ts";
 import { createBotModels } from "./core/models.ts";
 import { roomTarget } from "./core/notify.ts";
@@ -146,7 +147,8 @@ export async function main({
 	}
 	const stateDir = path.join(path.resolve(botDataDir()), "state");
 	const credentials = fileCredentialStore(modelAuthPath(stateDir));
-	const models = createModels(credentials);
+	const customProviderStore = new CustomProviderStore(stateDir);
+	const models = createModels(credentials, { customProviders: customProviderStore.list() });
 	let bot: Awaited<ReturnType<typeof openBotHarness>>;
 	// Group chats (G1): the chain task must be in the registry before `resume()`, so it is installed here.
 	const rooms = createRooms();
@@ -238,6 +240,7 @@ export async function main({
 			auth,
 			rooms,
 			subscriptions,
+			customProviders: { store: customProviderStore, models, credentials },
 			host: config.host,
 			port: config.port,
 			allowRemote: config.allowRemote,

@@ -20,6 +20,7 @@
 // A `tool_addition` of the function `web_search` there is rejected as a duplicate name (400 `tool_name_conflict`), and a
 // `tool_removal` of `web_search` would name the native tool, so both are dropped too.
 
+import path from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Extension, Harness } from "@earendil-works/pi-durable";
 import {
@@ -31,6 +32,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { cleanLocationCity, isIsoCountryCode, type OwnerLocation } from "../shared/location.ts";
 import { botForConversation } from "./bots.ts";
+import { CustomProviderStore } from "./custom-providers.ts";
 import { OwnerDoc } from "./routine-store.ts";
 import {
 	appendProvenanceUrls,
@@ -299,6 +301,9 @@ export function createNativeSearch(options: { dataDir: string }): {
 			hook(GenerationTask, {
 				beforeProviderRequest: async ({ model, payload }, api, context) => {
 					if (model.api !== "anthropic-messages") return undefined;
+					// Custom anthropic-compatible endpoints (e.g. Ollama/LiteLLM) commonly reject Anthropic's `web_search_20250305`.
+					const stateDir = path.join(path.resolve(options.dataDir), "state");
+					if (new CustomProviderStore(stateDir).get(model.provider)) return undefined;
 					// A tool-free conversation (such as a weekly routine review) must stay tool-free at the provider.
 					const agent = await api.snapshot(AgentDoc, api.conversationId, context);
 					if (Array.isArray(agent?.tools) && agent.tools.length === 0) return undefined;

@@ -6,11 +6,13 @@ import { Alert } from "./Alert.tsx";
 import {
 	ApiError,
 	api,
+	type CustomProviderView,
 	type LoginState,
 	type PiAuthImportItem,
 	type PiAuthImportPreview,
 	UnauthorizedError,
 } from "./api.ts";
+import { CustomProviderModal } from "./CustomProviderModal.tsx";
 import { tr, trPlural } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
@@ -398,14 +400,17 @@ export function KeyPanel(props: {
 /** Semantic list of currently connected AI providers with status and inline account actions. */
 export function ConnectedAccounts(props: {
 	providers: readonly ModelProvider[];
+	hideEmptyNote?: boolean;
 	error?: ProviderError;
 	busyId?: string;
 	onAction: (provider: ModelProvider, mode: ConnectMode, isUpdate: boolean) => void;
 	onSignOut: (id: string) => void;
 }) {
-	const { providers, error, busyId, onAction, onSignOut } = props;
+	const { providers, hideEmptyNote, error, busyId, onAction, onSignOut } = props;
 	if (providers.length === 0) {
-		return <p className="quiet">No accounts connected yet. Choose a provider below to start.</p>;
+		return hideEmptyNote ? null : (
+			<p className="quiet">{tr("No accounts connected yet. Choose a provider below to start.")}</p>
+		);
 	}
 	return (
 		<section className="models-section" aria-labelledby="connected-accounts-title">
@@ -1027,15 +1032,127 @@ export function ImportPiAuthModal(props: {
 	);
 }
 
+/** Saved user-configured custom providers with add, edit, and remove controls. */
+export function CustomProvidersSection(props: {
+	providers: readonly CustomProviderView[];
+	busyId?: string;
+	error?: ProviderError;
+	onAdd: () => void;
+	onEdit: (provider: CustomProviderView) => void;
+	onDelete: (id: string) => void;
+}) {
+	const { providers, busyId, error, onAdd, onEdit, onDelete } = props;
+	const [confirmId, setConfirmId] = useState<string | undefined>();
+	return (
+		<section className="models-section" aria-labelledby="custom-providers-title">
+			<div className="models-section-row">
+				<h2 id="custom-providers-title" className="models-section-head">
+					{tr("Custom providers")}
+				</h2>
+				<button type="button" className="ghost" onClick={onAdd}>
+					{tr("Add custom provider")}
+				</button>
+			</div>
+			{providers.length === 0 ? (
+				<p className="quiet">
+					{tr("Connect local or self-hosted endpoints (such as Ollama or LM Studio).")}
+				</p>
+			) : (
+				<ul className="model-account-list">
+					{providers.map((provider) => {
+						const confirming = confirmId === provider.id;
+						const apiLabel = provider.api === "anthropic-messages" ? tr("Anthropic") : tr("OpenAI");
+						const count = trPlural(provider.models.length, "{n} model", "{n} models");
+						return (
+							<li key={provider.id} className="model-account-row">
+								<div className="model-account-main">
+									<span className="provider-mark" aria-hidden="true">
+										<ProviderMark id={provider.id} name={provider.name} size={16} />
+									</span>
+									<span className="model-account-name">{provider.name}</span>
+									<span className="model-account-type">{apiLabel}</span>
+									{provider.hasKey ? (
+										<span className="model-account-type">{tr("API key")}</span>
+									) : null}
+									<span className="model-account-status">
+										{provider.baseUrl} · {count}
+									</span>
+								</div>
+								<div className="model-account-actions">
+									<button type="button" className="ghost small" onClick={() => onEdit(provider)}>
+										{tr("Edit")}
+									</button>
+									{confirming ? (
+										<>
+											<button
+												type="button"
+												className="ghost small"
+												onClick={() => setConfirmId(undefined)}
+											>
+												{tr("Cancel")}
+											</button>
+											<button
+												type="button"
+												className="danger small"
+												disabled={busyId === provider.id}
+												onClick={() => {
+													setConfirmId(undefined);
+													onDelete(provider.id);
+												}}
+											>
+												{tr("Remove")}
+											</button>
+										</>
+									) : (
+										<button
+											type="button"
+											className="ghost small"
+											aria-busy={busyId === provider.id}
+											onClick={() => setConfirmId(provider.id)}
+										>
+											{tr("Remove")}
+										</button>
+									)}
+								</div>
+								{confirming ? (
+									<p className="hint custom-provider-confirm">
+										{tr("Removing clears any assistant or default model using this provider.")}
+									</p>
+								) : null}
+								{error?.id === provider.id ? (
+									<div className="model-account-error">
+										<Alert
+											message={tr("Couldn't update {name}.", { name: provider.name })}
+											details={error.message}
+										/>
+									</div>
+								) : null}
+							</li>
+						);
+					})}
+				</ul>
+			)}
+		</section>
+	);
+}
+
 /** Settings › AI accounts page: default model, connected accounts, popular providers, and modals. */
 export function ModelsPage(props: { onUnauthorized: () => void; onModelsChanged?: () => void }) {
 	const { onUnauthorized, onModelsChanged } = props;
 	const list = useLoad(api.subscriptions, onUnauthorized);
 	const models = useLoad(async () => (await api.availableModels()).groups, onUnauthorized);
+	const customProviders = useLoad(
+		async () => (await api.listCustomProviders()).providers,
+		onUnauthorized,
+	);
 	const [connect, setConnect] = useState<ConnectTarget | undefined>();
 	const [moreOpen, setMoreOpen] = useState(false);
 	const [importOpen, setImportOpen] = useState(false);
+	const [customModal, setCustomModal] = useState<
+		{ mode: "create" | "edit"; provider?: CustomProviderView; opener?: HTMLElement } | undefined
+	>();
 	const [signingOut, setSigningOut] = useState<string | undefined>();
+	const [deletingCustom, setDeletingCustom] = useState<string | undefined>();
 	const [error, setError] = useState<ProviderError | undefined>();
 	const [defaultRefresh, setDefaultRefresh] = useState(0);
 	const moreOpener = useRef<HTMLElement | undefined>(undefined);
@@ -1043,19 +1160,23 @@ export function ModelsPage(props: { onUnauthorized: () => void; onModelsChanged?
 
 	const fail = (id?: string) => (cause: unknown) => {
 		setSigningOut(undefined);
+		setDeletingCustom(undefined);
 		if (cause instanceof UnauthorizedError) onUnauthorized();
 		else setError({ id, message: cause instanceof Error ? cause.message : String(cause) });
 	};
 
 	const finish = () => {
 		setSigningOut(undefined);
+		setDeletingCustom(undefined);
 		setConnect(undefined);
 		setMoreOpen(false);
 		setImportOpen(false);
+		setCustomModal(undefined);
 		setError(undefined);
 		setDefaultRefresh((n) => n + 1);
 		list.reload();
 		models.reload();
+		customProviders.reload();
 		onModelsChanged?.();
 	};
 
@@ -1084,10 +1205,12 @@ export function ModelsPage(props: { onUnauthorized: () => void; onModelsChanged?
 	};
 
 	const grouped = list.data ? groupModelProviders(list.data.providers, models.data) : undefined;
+	const savedCustom = customProviders.data ?? [];
 	const errorHandledByChild =
 		error?.id !== undefined &&
 		(connect?.provider.id === error.id ||
-			grouped?.connected.some((provider) => provider.id === error.id));
+			grouped?.connected.some((provider) => provider.id === error.id) ||
+			savedCustom.some((provider) => provider.id === error.id));
 
 	return (
 		<section className="models-page" aria-labelledby="models-title">
@@ -1108,6 +1231,7 @@ export function ModelsPage(props: { onUnauthorized: () => void; onModelsChanged?
 				<>
 					<ConnectedAccounts
 						providers={grouped.connected}
+						hideEmptyNote={savedCustom.length > 0}
 						error={error}
 						busyId={signingOut}
 						onAction={(provider, mode, isUpdate) => openConnect(provider, mode, isUpdate)}
@@ -1171,6 +1295,28 @@ export function ModelsPage(props: { onUnauthorized: () => void; onModelsChanged?
 						/>
 					) : null}
 				</>
+			) : null}
+			<CustomProvidersSection
+				providers={savedCustom}
+				busyId={deletingCustom}
+				error={error}
+				onAdd={() => setCustomModal({ mode: "create", opener: activeOpener() })}
+				onEdit={(provider) => setCustomModal({ mode: "edit", provider, opener: activeOpener() })}
+				onDelete={(id) => {
+					setError(undefined);
+					setDeletingCustom(id);
+					api.deleteCustomProvider(id).then(finish, fail(id));
+				}}
+			/>
+			{customModal ? (
+				<CustomProviderModal
+					key={customModal.provider?.id ?? "new"}
+					existing={customModal.provider}
+					opener={customModal.opener}
+					onSaved={finish}
+					onClose={() => setCustomModal(undefined)}
+					onUnauthorized={onUnauthorized}
+				/>
 			) : null}
 			<WebSearchGroup onUnauthorized={onUnauthorized} />
 		</section>

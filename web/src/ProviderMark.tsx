@@ -24,7 +24,7 @@ export function ProviderMark({
 			return (
 				<svg
 					className="provider-logo"
-					viewBox="0 0 24 24"
+					viewBox={logo.viewBox ?? "0 0 24 24"}
 					width={size}
 					height={size}
 					fill="currentColor"

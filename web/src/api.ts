@@ -17,6 +17,14 @@ import type {
 	ConnectorPresetCategory,
 	ConnectorPresetIcon,
 } from "../../src/shared/connector-presets.ts";
+import type {
+	CustomProviderApi,
+	CustomProviderModel,
+	CustomProviderView,
+} from "../../src/shared/custom-providers.ts";
+
+export type { CustomProviderApi, CustomProviderModel, CustomProviderView };
+
 import type { LoginDraft as VaultLoginDraft } from "../../src/shared/vault-login-input.ts";
 import type { CardFields, ContactFields } from "../../src/shared/vault-private-fields.ts";
 import type { RoomInfo, RoomMessagesPage } from "./rooms.ts";
@@ -1163,6 +1171,38 @@ export const api = {
 		call("DELETE", `/api/connectors/oauth/accounts/${encodeURIComponent(presetId)}/default`),
 	availableModels: (): Promise<{ groups: ModelGroup[] }> =>
 		call("GET", "/api/settings/models/available"),
+	listCustomProviders: (): Promise<{ providers: CustomProviderView[] }> =>
+		call("GET", "/api/settings/models/custom"),
+	createCustomProvider: (input: {
+		id?: string;
+		name: string;
+		api: CustomProviderApi;
+		baseUrl: string;
+		apiKey?: string;
+		models: CustomProviderModel[];
+	}): Promise<{ provider: CustomProviderView }> =>
+		call("POST", "/api/settings/models/custom", input),
+	updateCustomProvider: (
+		id: string,
+		input: {
+			name: string;
+			api: CustomProviderApi;
+			baseUrl: string;
+			apiKey?: string;
+			clearKey?: boolean;
+			models: CustomProviderModel[];
+		},
+	): Promise<{ provider: CustomProviderView }> =>
+		call("PUT", `/api/settings/models/custom/${encodeURIComponent(id)}`, input),
+	deleteCustomProvider: (id: string): Promise<{ ok: true }> =>
+		call("DELETE", `/api/settings/models/custom/${encodeURIComponent(id)}`),
+	discoverCustomProviderModels: (input: {
+		api: CustomProviderApi;
+		baseUrl: string;
+		apiKey?: string;
+		providerId?: string;
+	}): Promise<{ models: CustomProviderModel[] }> =>
+		call("POST", "/api/settings/models/custom/discover", input),
 	defaultModel: (): Promise<{ model: ModelRef | null }> =>
 		call("GET", "/api/settings/default-model"),
 	setDefaultModel: (model: ModelRef): Promise<{ model: ModelRef }> =>

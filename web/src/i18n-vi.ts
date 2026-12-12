@@ -1565,4 +1565,44 @@ export const VI_MESSAGES: Record<string, string> = {
 	"e.g. Ho Chi Minh City": "ví dụ: Thành phố Hồ Chí Minh",
 	"Couldn't load location.": "Không tải được vị trí.",
 	"Couldn't save location.": "Không lưu được vị trí.",
+
+	// Custom AI providers (Settings -> AI accounts)
+	"No accounts connected yet. Choose a provider below to start.":
+		"Chưa kết nối tài khoản nào. Hãy chọn một nhà cung cấp bên dưới để bắt đầu.",
+	"Custom providers": "Nhà cung cấp tuỳ chỉnh",
+	"Add custom provider": "Thêm nhà cung cấp tuỳ chỉnh",
+	"Edit custom provider": "Chỉnh sửa nhà cung cấp tuỳ chỉnh",
+	"Connect local or self-hosted endpoints (such as Ollama or LM Studio).":
+		"Kết nối điểm cuối cục bộ hoặc tự vận hành (như Ollama hoặc LM Studio).",
+	"Quick presets": "Mẫu cấu hình nhanh",
+	Custom: "Tuỳ chỉnh",
+	"Couldn't save custom provider.": "Không lưu được nhà cung cấp tuỳ chỉnh.",
+	"e.g. Ollama": "ví dụ: Ollama",
+	"Provider ID": "Mã nhà cung cấp",
+	"Lowercase letters, digits, and hyphens only.":
+		"Chỉ dùng chữ thường không dấu, chữ số và dấu gạch ngang.",
+	"API format": "Chuẩn giao tiếp",
+	"OpenAI-compatible": "Tương thích OpenAI",
+	"Anthropic-compatible": "Tương thích Anthropic",
+	"Endpoint URL": "Địa chỉ điểm cuối",
+	"API key (optional)": "Khoá API (tuỳ chọn)",
+	"Saved (leave blank to keep)": "Đã lưu (để trống nếu giữ nguyên)",
+	"Leave empty for local servers without auth": "Để trống với máy chủ nội bộ không cần xác thực",
+	"Remove saved key": "Xoá khoá đã lưu",
+	"Fetch models": "Lấy danh sách mô hình",
+	"Fetching…": "Đang lấy…",
+	"No models returned by the endpoint.": "Điểm cuối không trả về mô hình nào.",
+	"Found {n} models.": "Đã tìm thấy {n} mô hình.",
+	"Add at least one model ID.": "Vui lòng thêm ít nhất một mã mô hình.",
+	"Model IDs, e.g. llama3.2, qwen2.5-coder": "Mã mô hình, ví dụ: llama3.2, qwen2.5-coder",
+	"Configured models": "Mô hình đã cấu hình",
+	Reasoning: "Suy luận",
+	Models: "Mô hình",
+	"Remove model": "Xoá mô hình",
+	"Fetch models from the endpoint or enter model IDs above.":
+		"Nhấn lấy danh sách từ điểm cuối hoặc nhập mã mô hình ở trên.",
+	"Removing clears any assistant or default model using this provider.":
+		"Khi xoá, các trợ lý hoặc cấu hình mặc định đang dùng nhà cung cấp này sẽ được đặt lại.",
+	OpenAI: "OpenAI",
+	Anthropic: "Anthropic",
 };

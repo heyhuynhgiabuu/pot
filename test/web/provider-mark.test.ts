@@ -1,11 +1,12 @@
-// ProviderMark & brand marks (web/src/ProviderMark.tsx & web/src/provider-logos.ts): known providers render inline
-// currentColor SVGs fetched from official marks, others fall back to deterministic `--av-0..7` monogram badges.
+// ProviderMark & brand marks (web/src/ProviderMark.tsx & web/src/provider-logos.ts): all 43 builtin providers plus
+// Ollama / LM Studio presets render official inline currentColor SVGs; custom IDs fall back to `--av-0..7` badges.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { build } from "esbuild";
 import { buildUi } from "../../scripts/build-ui.ts";
 import { PROVIDER_LOGOS, providerInitials, providerTone } from "../../web/src/provider-logos.ts";
@@ -42,73 +43,37 @@ export const render = (id, name, size) => renderToString(createElement(ProviderM
 	}
 }
 
-test("PROVIDER_LOGOS covers 42 official builtin providers cleanly without custom presets", () => {
-	const expectedIds = [
-		"amazon-bedrock",
-		"ant-ling",
-		"anthropic",
-		"azure",
-		"baseten",
-		"cerebras",
-		"cloudflare-ai-gateway",
-		"cloudflare-workers-ai",
-		"deepseek",
-		"fireworks",
-		"github-copilot",
-		"google",
-		"google-vertex",
-		"groq",
-		"huggingface",
-		"kimi-coding",
-		"meta",
-		"minimax",
-		"minimax-cn",
-		"mistral",
-		"moonshotai",
-		"moonshotai-cn",
-		"nvidia",
-		"openai",
-		"openai-codex",
-		"opencode",
-		"opencode-go",
-		"openrouter",
-		"qwen-token-plan",
-		"qwen-token-plan-cn",
-		"qwen-token-plan-individual",
-		"qwen-token-plan-individual-cn",
-		"together",
-		"typesafe",
-		"vercel-ai-gateway",
-		"xai",
-		"xiaomi",
-		"xiaomi-token-plan-ams",
-		"xiaomi-token-plan-cn",
-		"xiaomi-token-plan-sgp",
-		"zai",
-		"zai-coding-cn",
-	];
-	for (const id of expectedIds) {
-		assert.equal(Object.hasOwn(PROVIDER_LOGOS, id), true, `missing logo for ${id}`);
+test("PROVIDER_LOGOS covers every builtin provider (43/43) plus Ollama and LM Studio presets", () => {
+	const allBuiltins = builtinProviders();
+	assert.ok(allBuiltins.length >= 43);
+	for (const provider of allBuiltins) {
+		assert.equal(
+			Object.hasOwn(PROVIDER_LOGOS, provider.id),
+			true,
+			`missing logo for builtin provider ${provider.id}`,
+		);
 	}
-	assert.equal(
-		Object.hasOwn(PROVIDER_LOGOS, "ollama"),
-		false,
-		"custom providers stay out of builtin map",
-	);
+	for (const presetId of ["ollama", "lmstudio", "lm-studio"]) {
+		assert.equal(
+			Object.hasOwn(PROVIDER_LOGOS, presetId),
+			true,
+			`missing logo for preset ${presetId}`,
+		);
+	}
 });
 
 test("providerInitials and providerTone derive clean deterministic monograms", () => {
-	assert.equal(providerInitials("Radius", "radius"), "RA");
+	assert.equal(providerInitials("My Local LLM", "my-local-llm"), "ML");
 	assert.equal(providerInitials("Phở AI", "pho-ai"), "PA");
-	assert.equal(providerInitials(undefined, "my-custom"), "MC");
+	assert.equal(providerInitials(undefined, "vllm-home"), "VH");
 	assert.equal(providerInitials("", "---"), "AI");
 
-	const tone = providerTone("radius");
+	const tone = providerTone("my-local-llm");
 	assert.ok(tone >= 0 && tone <= 7);
-	assert.equal(providerTone("radius"), tone);
+	assert.equal(providerTone("my-local-llm"), tone);
 });
 
-test("ProviderMark renders official SVG (including fill-rule) and monogram badge fallback", async () => {
+test("ProviderMark renders official SVGs (including Radius viewBox and fill-rule) and custom monogram fallback", async () => {
 	const deepseek = await renderProviderMark("deepseek", "DeepSeek", 20);
 	assert.match(
 		deepseek,
@@ -116,12 +81,15 @@ test("ProviderMark renders official SVG (including fill-rule) and monogram badge
 	);
 	assert.doesNotMatch(deepseek, /provider-badge/);
 
-	const codex = await renderProviderMark("openai-codex", "ChatGPT (Codex)", 16);
-	assert.match(codex, /<svg class="provider-logo"/);
-	assert.match(codex, /fill-rule="evenodd"/);
+	const radius = await renderProviderMark("radius", "Radius", 16);
+	assert.match(radius, /<svg class="provider-logo"[^>]*viewBox="0 0 560 560"/);
 
-	const fallback = await renderProviderMark("radius", "Radius", 16);
-	assert.match(fallback, /^<span class="provider-badge" data-tone="[0-7]">RA<\/span>$/);
+	const ollama = await renderProviderMark("ollama", "Ollama", 16);
+	assert.match(ollama, /<svg class="provider-logo"/);
+	assert.match(ollama, /fill-rule="evenodd"/);
+
+	const fallback = await renderProviderMark("my-local-llm", "My Local LLM", 16);
+	assert.match(fallback, /^<span class="provider-badge" data-tone="[0-7]">ML<\/span>$/);
 	assert.doesNotMatch(fallback, /<svg/);
 	assert.doesNotMatch(fallback, /style=/);
 });

@@ -1,14 +1,22 @@
-// pi-ai model access: builtin providers over a credential store, plus model selection.
+// pi-ai model access: builtin providers + saved custom providers over a credential store, plus model selection.
 import type { CredentialStore, Models, MutableModels } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import type { CustomProviderConfig } from "../shared/custom-providers.ts";
+import { buildCustomProvider } from "./custom-providers.ts";
 
 export type ModelChoice = { provider: string; modelId: string };
 
-/** `Models` with every builtin provider installed over `credentials`. */
-export function createBotModels(credentials: CredentialStore): MutableModels {
+/** `Models` with every builtin provider plus optional custom providers installed over `credentials`. */
+export function createBotModels(
+	credentials: CredentialStore,
+	options?: { customProviders?: readonly CustomProviderConfig[] },
+): MutableModels {
 	const models = createModels({ credentials });
 	for (const provider of builtinProviders()) models.setProvider(provider);
+	for (const custom of options?.customProviders ?? []) {
+		models.setProvider(buildCustomProvider(custom, credentials));
+	}
 	return models;
 }
 
