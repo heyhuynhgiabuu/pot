@@ -865,14 +865,14 @@ export function extractToolResultSources(entry: EntryRecord): WebSourceDto[] {
 				pendingTitle = titleMatch[1].trim();
 				continue;
 			}
-			const urlMatch = SEARCH_ITEM_URL_RE.exec(line);
+			const urlMatch = pendingTitle !== undefined ? SEARCH_ITEM_URL_RE.exec(line) : null;
 			if (urlMatch?.[1]) {
 				candidates.push({
 					url: urlMatch[1],
 					...(pendingTitle ? { title: pendingTitle } : {}),
 				});
-				pendingTitle = undefined;
 			}
+			pendingTitle = undefined;
 		}
 		return normalizeWebSources(candidates, 20);
 	}
@@ -897,6 +897,7 @@ function isTurnBoundaryForSources(entry: EntryRecord, dto: EntryDto | undefined)
 	return (
 		dto.kind === "ask" ||
 		dto.kind === "ask-reply" ||
+		dto.kind === "room" ||
 		dto.kind === "routine" ||
 		dto.kind === "job-wake"
 	);
@@ -976,23 +977,25 @@ export function entryDtos(
 	connectors?: readonly ConnectorRecord[],
 	options?: EntryDtosOptions,
 ): EntryDto[] {
-	const contextEntries = options?.contextEntries ?? entries;
 	const dtos = entries.map((entry) =>
 		entryDto(entry, reactions?.get(entry.id as number), servers, connectors),
 	);
-	const contextDtos =
-		contextEntries === entries
-			? dtos
-			: contextEntries.map((entry) => entryDto(entry, undefined, servers, connectors));
-	const sourcesByEntryId = buildEntrySourcesMap(
-		contextEntries,
-		contextDtos,
-		options?.webSourcesByResponseId,
-	);
-	for (const dto of dtos) {
-		if (dto?.kind !== "assistant") continue;
-		const sources = sourcesByEntryId.get(dto.id);
-		if (sources && sources.length > 0) dto.sources = sources;
+	if (dtos.some((dto) => dto?.kind === "assistant")) {
+		const contextEntries = options?.contextEntries ?? entries;
+		const contextDtos =
+			contextEntries === entries
+				? dtos
+				: contextEntries.map((entry) => entryDto(entry, undefined, servers, connectors));
+		const sourcesByEntryId = buildEntrySourcesMap(
+			contextEntries,
+			contextDtos,
+			options?.webSourcesByResponseId,
+		);
+		for (const dto of dtos) {
+			if (dto?.kind !== "assistant") continue;
+			const sources = sourcesByEntryId.get(dto.id);
+			if (sources && sources.length > 0) dto.sources = sources;
+		}
 	}
 	const legacy = legacyRoomIds(dtos.map((dto, index) => dto ?? boundaryOf(entries[index])));
 	return dtos.filter((dto): dto is EntryDto => dto !== undefined && !legacy.has(dto.id));

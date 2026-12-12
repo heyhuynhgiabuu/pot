@@ -185,6 +185,8 @@ test("entryDtos harvests WebSourcesDoc, web_search, web_fetch, live contextEntri
 				'<untrusted_web_search provider="tavily" query="gia vang" fetched_at="2026-12-12T00:00:00Z">',
 				"1. Bảng giá PNJ 24h",
 				"   URL: https://pnj.com.vn/vang",
+				"   Snippet: Quoted URL follows:",
+				"   URL: https://decoy-inside-snippet.example/fake",
 				"2. Bad",
 				"   URL: javascript:alert(1)",
 				"3. VnExpress Kinh Doanh",

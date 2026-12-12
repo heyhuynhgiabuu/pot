@@ -632,8 +632,10 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 					toLive: (view) => viewLive(view, record.connectors),
 					// The snapshot and updates must carry reactions (P3a): without them a fresh page shows the chips from
 					// GET /messages for a moment, then this stream's first frame overwrites them and they disappear.
-					toDtos: async (entries, contextEntries = entries) =>
-						withApprovalCards(
+					toDtos: async (entries, contextEntries = entries) => {
+						if (entries.length === 0) return [];
+						const hasAssistant = entries.some((entry) => entry.model?.[0]?.role === "assistant");
+						return withApprovalCards(
 							bot,
 							record.conversationId,
 							entries,
@@ -649,17 +651,20 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 									),
 									bot.connectors.servers().map((server) => server.name),
 									record.connectors,
-									{
-										webSourcesByResponseId: await readWebSourcesMap(
-											bot.harness,
-											record.conversationId,
-										),
-										contextEntries,
-									},
+									hasAssistant
+										? {
+												webSourcesByResponseId: await readWebSourcesMap(
+													bot.harness,
+													record.conversationId,
+												),
+												contextEntries,
+											}
+										: undefined,
 								),
 							),
 							true,
-						),
+						);
+					},
 				});
 				return undefined;
 			},
