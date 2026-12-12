@@ -9,9 +9,10 @@
 import path from "node:path";
 import type { EntryRecord, InputEntry } from "@earendil-works/pi-durable";
 import { RUNS_MOUNT } from "../sandbox/run-folders.ts";
+import { formatOwnerLocation, type OwnerLocation } from "../shared/location.ts";
 import type { ConnectorServerConfig, ConnectorStatus } from "./connectors.ts";
 import type { BotHarness } from "./harness.ts";
-import { getOwnerTimezone } from "./routine-store.ts";
+import { getOwnerLocation, getOwnerTimezone } from "./routine-store.ts";
 import { describeMoment } from "./schedule.ts";
 
 /** Entry kind of a message the user typed (web or CLI). `data`: `{ text, at, zone, attachments? }`. */
@@ -28,6 +29,12 @@ export function describeNow(ms: number, zone: string): string {
 	const year = new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric" }).format(ms);
 	const [date = "", clock = ""] = describeMoment(ms, zone).split(", ");
 	return `[Now: ${date} ${year}, ${clock} (time zone ${zone})]`;
+}
+
+/** `[Location: Ho Chi Minh City, Vietnam]` in English for prompt clarity, or `undefined` when unset. */
+export function describeLocation(location?: OwnerLocation): string | undefined {
+	const text = formatOwnerLocation(location, "en");
+	return text ? `[Location: ${text}]` : undefined;
 }
 
 /** "512 B", "1.5 KB", "12 KB", "3.4 MB": 1024-based, one decimal under 10 (the client's `formatSize`). */
@@ -118,12 +125,17 @@ export async function userInput(
 	attachments: readonly MessageAttachment[] = [],
 ): Promise<{ content: string; entry: InputEntry }> {
 	const at = bot.now();
-	const zone = await getOwnerTimezone(bot.harness);
+	const [zone, location] = await Promise.all([
+		getOwnerTimezone(bot.harness),
+		getOwnerLocation(bot.harness),
+	]);
+	const locationLine = describeLocation(location);
 	const connectorLine = bot.connectors
 		? describeConnectors(bot.connectors.servers(), bot.connectors.status(slug))
 		: undefined;
 	const lines = [
 		describeNow(at, zone),
+		...(locationLine ? [locationLine] : []),
 		...(connectorLine ? [connectorLine] : []),
 		...describeAttachments(
 			attachments,

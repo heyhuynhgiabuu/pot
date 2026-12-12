@@ -52,6 +52,7 @@ import type { Routine, RoutineNotify, RunRecord } from "./routine-store.ts";
 import {
 	DEFAULT_COALESCE_MS,
 	DEFAULT_MAX_RUNS_PER_HOUR,
+	getOwnerLocation,
 	getOwnerTimezone,
 	listRoutines,
 	MAX_FAILURES,
@@ -88,6 +89,7 @@ import { assertSafeSkillName, readSkillForBot, type Skill, SkillError } from "./
 import { ASK_ENTRY_KIND, ASK_NOTE_ENTRY_KIND, ASK_REPLY_ENTRY_KIND } from "./team.ts";
 import { firstLine, messageText } from "./text.ts";
 import { SPEND_LIMIT_NOTE, WEEKLY_LIMIT_NOTE } from "./usage.ts";
+import { describeLocation } from "./user-input.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -138,10 +140,12 @@ export function routineInput(
 	zone: string,
 	test: boolean,
 	resolvedSkill?: Skill,
+	locationLine?: string,
 ): string {
 	const head = `[Routine "${routine.name}": ${test ? "test run" : "scheduled run"} at ${describeClock(at, zone)}]`;
 	const lines = [
 		head,
+		...(locationLine ? [locationLine] : []),
 		test
 			? "The user asked for a test of this routine and is waiting for the result."
 			: "This message was sent automatically by the routine, not typed by the user, and nobody is waiting for it.",
@@ -1029,7 +1033,15 @@ function createFireTask(
 						resolvedSkill,
 					);
 				} else {
-					content = routineInput(routine, input.at, zone, input.mode === "test", resolvedSkill);
+					const locationLine = describeLocation(await getOwnerLocation(runtime));
+					content = routineInput(
+						routine,
+						input.at,
+						zone,
+						input.mode === "test",
+						resolvedSkill,
+						locationLine,
+					);
 				}
 				const weekly = routine.weeklyReview
 					? weeklyReview(await listRoutines(runtime, conversationId), now, readSkill)

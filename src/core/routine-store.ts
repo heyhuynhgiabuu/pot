@@ -16,6 +16,12 @@ import type {
 	Tx,
 } from "@earendil-works/pi-durable";
 import { defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
+import {
+	cleanLocationCity,
+	isIsoCountryCode,
+	type OwnerLocation,
+	validateCity,
+} from "../shared/location.ts";
 import type { Preauth } from "./routine-preauth.ts";
 import type { Schedule } from "./schedule.ts";
 import { defaultTimeZone, isValidClockTime } from "./schedule.ts";
@@ -131,6 +137,7 @@ type IndexValue = { ids: string[]; next: number };
 /** `defaultModel` (M2): the model new bots and the primary bot at start use; absent = none saved (env / first available). */
 type OwnerValue = {
 	timezone: string;
+	location?: OwnerLocation;
 	defaultModel?: { provider: string; modelId: string };
 	quietHours?: QuietHours;
 };
@@ -210,6 +217,68 @@ export function exists(routine: Readonly<Routine> | undefined): routine is Reado
 /** The owner's time zone: the stored one, else (not stored yet) the server's. */
 export async function getOwnerTimezone(read: DocumentReader): Promise<string> {
 	return (await read.snapshot(OwnerDoc, ctx))?.timezone || defaultTimeZone();
+}
+
+/** The owner's configured approximate location (`{ city?, country? }`), or undefined when unset. */
+export async function getOwnerLocation(read: DocumentReader): Promise<OwnerLocation | undefined> {
+	const saved = (await read.snapshot(OwnerDoc, ctx))?.location;
+	if (!saved) return undefined;
+	const city = cleanLocationCity(saved.city);
+	const country =
+		typeof saved.country === "string" && isIsoCountryCode(saved.country.toUpperCase())
+			? saved.country.toUpperCase()
+			: undefined;
+	if (!city && !country) return undefined;
+	return { ...(city ? { city } : {}), ...(country ? { country } : {}) };
+}
+
+/** Validate and save (or clear when both fields are empty) the owner's approximate location on `OwnerDoc`. */
+export async function saveOwnerLocation(
+	harness: Harness,
+	next: { city?: string | null; country?: string | null },
+): Promise<OwnerLocation | undefined> {
+	return harness.commit(async (tx) => {
+		const owner = await tx.doc(OwnerDoc);
+		const current = owner.location ?? {};
+
+		let nextCity: string | undefined = cleanLocationCity(current.city);
+		if (next.city !== undefined) {
+			if (next.city === null) {
+				nextCity = undefined;
+			} else {
+				const checked = validateCity(next.city);
+				if (!checked.ok) throw new Error(checked.error);
+				nextCity = checked.value;
+			}
+		}
+
+		let nextCountry: string | undefined =
+			typeof current.country === "string" && isIsoCountryCode(current.country.toUpperCase())
+				? current.country.toUpperCase()
+				: undefined;
+		if (next.country !== undefined) {
+			if (next.country === null || next.country.trim() === "") {
+				nextCountry = undefined;
+			} else {
+				const code = next.country.trim().toUpperCase();
+				if (!isIsoCountryCode(code)) {
+					throw new Error("Country must be a valid 2-letter ISO country code.");
+				}
+				nextCountry = code;
+			}
+		}
+
+		if (!nextCity && !nextCountry) {
+			delete owner.location;
+			return undefined;
+		}
+		const stored: OwnerLocation = {
+			...(nextCity ? { city: nextCity } : {}),
+			...(nextCountry ? { country: nextCountry } : {}),
+		};
+		owner.location = stored;
+		return { ...stored };
+	}, ctx);
 }
 
 /** The saved default model (M2), or undefined when the owner never picked one. */

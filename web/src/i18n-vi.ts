@@ -1554,4 +1554,15 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Queued messages ({count}) couldn't load.": "Không tải được tin nhắn đang chờ ({count}).",
 	// Sources strip (PR 4)
 	Sources: "Nguồn tham khảo",
+
+	// Owner location (Settings -> General)
+	Location: "Vị trí",
+	"Used to answer local questions and improve web search. Never shared automatically.":
+		"Dùng để trả lời các câu hỏi tại địa phương và cải thiện kết quả tìm kiếm web. Không tự động chia sẻ.",
+	"Not set": "Chưa đặt",
+	Country: "Quốc gia",
+	"City (optional)": "Thành phố (tuỳ chọn)",
+	"e.g. Ho Chi Minh City": "ví dụ: Thành phố Hồ Chí Minh",
+	"Couldn't load location.": "Không tải được vị trí.",
+	"Couldn't save location.": "Không lưu được vị trí.",
 };
