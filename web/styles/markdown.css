@@ -19,25 +19,46 @@
 .md h4,
 .md h5,
 .md h6 {
-	margin: 1em 0 0.3em;
-	font-size: 15px;
-	line-height: 24px;
+	margin: 1em 0 0.35em;
+	font-size: 14px;
+	line-height: 22px;
 	font-weight: 600;
 	color: var(--ink);
 }
 
 .md h3 {
-	font-size: 17px;
+	margin-top: 1.15em;
+	font-size: 16px;
+	line-height: 24px;
+	letter-spacing: -0.01em;
+}
+
+.md h4 {
+	font-size: 15px;
+	line-height: 22px;
+}
+
+.md h5,
+.md h6 {
+	font-size: 12px;
+	line-height: 18px;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+	color: var(--ink-2);
 }
 
 .md ul,
 .md ol {
-	padding-left: 1.6em;
+	padding-left: 1.5em;
+}
+
+.md li + li {
+	margin-top: 0.25em;
 }
 
 .md li > ul,
 .md li > ol {
-	margin: 0.15em 0;
+	margin: 0.2em 0;
 }
 
 .md li.task {
@@ -47,7 +68,7 @@
 
 .md hr {
 	border: 0;
-	border-top: 1px solid var(--sunken);
+	border-top: 1px solid var(--line);
 	margin: 1em 0;
 }
 
@@ -59,36 +80,90 @@
 }
 
 .md blockquote {
-	border-left: 3px solid var(--sunken);
+	margin: 0.75em 0;
+	padding: 8px 14px;
+	border-left: 3px solid var(--ink-3);
+	border-radius: 0 var(--radius-field) var(--radius-field) 0;
+	background: var(--sunken);
 	color: var(--ink-2);
-	padding-left: 12px;
+}
+
+.md blockquote > :first-child {
+	margin-top: 0;
+}
+
+.md blockquote > :last-child {
+	margin-bottom: 0;
 }
 
 .md a {
+	color: var(--link);
+	text-decoration: underline;
+	text-decoration-thickness: 1px;
+	text-underline-offset: 2px;
 	overflow-wrap: anywhere;
 }
 
+.md a:hover {
+	text-decoration-thickness: 2px;
+}
+
 .md .table-wrap {
-	margin: 0.6em 0;
+	margin: 0.75em 0;
 	overflow-x: auto;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-field);
+	background: var(--raised);
 }
 
 .md table {
-	width: auto;
-	min-width: 50%;
+	width: 100%;
+	border-collapse: collapse;
 	font-size: 13px;
 	line-height: 20px;
+	font-variant-numeric: tabular-nums;
 }
 
-.md th,
+.md th {
+	padding: 8px 12px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--ink-2);
+	background: var(--sunken);
+	border-bottom: 1px solid var(--line);
+	text-align: left;
+	white-space: nowrap;
+}
+
 .md td {
-	padding: 4px 12px 4px 8px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--line);
+	color: var(--ink);
+	vertical-align: top;
 }
 
+.md tbody tr:last-child td {
+	border-bottom: 0;
+}
+
+.md tbody tr:hover td {
+	background: var(--hover);
+}
+
+.md th.align-left,
+.md td.align-left,
+.md .align-left {
+	text-align: left;
+}
+
+.md th.align-center,
+.md td.align-center,
 .md .align-center {
 	text-align: center;
 }
 
+.md th.align-right,
+.md td.align-right,
 .md .align-right {
 	text-align: right;
 }
