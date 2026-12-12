@@ -82,6 +82,79 @@ test("status words, the request line and the time", () => {
 		requestLine({ kind: "computer", method: "bash", host: "computer", pathPreview: "echo hello" }),
 		"bash: echo hello",
 	);
+	assert.equal(
+		requestLine({
+			kind: "web",
+			method: "GET",
+			host: "api.open-meteo.com",
+			pathPreview: "https://api.open-meteo.com/v1/forecast?latitude=10.8",
+		}),
+		"GET https://api.open-meteo.com/v1/forecast?latitude=10.8",
+	);
+	assert.equal(
+		requestLine({
+			kind: "web",
+			method: "ACT",
+			host: "shop.example.com",
+			pathPreview: 'Click "Buy Now" — https://shop.example.com/cart',
+		}),
+		'ACT Click "Buy Now" — https://shop.example.com/cart',
+	);
+	assert.equal(
+		requestLine({
+			kind: "web",
+			method: "UPLOAD",
+			host: "drive.example.com",
+			pathPreview: "Upload report.pdf — https://drive.example.com/upload",
+		}),
+		"UPLOAD Upload report.pdf — https://drive.example.com/upload",
+	);
+	assert.equal(
+		requestLine({ kind: "web", method: "GET", host: "example.com", pathPreview: "" }),
+		"GET example.com",
+	);
+	assert.equal(
+		requestLine({ kind: "tool", method: "search", host: "linear", pathPreview: "" }),
+		"linear: search",
+	);
+	assert.equal(
+		requestLine({ kind: "tool", method: "search", host: "linear", pathPreview: "issue:123" }),
+		"linear: search issue:123",
+	);
+	assert.equal(
+		requestLine({
+			kind: "login",
+			method: "LOGIN",
+			host: "accounts.example.com",
+			pathPreview: "accounts.example.com",
+		}),
+		"LOGIN accounts.example.com",
+	);
+	assert.equal(
+		requestLine({ kind: "skill", method: "triage", host: "shared", pathPreview: "Sort mail" }),
+		"shared: triage — Sort mail",
+	);
+	assert.equal(
+		requestLine({
+			kind: "bot",
+			method: "Researcher",
+			host: "new-bot",
+			pathPreview: "Searches web",
+		}),
+		"new-bot: Researcher — Searches web",
+	);
+	assert.equal(
+		requestLine({ kind: "app", method: "install", host: "pack", pathPreview: "Summary tool" }),
+		"pack: install — Summary tool",
+	);
+	assert.equal(
+		requestLine({
+			method: "GET",
+			host: "api.open-meteo.com",
+			pathPreview: "https://api.open-meteo.com/v1/forecast",
+		}),
+		"GET https://api.open-meteo.com/v1/forecast",
+	);
 });
 
 async function render(
@@ -89,6 +162,7 @@ async function render(
 	options?: {
 		initialPermissions?: unknown;
 		defaultModeMenuOpen?: boolean;
+		defaultHistoryOpen?: boolean;
 		withConnectApps?: boolean;
 	},
 ): Promise<string> {
@@ -105,6 +179,7 @@ async function render(
 					onConnectApps={options?.withConnectApps ? () => {} : undefined}
 					initialPermissions={options?.initialPermissions}
 					defaultModeMenuOpen={options?.defaultModeMenuOpen}
+					defaultHistoryOpen={options?.defaultHistoryOpen}
 				/>
 			);
 		`;
@@ -134,7 +209,7 @@ const bot = (slug: string, name: string) => ({
 	hosts: [],
 });
 
-test("page (SSR): compact layout order, App permissions card, collapsed How it works, skeletons while loading", async () => {
+test("page (SSR): compact layout order, App permissions card, expanded How it works, lazy History, skeletons while loading", async () => {
 	const html = await render([bot("pi", "Pi"), bot("scout", "Scout")]);
 	for (const line of PERMISSION_RULES) assert.ok(html.includes(line), line);
 	// Loading: no mode description is shown before permissions load, and the button is disabled with Loading…
@@ -143,7 +218,7 @@ test("page (SSR): compact layout order, App permissions card, collapsed How it w
 	}
 	assert.match(html, /<button[^>]*class="perm-mode-btn"[^>]*disabled=""[^>]*>.*Loading…/);
 	assert.match(html, /aria-haspopup="menu"[^>]*aria-expanded="false"/);
-	// Section order: (Waiting now, only when something waits) → Approvals → Computer rule → Always ask → Allow without asking → App permissions → How it works → History
+	// Section order: (Waiting now, only when something waits) → Approvals → Computer rule → Always ask → Allow without asking → App permissions → History → How it works
 	assert.equal(html.includes("Waiting now"), false, "no empty Waiting now card");
 	assert.ok(html.indexOf('id="perm-approvals-title"') < html.indexOf('id="perm-computer-title"'));
 	assert.ok(html.indexOf('id="perm-computer-title"') < html.indexOf('id="perm-ask-rules-title"'));
@@ -151,10 +226,16 @@ test("page (SSR): compact layout order, App permissions card, collapsed How it w
 		html.indexOf('id="perm-ask-rules-title"') < html.indexOf('id="perm-allow-rules-title"'),
 	);
 	assert.ok(html.indexOf('id="perm-allow-rules-title"') < html.indexOf('id="perm-apps-title"'));
-	assert.ok(html.indexOf('id="perm-apps-title"') < html.indexOf("How it works"));
-	assert.ok(html.indexOf("How it works") < html.indexOf("<summary>History"));
-	// History is folded like How it works
-	assert.match(html, /<details id="perm-history" class="perm-how"><summary>History<\/summary>/);
+	assert.ok(html.indexOf('id="perm-apps-title"') < html.indexOf("<summary>History"));
+	assert.ok(html.indexOf("<summary>History") < html.indexOf("<summary>How it works"));
+	// More options body has spacing wrapper
+	assert.match(html, /<div class="perm-more-body">/);
+	assert.match(css, /\.perm-more-body\s*\{[\s\S]*gap:\s*var\(--space-md\)/);
+	// History is folded by default and lazy-mounts its body on expand
+	assert.match(
+		html,
+		/<details id="perm-history" class="perm-how"><summary>History<\/summary><\/details>/,
+	);
 	assert.doesNotMatch(html, /<details id="perm-history"[^>]*open/);
 	const source = readFileSync(path.join(root, "web/src/Permissions.tsx"), "utf8");
 	assert.match(
@@ -185,24 +266,31 @@ test("page (SSR): compact layout order, App permissions card, collapsed How it w
 	assert.doesNotMatch(openWhileDisabled, /role="menu"/);
 	assert.doesNotMatch(openWhileDisabled, /aria-expanded="true"/);
 	assert.doesNotMatch(html, /This app is no longer available|No rules yet\./);
-	// How it works is collapsed by default behind a native <details> disclosure
-	assert.match(html, /<details id="perm-rule" class="perm-how"><summary>How it works<\/summary>/);
-	assert.doesNotMatch(html, /<details id="perm-rule"[^>]*open/);
+	// How it works is expanded by default behind a native <details> disclosure
+	assert.match(
+		html,
+		/<details id="perm-rule" class="perm-how" open=""><summary>How it works<\/summary>/,
+	);
 	assert.match(html, /<a href="#\/settings\/bots\/pi">Pi<\/a>/);
 	assert.match(html, /Websites page/);
-	// History uses the same menu-button picker (no raw native <select>)
+	// Closed History does not mount the picker or Log skeleton eagerly
 	assert.equal(
 		(html.match(/<select/g) ?? []).length,
 		1,
 		"only the Computer rule is a native select",
 	);
+	assert.doesNotMatch(html, /class="perm-pick"/);
+	assert.doesNotMatch(html, /skeleton line perm-skeleton/);
+	// When History is expanded, it uses the menu-button picker and reserved-height skeleton while loading
+	const historyOpenHtml = await render([bot("pi", "Pi"), bot("scout", "Scout")], {
+		defaultHistoryOpen: true,
+	});
 	assert.match(
-		html,
+		historyOpenHtml,
 		/<div class="perm-pick"><span[^>]*>Bot<\/span><div class="perm-mode-wrap"><button[^>]*class="perm-mode-btn"[^>]*aria-haspopup="menu"[^>]*aria-expanded="false"[^>]*><span[^>]*>Pi<\/span>/,
 	);
-	// loading: a reserved-height skeleton in History, no dead controls
-	assert.equal((html.match(/skeleton line perm-skeleton/g) ?? []).length, 1);
-	assert.doesNotMatch(html, /Add Rule|Allow without Asking|Allow once<\/button>/);
+	assert.equal((historyOpenHtml.match(/skeleton line perm-skeleton/g) ?? []).length, 1);
+	assert.doesNotMatch(historyOpenHtml, /Add Rule|Allow without Asking|Allow once<\/button>/);
 	assert.match(css, /\.perm-skeleton\s*\{\s*min-height: 48px/);
 });
 
@@ -326,9 +414,9 @@ test("page (SSR): allow-all shows warning notice while keeping both rule section
 	assert.match(allowSection, /<button type="button" class="ghost small">Remove<\/button>/);
 });
 
-test("page (SSR): no bots yet says No requests yet; bots still loading shows no picker", async () => {
-	assert.match(await render([]), /No requests yet\./);
-	const loading = await render(undefined);
+test("page (SSR): expanded History with no bots says No requests yet; bots still loading shows no picker", async () => {
+	assert.match(await render([], { defaultHistoryOpen: true }), /No requests yet\./);
+	const loading = await render(undefined, { defaultHistoryOpen: true });
 	assert.doesNotMatch(loading, /class="perm-pick"/);
 	assert.match(loading, /<button[^>]*class="perm-mode-btn"[^>]*disabled=""/);
 	assert.match(loading, /skeleton line perm-skeleton/);

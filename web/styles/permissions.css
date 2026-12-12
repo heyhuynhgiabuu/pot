@@ -157,6 +157,13 @@
 	margin-top: 4px;
 }
 
+.perm-more-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-md);
+	padding: var(--space-sm) 0 var(--space-xs);
+}
+
 .perm-how {
 	padding: 0 4px;
 }
@@ -183,10 +190,10 @@
 .perm-rules {
 	display: flex;
 	flex-direction: column;
-	gap: 6px;
+	gap: var(--space-xs);
 	margin: 0;
-	padding: 8px 0 8px 20px;
-	font-size: 14px;
+	padding: 6px 0 6px 18px;
+	font-size: var(--text-body);
 	line-height: 20px;
 }
 
@@ -204,6 +211,10 @@
 	margin: 0;
 	padding: 0;
 	list-style: none;
+}
+
+.perm-list:focus {
+	outline: none;
 }
 
 .perm-row {
@@ -234,11 +245,54 @@
 	font-weight: 500;
 }
 
+.perm-request-toggle {
+	display: flex;
+	align-items: center;
+	justify-content: flex-start;
+	width: 100%;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	text-align: left;
+	cursor: pointer;
+}
+
 .perm-request {
+	min-width: 0;
 	font-size: 12px;
 	line-height: 16px;
 	color: var(--ink-2);
 	overflow-wrap: anywhere;
+}
+
+.perm-request.clamped {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+	overflow: hidden;
+}
+
+.perm-request.expanded {
+	display: block;
+}
+
+.perm-pager {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-sm);
+	padding-top: var(--space-sm);
+	margin-top: var(--space-xs);
+	border-top: 1px solid var(--line);
+}
+
+.perm-page-status {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+	font-variant-numeric: tabular-nums;
 }
 
 .perm-actions {
@@ -357,6 +411,7 @@
 @media (hover: none), (max-width: 767px) {
 	.perm-mode-btn,
 	.perm-btn,
+	.perm-page-btn,
 	.perm-add-btn,
 	.perm-mode-option {
 		min-width: 44px;

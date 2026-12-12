@@ -159,34 +159,102 @@ function Waiting(props: {
 	);
 }
 
-/** One bot's decision log, newest first. Keyed by the bot, so a new pick starts a new load. */
+/** Number of decision-log entries shown per page inside Settings › Permissions › History. */
+export const HISTORY_PAGE_SIZE = 10;
+
+/** One bot's decision log, newest first, client-paginated. Keyed by the bot, so a new pick starts a new load. */
 function Log(props: { slug: string; name: string; version: number; onUnauthorized: () => void }) {
 	const { slug, name, version, onUnauthorized } = props;
 	const state = useLoad<ApprovalInfo[]>(() => api.approvalLog(slug), onUnauthorized);
 	const { reload } = state;
 	const first = useRef(true);
+	const listRef = useRef<HTMLUListElement>(null);
+	const [page, setPage] = useState(1);
+	const [pageTurn, setPageTurn] = useState(0);
+	const [expandedKey, setExpandedKey] = useState<string | null>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `version` only says "an answer was given: read the log again"
 	useEffect(() => {
 		if (first.current) first.current = false;
 		else reload();
 	}, [version]);
+	const items = state.data ?? [];
+	const totalPages = Math.max(1, Math.ceil(items.length / HISTORY_PAGE_SIZE));
+	useEffect(() => {
+		if (page > totalPages) setPage(totalPages);
+	}, [page, totalPages]);
+	useEffect(() => {
+		if (pageTurn === 0) return;
+		listRef.current?.focus({ preventScroll: true });
+		listRef.current?.scrollIntoView({ block: "nearest" });
+	}, [pageTurn]);
 	if (state.error)
 		return <Alert message={state.error} action={{ label: tr("Retry"), onClick: reload }} />;
 	if (!state.data) return <div className="skeleton line perm-skeleton" />;
 	if (state.data.length === 0) return <p className="quiet">{tr(NO_REQUESTS)}</p>;
+	const safePage = Math.min(page, totalPages);
+	const start = (safePage - 1) * HISTORY_PAGE_SIZE;
+	const pageItems = state.data.slice(start, start + HISTORY_PAGE_SIZE);
+	const goToPage = (nextPage: number): void => {
+		setPage(nextPage);
+		setExpandedKey(null);
+		setPageTurn((n) => n + 1);
+	};
 	return (
-		<ul className="perm-list" aria-label={tr("Requests from {name}, newest first", { name })}>
-			{state.data.map((card) => (
-				<li key={cardKey(card)} className="perm-row">
-					<div className="perm-main">
-						<span className="perm-bot">{name}</span>
-						<code className="perm-request">{requestLine(card)}</code>
-					</div>
-					<span className={`perm-status ${card.status}`}>{historyStatusWords(card)}</span>
-					<When card={card} />
-				</li>
-			))}
-		</ul>
+		<>
+			<ul
+				ref={listRef}
+				tabIndex={-1}
+				className="perm-list"
+				aria-label={tr("Requests from {name}, newest first", { name })}
+			>
+				{pageItems.map((card) => {
+					const rowKey = cardKey(card);
+					const expanded = expandedKey === rowKey;
+					return (
+						<li key={cardKey(card)} className="perm-row">
+							<div className="perm-main">
+								<span className="perm-bot">{name}</span>
+								<button
+									type="button"
+									className="perm-request-toggle"
+									aria-expanded={expanded}
+									onClick={() => setExpandedKey(expanded ? null : rowKey)}
+								>
+									<code className={expanded ? "perm-request expanded" : "perm-request clamped"}>
+										{requestLine(card)}
+									</code>
+								</button>
+							</div>
+							<span className={`perm-status ${card.status}`}>{historyStatusWords(card)}</span>
+							<When card={card} />
+						</li>
+					);
+				})}
+			</ul>
+			{totalPages > 1 ? (
+				<nav className="perm-pager" aria-label={tr("History pages")}>
+					<button
+						type="button"
+						className="perm-btn perm-page-btn"
+						disabled={safePage <= 1}
+						onClick={() => goToPage(safePage - 1)}
+					>
+						{tr("Previous page")}
+					</button>
+					<span className="perm-page-status" aria-live="polite">
+						{tr("Page {page} of {total}", { page: safePage, total: totalPages })}
+					</span>
+					<button
+						type="button"
+						className="perm-btn perm-page-btn"
+						disabled={safePage >= totalPages}
+						onClick={() => goToPage(safePage + 1)}
+					>
+						{tr("Next page")}
+					</button>
+				</nav>
+			) : null}
+		</>
 	);
 }
 
@@ -200,6 +268,7 @@ export function PermissionsPage(props: {
 	onConnectApps?: () => void;
 	initialPermissions?: PermissionsInfo;
 	defaultModeMenuOpen?: boolean;
+	defaultHistoryOpen?: boolean;
 }) {
 	const { bots, onUnauthorized } = props;
 	const modeHintId = useId();
@@ -228,6 +297,8 @@ export function PermissionsPage(props: {
 	};
 
 	const [picked, setPicked] = useState<string | undefined>();
+	const [historyOpen, setHistoryOpen] = useState(Boolean(props.defaultHistoryOpen));
+	const [ruleOpen, setRuleOpen] = useState(true);
 	const [version, setVersion] = useState(0);
 	// The dial saved: the menus under More options read their own copy, so they start again from the saved values.
 	const [dialSaves, setDialSaves] = useState(0);
@@ -254,7 +325,7 @@ export function PermissionsPage(props: {
 			/>
 			<details id="perm-more" className="perm-how perm-more">
 				<summary>{tr("More options")}</summary>
-				<div key={dialSaves}>
+				<div key={dialSaves} className="perm-more-body">
 					<section className="setting-group" aria-labelledby="perm-approvals-title">
 						<div className="setting-card">
 							<div className="setting-row perm-card-row">
@@ -339,7 +410,48 @@ export function PermissionsPage(props: {
 					</section>
 				</div>
 			</details>
-			<details id="perm-rule" className="perm-how">
+			<details
+				id="perm-history"
+				className="perm-how"
+				open={historyOpen}
+				onToggle={(e) => setHistoryOpen(e.currentTarget.open)}
+			>
+				<summary>{tr("History")}</summary>
+				{historyOpen ? (
+					<div className="setting-card perm-how-body">
+						{!bots ? <div className="skeleton line perm-skeleton" /> : null}
+						{bots && slug ? (
+							<>
+								<div className="perm-pick">
+									<span id={botLabelId}>{tr("Bot")}</span>
+									<OptionMenu
+										label={tr("History bot")}
+										labelledBy={botLabelId}
+										options={ordered.map((bot) => ({ value: bot.slug, label: displayName(bot) }))}
+										value={slug}
+										align="left"
+										onSelect={(next) => setPicked(next)}
+									/>
+								</div>
+								<Log
+									key={slug}
+									slug={slug}
+									name={names[slug] ?? slug}
+									version={version}
+									onUnauthorized={onUnauthorized}
+								/>
+							</>
+						) : null}
+						{bots && !slug ? <p className="quiet">{tr(NO_REQUESTS)}</p> : null}
+					</div>
+				) : null}
+			</details>
+			<details
+				id="perm-rule"
+				className="perm-how"
+				open={ruleOpen}
+				onToggle={(e) => setRuleOpen(e.currentTarget.open)}
+			>
 				<summary>{tr("How it works")}</summary>
 				<div className="setting-card perm-how-body">
 					<ul className="perm-rules">
@@ -357,35 +469,6 @@ export function PermissionsPage(props: {
 						) : null}
 						.
 					</p>
-				</div>
-			</details>
-			<details id="perm-history" className="perm-how">
-				<summary>{tr("History")}</summary>
-				<div className="setting-card perm-how-body">
-					{!bots ? <div className="skeleton line perm-skeleton" /> : null}
-					{bots && slug ? (
-						<>
-							<div className="perm-pick">
-								<span id={botLabelId}>{tr("Bot")}</span>
-								<OptionMenu
-									label={tr("History bot")}
-									labelledBy={botLabelId}
-									options={ordered.map((bot) => ({ value: bot.slug, label: displayName(bot) }))}
-									value={slug}
-									align="left"
-									onSelect={(next) => setPicked(next)}
-								/>
-							</div>
-							<Log
-								key={slug}
-								slug={slug}
-								name={names[slug] ?? slug}
-								version={version}
-								onUnauthorized={onUnauthorized}
-							/>
-						</>
-					) : null}
-					{bots && !slug ? <p className="quiet">{tr(NO_REQUESTS)}</p> : null}
 				</div>
 			</details>
 		</>

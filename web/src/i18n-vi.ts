@@ -1605,4 +1605,8 @@ export const VI_MESSAGES: Record<string, string> = {
 		"Khi xoá, các trợ lý hoặc cấu hình mặc định đang dùng nhà cung cấp này sẽ được đặt lại.",
 	OpenAI: "OpenAI",
 	Anthropic: "Anthropic",
+	"History pages": "Trang lịch sử",
+	"Previous page": "Trước",
+	"Next page": "Sau",
+	"Page {page} of {total}": "Trang {page} / {total}",
 };

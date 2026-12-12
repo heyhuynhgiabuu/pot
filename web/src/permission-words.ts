@@ -73,13 +73,43 @@ export function historyStatusWords(
 	return statusWords(card.status);
 }
 
-/** "POST api.example.com/v1/items?…": the method, the host and the shortened path. */
+function joinHostPath(host: string, pathPreview: string): string {
+	const cleanHost = host.endsWith("/") && pathPreview.startsWith("/") ? host.slice(0, -1) : host;
+	return `${cleanHost}${pathPreview}`;
+}
+
+/** One-line summary of what the approval request asked to run, send, open, or configure. */
 export function requestLine(
 	card: Pick<ApprovalInfo, "method" | "host" | "pathPreview"> & Partial<Pick<ApprovalInfo, "kind">>,
 ): string {
-	if (card.kind === "computer") return `${card.method}: ${card.pathPreview}`;
-	if (card.kind === "tool") return `${card.host}: ${card.method} ${card.pathPreview}`;
-	return `${card.method} ${card.host}${card.pathPreview}`;
+	const { kind, method, host, pathPreview } = card;
+	if (kind === "computer") return pathPreview ? `${method}: ${pathPreview}` : method;
+	if (kind === "tool")
+		return pathPreview ? `${host}: ${method} ${pathPreview}` : `${host}: ${method}`;
+	if (kind === "web") {
+		if (!pathPreview) return `${method} ${host}`.trimEnd();
+		if (pathPreview.startsWith("/") || pathPreview.startsWith("?")) {
+			return `${method} ${joinHostPath(host, pathPreview)}`;
+		}
+		return `${method} ${pathPreview}`;
+	}
+	if (kind === "login") return `${method} ${pathPreview || host}`.trimEnd();
+	if (kind === "skill" || kind === "bot" || kind === "app") {
+		const target = host ? `${host}: ${method}` : method;
+		return pathPreview ? `${target} — ${pathPreview}` : target;
+	}
+	if (/^https?:\/\//i.test(pathPreview)) return `${method} ${pathPreview}`;
+	if (
+		host &&
+		!pathPreview.startsWith("/") &&
+		(pathPreview === host ||
+			pathPreview.startsWith(`${host}/`) ||
+			pathPreview.startsWith(`${host}?`) ||
+			pathPreview.startsWith(`${host}:`))
+	) {
+		return `${method} ${pathPreview}`;
+	}
+	return `${method} ${joinHostPath(host, pathPreview)}`.trimEnd();
 }
 
 /** When a card was answered, else raised. */

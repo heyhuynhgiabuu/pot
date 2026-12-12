@@ -112,12 +112,13 @@ Source: Grok Bot screens 5, 6, 12–18, 24–26 (`docs/research/grok-bot-screens
    Other catalog failures remain 502. List-replace PATCH preserves other connectors, tools and accounts. Poll triggers
    skip app calls under Ask every time and record why, without
    counting a failure or pausing the routine. Auto-review and Allow everything still poll read tools.
-   **How it works** is collapsed by default behind a native `<details><summary>How it works</summary>` disclosure:
+   **How it works** is expanded by default behind a native `<details><summary>How it works</summary>` disclosure below **History**:
    Auto-review is a fixed rule, not an AI; first use of a saved login, saving a skill, sending data to a website and
    opening an address found in untrusted text always ask, and the Websites-page link sits at the end. App tools set to
    Ask still ask under Allow everything because they act on owner accounts (email, payments). **Waiting now** keeps
-   Allow once / Deny; **History** keeps the per-bot picker and newest-first log with relative time and full date, and
-   owner decisions only.
+   Allow once / Deny; **History** sits above **How it works**, folded by default (lazy-loaded on expand), with a
+   per-bot picker, newest-first log paginated 10 per page (relative time, full date, 2-line request clamp with expand),
+   and owner decisions only.
    Computer cards show the full command or path plus content/old/new edits instead of
    websites. Changes whose complete preview exceeds 500 characters are refused with a request to split, never hidden
    behind a truncated card. Failed loads show the
