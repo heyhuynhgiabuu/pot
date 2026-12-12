@@ -1,12 +1,13 @@
 // ProviderMark & brand marks (web/src/ProviderMark.tsx & web/src/provider-logos.ts): known providers render inline
-// currentColor SVGs, others fall back to deterministic `--av-0..7` monogram badges, and artwork stays outside firstLoad.
+// currentColor SVGs fetched from official marks, others fall back to deterministic `--av-0..7` monogram badges.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { build } from "esbuild";
+import { buildUi } from "../../scripts/build-ui.ts";
 import { PROVIDER_LOGOS, providerInitials, providerTone } from "../../web/src/provider-logos.ts";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -41,29 +42,50 @@ export const render = (id, name, size) => renderToString(createElement(ProviderM
 	}
 }
 
-test("PROVIDER_LOGOS covers recognizable builtin providers with monochrome currentColor paths", () => {
+test("PROVIDER_LOGOS covers 42 official builtin providers cleanly without custom presets", () => {
 	const expectedIds = [
-		"anthropic",
-		"openai",
-		"openai-codex",
-		"google",
-		"google-vertex",
-		"openrouter",
-		"xai",
-		"github-copilot",
-		"deepseek",
-		"mistral",
-		"groq",
-		"huggingface",
-		"meta",
-		"nvidia",
 		"amazon-bedrock",
+		"ant-ling",
+		"anthropic",
 		"azure",
+		"baseten",
+		"cerebras",
 		"cloudflare-ai-gateway",
 		"cloudflare-workers-ai",
-		"vercel-ai-gateway",
-		"together",
+		"deepseek",
 		"fireworks",
+		"github-copilot",
+		"google",
+		"google-vertex",
+		"groq",
+		"huggingface",
+		"kimi-coding",
+		"meta",
+		"minimax",
+		"minimax-cn",
+		"mistral",
+		"moonshotai",
+		"moonshotai-cn",
+		"nvidia",
+		"openai",
+		"openai-codex",
+		"opencode",
+		"opencode-go",
+		"openrouter",
+		"qwen-token-plan",
+		"qwen-token-plan-cn",
+		"qwen-token-plan-individual",
+		"qwen-token-plan-individual-cn",
+		"together",
+		"typesafe",
+		"vercel-ai-gateway",
+		"xai",
+		"xiaomi",
+		"xiaomi-token-plan-ams",
+		"xiaomi-token-plan-cn",
+		"xiaomi-token-plan-sgp",
+		"zai",
+		"zai-coding-cn",
 	];
 	for (const id of expectedIds) {
 		assert.equal(Object.hasOwn(PROVIDER_LOGOS, id), true, `missing logo for ${id}`);
@@ -76,48 +98,56 @@ test("PROVIDER_LOGOS covers recognizable builtin providers with monochrome curre
 });
 
 test("providerInitials and providerTone derive clean deterministic monograms", () => {
-	assert.equal(providerInitials("Cerebras", "cerebras"), "CE");
-	assert.equal(providerInitials("Ant Ling", "ant-ling"), "AL");
-	assert.equal(providerInitials("MiniMax CN", "minimax-cn"), "MC");
+	assert.equal(providerInitials("Radius", "radius"), "RA");
 	assert.equal(providerInitials("Phở AI", "pho-ai"), "PA");
 	assert.equal(providerInitials(undefined, "my-custom"), "MC");
 	assert.equal(providerInitials("", "---"), "AI");
 
-	const tone = providerTone("baseten");
+	const tone = providerTone("radius");
 	assert.ok(tone >= 0 && tone <= 7);
-	assert.equal(providerTone("baseten"), tone);
+	assert.equal(providerTone("radius"), tone);
 });
 
-test("ProviderMark renders inline SVG for branded providers and monogram badge for others", async () => {
-	const branded = await renderProviderMark("deepseek", "DeepSeek", 20);
+test("ProviderMark renders official SVG (including fill-rule) and monogram badge fallback", async () => {
+	const deepseek = await renderProviderMark("deepseek", "DeepSeek", 20);
 	assert.match(
-		branded,
-		/<svg class="provider-logo"[^>]*width="20"[^>]*height="20"[^>]*fill="currentColor"/,
+		deepseek,
+		/<svg class="provider-logo"[^>]*width="20"[^>]*height="20"[^>]*fill="currentColor"[^>]*fill-rule="evenodd"/,
 	);
-	assert.doesNotMatch(branded, /provider-badge/);
+	assert.doesNotMatch(deepseek, /provider-badge/);
 
-	const fallback = await renderProviderMark("cerebras", "Cerebras", 16);
-	assert.match(fallback, /^<span class="provider-badge" data-tone="[0-7]">CE<\/span>$/);
+	const codex = await renderProviderMark("openai-codex", "ChatGPT (Codex)", 16);
+	assert.match(codex, /<svg class="provider-logo"/);
+	assert.match(codex, /fill-rule="evenodd"/);
+
+	const fallback = await renderProviderMark("radius", "Radius", 16);
+	assert.match(fallback, /^<span class="provider-badge" data-tone="[0-7]">RA<\/span>$/);
 	assert.doesNotMatch(fallback, /<svg/);
 	assert.doesNotMatch(fallback, /style=/);
 });
 
-test("PROVIDER_LOGOS stays outside First-load JS manifest when UI is built", () => {
-	const manifestPath = path.join(root, "dist/ui/ui-manifest.json");
-	if (!existsSync(manifestPath)) return;
-	const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
-		firstLoad?: readonly string[];
-	};
-	const firstLoadFiles = manifest.firstLoad ?? [];
-	assert.ok(firstLoadFiles.length > 0, "firstLoad should list built entry assets");
-	const deepseekSignature = "M21.2 8.2c-.8-.3-1.7.1-2.2.8";
-	for (const rel of firstLoadFiles) {
-		if (!rel.endsWith(".js")) continue;
-		const content = readFileSync(path.join(root, "dist/ui", rel), "utf8");
-		assert.equal(
-			content.includes(deepseekSignature),
-			false,
-			`${rel} in firstLoad should not embed PROVIDER_LOGOS`,
-		);
+test("PROVIDER_LOGOS stays outside First-load JS manifest", async () => {
+	const outDir = mkdtempSync(path.join(os.tmpdir(), "pot-ui-budget-mark-"));
+	try {
+		await buildUi(outDir);
+		const manifest = JSON.parse(readFileSync(path.join(outDir, "ui-manifest.json"), "utf8")) as {
+			firstLoad?: readonly string[];
+		};
+		const firstLoadFiles = manifest.firstLoad ?? [];
+		assert.ok(firstLoadFiles.length > 0, "firstLoad should list built entry assets");
+		const bedrockLogo = PROVIDER_LOGOS["amazon-bedrock"];
+		assert.ok(bedrockLogo && "path" in bedrockLogo);
+		const signature = bedrockLogo.path.slice(0, 32);
+		for (const rel of firstLoadFiles) {
+			if (!rel.endsWith(".js")) continue;
+			const content = readFileSync(path.join(outDir, rel), "utf8");
+			assert.equal(
+				content.includes(signature),
+				false,
+				`${rel} in firstLoad should not embed PROVIDER_LOGOS`,
+			);
+		}
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
 	}
 });

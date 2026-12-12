@@ -1,15 +1,12 @@
-// Settings-only AI provider mark: inline monochrome SVG logo when available, else a deterministic tinted monogram
-// badge using `--av-0..7` (`data-tone`) inside `.provider-mark` so it stays out of First-load JS.
+// Settings-only AI provider mark: inline monochrome SVG logo sourced from upstream brand SVGs when available, else a
+// deterministic tinted monogram badge using `--av-0..7` (`data-tone`) inside `.provider-mark` (out of First-load JS).
 import {
 	PROVIDER_LOGOS,
 	type ProviderLogo,
+	type ProviderLogoPath,
 	providerInitials,
 	providerTone,
 } from "./provider-logos.ts";
-
-function logoPaths(logo: ProviderLogo): readonly string[] {
-	return "paths" in logo ? logo.paths : [logo.path];
-}
 
 /** Provider mark rendered inside `.provider-mark`: brand SVG when known, else a tinted monogram badge. */
 export function ProviderMark({
@@ -31,11 +28,17 @@ export function ProviderMark({
 					width={size}
 					height={size}
 					fill="currentColor"
+					fillRule={logo.fillRule}
+					clipRule={logo.fillRule}
 					aria-hidden="true"
 				>
-					{logoPaths(logo).map((d) => (
-						<path key={d} d={d} />
-					))}
+					{logoPaths(logo).map((entry) =>
+						typeof entry === "string" ? (
+							<path key={entry} d={entry} />
+						) : (
+							<path key={entry.d} d={entry.d} fillRule={entry.fillRule} clipRule={entry.fillRule} />
+						),
+					)}
 				</svg>
 			);
 		}
@@ -45,4 +48,8 @@ export function ProviderMark({
 			{providerInitials(name, id)}
 		</span>
 	);
+}
+
+function logoPaths(logo: ProviderLogo): readonly ProviderLogoPath[] {
+	return "paths" in logo ? logo.paths : [logo.path];
 }
