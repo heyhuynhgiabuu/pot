@@ -10,6 +10,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import { AssistantEntry, ResetEntry, ToolResultEntry, UserEntry } from "@earendil-works/pi-durable";
 import { CODEMODE_TOOL_NAME, type CodemodeToolDetails } from "@earendil-works/pi-durable/codemode";
+import { type Lexer, Lexer as MarkedLexer, type Token, type Tokens } from "marked";
 import { APPROVAL_REF_ENTRY_KIND } from "../core/approval-store.ts";
 import { ASK_CANCELLED_ENTRY_KIND } from "../core/ask-cancel.ts";
 import { type Card, hideOpenCard, parseCard } from "../core/cards.ts";
@@ -44,6 +45,9 @@ import {
 	WEEKLY_WARNING_ENTRY_KIND,
 } from "../core/usage.ts";
 import { type MessageAttachment, USER_ENTRY_KIND, userEntryText } from "../core/user-input.ts";
+import type { WebSourceItem } from "../core/web.ts";
+import type { WebSourceDto } from "../shared/web-sources.ts";
+import { normalizeWebSources, sanitizeWebSourceUrl } from "../shared/web-sources.ts";
 
 /** Longest tool output / tool arguments text put on the wire. */
 export const MAX_TOOL_TEXT = 500;
@@ -133,6 +137,8 @@ export type EntryDto =
 			error?: string;
 			/** Tool calls this answer made (arguments shortened). */
 			toolCalls: { callId: string; name: string; args: string }[];
+			/** Sanitized web sources cited or fetched during this turn (PR 4). */
+			sources?: WebSourceDto[];
 			at?: number;
 			reactions?: ReactionsDto;
 	  }
@@ -753,17 +759,241 @@ function appCall(
 	};
 }
 
-/** DTOs of `entries` (hidden kinds dropped), in the given order. */
+/** Options controlling optional turn-level projection inside `entryDtos`. */
+export type EntryDtosOptions = {
+	webSourcesByResponseId?: Readonly<Record<string, readonly WebSourceItem[]>>;
+	/** Full window of entries in chronological order when projecting a smaller fresh slice (live SSE). */
+	contextEntries?: readonly EntryRecord[];
+};
+
+const MD_LEXER_OPTIONS = { gfm: true, breaks: true } as const;
+const FETCH_CONTENT_URL_RE = /<untrusted_web_content\s+url="((?:[^"\\]|\\.)*)"/;
+const GENERIC_LINK_LABELS = new Set(["source", "nguồn", "link", "here", "tại đây", "xem thêm"]);
+
+function isGenericLabel(title: string | undefined): boolean {
+	if (!title) return true;
+	const lower = title.trim().toLowerCase();
+	return GENERIC_LINK_LABELS.has(lower);
+}
+
+function inlinePlainText(tokens: readonly Token[] | undefined): string {
+	if (!tokens) return "";
+	let out = "";
+	for (const token of tokens) {
+		if (token.type === "text" || token.type === "escape") {
+			out +=
+				"tokens" in token && Array.isArray(token.tokens)
+					? inlinePlainText(token.tokens)
+					: token.text;
+		} else if (token.type === "strong" || token.type === "em" || token.type === "del") {
+			out += inlinePlainText(token.tokens);
+		}
+	}
+	return out;
+}
+
+function collectMarkdownLinks(tokens: readonly Token[], out: WebSourceDto[]): void {
+	for (const token of tokens) {
+		switch (token.type) {
+			case "link": {
+				if (/^\[\^[^\]]+\]$/.test(token.raw)) break;
+				const label = inlinePlainText(token.tokens) || token.text;
+				out.push({ url: token.href, ...(label ? { title: label } : {}) });
+				break;
+			}
+			case "paragraph":
+			case "heading":
+			case "blockquote":
+			case "strong":
+			case "em":
+			case "del":
+				if (Array.isArray(token.tokens)) collectMarkdownLinks(token.tokens, out);
+				break;
+			case "text":
+				if ("tokens" in token && Array.isArray(token.tokens))
+					collectMarkdownLinks(token.tokens, out);
+				break;
+			case "list":
+				for (const item of token.items as Tokens.ListItem[]) {
+					if (Array.isArray(item.tokens)) collectMarkdownLinks(item.tokens, out);
+				}
+				break;
+			case "table":
+				for (const cell of token.header as Tokens.TableCell[]) {
+					if (Array.isArray(cell.tokens)) collectMarkdownLinks(cell.tokens, out);
+				}
+				for (const row of token.rows as Tokens.TableCell[][]) {
+					for (const cell of row) {
+						if (Array.isArray(cell.tokens)) collectMarkdownLinks(cell.tokens, out);
+					}
+				}
+				break;
+			default:
+				break;
+		}
+	}
+}
+
+/** Extract external http/https markdown links from assistant text while skipping fenced/inline code. */
+export function extractMarkdownSources(text: string): WebSourceDto[] {
+	if (!text.trim()) return [];
+	try {
+		const lexer: Lexer = new MarkedLexer(MD_LEXER_OPTIONS);
+		const raw: WebSourceDto[] = [];
+		collectMarkdownLinks(lexer.lex(text), raw);
+		return normalizeWebSources(raw, 20);
+	} catch {
+		return [];
+	}
+}
+
+const SEARCH_ITEM_TITLE_RE = /^\d+\.\s+(.+)$/;
+const SEARCH_ITEM_URL_RE = /^\s+URL:\s+(\S+)/;
+
+/** Extract verified web URLs + titles from non-error `web_search` and `web_fetch` tool results. */
+export function extractToolResultSources(entry: EntryRecord): WebSourceDto[] {
+	if (!ToolResultEntry.is(entry)) return [];
+	const message = entry.model?.[0];
+	if (message?.role !== "toolResult" || message.isError) return [];
+	if (message.toolName === "web_search") {
+		const output = resultOutputText(message);
+		const candidates: WebSourceDto[] = [];
+		let pendingTitle: string | undefined;
+		for (const line of output.split("\n")) {
+			const titleMatch = SEARCH_ITEM_TITLE_RE.exec(line);
+			if (titleMatch?.[1]) {
+				pendingTitle = titleMatch[1].trim();
+				continue;
+			}
+			const urlMatch = SEARCH_ITEM_URL_RE.exec(line);
+			if (urlMatch?.[1]) {
+				candidates.push({
+					url: urlMatch[1],
+					...(pendingTitle ? { title: pendingTitle } : {}),
+				});
+				pendingTitle = undefined;
+			}
+		}
+		return normalizeWebSources(candidates, 20);
+	}
+	if (message.toolName === "web_fetch") {
+		const output = resultOutputText(message);
+		const match = FETCH_CONTENT_URL_RE.exec(output);
+		if (!match?.[1]) return [];
+		try {
+			const url = JSON.parse(`"${match[1]}"`) as string;
+			return normalizeWebSources([{ url }], 1);
+		} catch {
+			return [];
+		}
+	}
+	return [];
+}
+
+function isTurnBoundaryForSources(entry: EntryRecord, dto: EntryDto | undefined): boolean {
+	if (ResetEntry.is(entry) || UserEntry.is(entry) || userEntryText(entry) !== undefined)
+		return true;
+	if (!dto) return false;
+	return (
+		dto.kind === "ask" ||
+		dto.kind === "ask-reply" ||
+		dto.kind === "routine" ||
+		dto.kind === "job-wake"
+	);
+}
+
+function buildEntrySourcesMap(
+	contextEntries: readonly EntryRecord[],
+	contextDtos: readonly (EntryDto | undefined)[],
+	webSourcesByResponseId?: Readonly<Record<string, readonly WebSourceItem[]>>,
+): Map<number, WebSourceDto[]> {
+	const out = new Map<number, WebSourceDto[]>();
+	let nativeTurnSources: WebSourceDto[] = [];
+	let searchTurnSources: WebSourceDto[] = [];
+	let fetchTurnSources: WebSourceDto[] = [];
+
+	const resetTurn = () => {
+		nativeTurnSources = [];
+		searchTurnSources = [];
+		fetchTurnSources = [];
+	};
+
+	for (let i = 0; i < contextEntries.length; i++) {
+		const entry = contextEntries[i];
+		if (!entry) continue;
+		const dto = contextDtos[i];
+		if (isTurnBoundaryForSources(entry, dto)) {
+			resetTurn();
+			continue;
+		}
+		if (ToolResultEntry.is(entry)) {
+			const msg = entry.model?.[0];
+			if (msg?.role === "toolResult" && !msg.isError) {
+				if (msg.toolName === "web_search")
+					searchTurnSources.push(...extractToolResultSources(entry));
+				else if (msg.toolName === "web_fetch")
+					fetchTurnSources.push(...extractToolResultSources(entry));
+			}
+			continue;
+		}
+		if (!AssistantEntry.is(entry)) continue;
+		const message = entry.model?.[0];
+		if (message?.role !== "assistant" || message.stopReason === "error") continue;
+		if (message.responseId && webSourcesByResponseId) {
+			const responseSources = webSourcesByResponseId[message.responseId];
+			if (Array.isArray(responseSources)) {
+				nativeTurnSources.push(...normalizeWebSources(responseSources, 20));
+			}
+		}
+		if (dto?.kind !== "assistant" || dto.text.trim() === "") continue;
+
+		const serverTitles = new Map<string, string>();
+		for (const item of [...nativeTurnSources, ...searchTurnSources, ...fetchTurnSources]) {
+			if (item.title && !serverTitles.has(item.url)) serverTitles.set(item.url, item.title);
+		}
+		const markdownSources = extractMarkdownSources(dto.text).map((item) => {
+			const url = sanitizeWebSourceUrl(item.url);
+			if (!url) return item;
+			const serverTitle = serverTitles.get(url);
+			return isGenericLabel(item.title) && serverTitle ? { url, title: serverTitle } : item;
+		});
+		const combined = normalizeWebSources([
+			...markdownSources,
+			...fetchTurnSources,
+			...nativeTurnSources,
+			...searchTurnSources,
+		]);
+		if (combined.length > 0) out.set(dto.id, combined);
+	}
+	return out;
+}
+
 /** DTOs of `entries` (hidden kinds dropped), in the given order; `reactions` keyed by entry id (P3a). */
 export function entryDtos(
 	entries: readonly EntryRecord[],
 	reactions?: ReadonlyMap<number, readonly Reaction[]>,
 	servers?: Iterable<string>,
 	connectors?: readonly ConnectorRecord[],
+	options?: EntryDtosOptions,
 ): EntryDto[] {
+	const contextEntries = options?.contextEntries ?? entries;
 	const dtos = entries.map((entry) =>
 		entryDto(entry, reactions?.get(entry.id as number), servers, connectors),
 	);
+	const contextDtos =
+		contextEntries === entries
+			? dtos
+			: contextEntries.map((entry) => entryDto(entry, undefined, servers, connectors));
+	const sourcesByEntryId = buildEntrySourcesMap(
+		contextEntries,
+		contextDtos,
+		options?.webSourcesByResponseId,
+	);
+	for (const dto of dtos) {
+		if (dto?.kind !== "assistant") continue;
+		const sources = sourcesByEntryId.get(dto.id);
+		if (sources && sources.length > 0) dto.sources = sources;
+	}
 	const legacy = legacyRoomIds(dtos.map((dto, index) => dto ?? boundaryOf(entries[index])));
 	return dtos.filter((dto): dto is EntryDto => dto !== undefined && !legacy.has(dto.id));
 }

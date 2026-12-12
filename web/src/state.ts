@@ -3,6 +3,7 @@
 // src/web/dto.ts (the browser bundle must not import server code). Everything in the DTOs is model/tool/bot output:
 // the UI renders it as plain text only.
 
+import type { WebSourceDto } from "../../src/shared/web-sources.ts";
 import type { AppCallDto, ApprovalInfo } from "./api.ts";
 import type { Card } from "./cards.ts";
 
@@ -83,6 +84,8 @@ export type EntryDto =
 			card?: Card;
 			error?: string;
 			toolCalls: ToolCallDto[];
+			/** Sanitized web sources cited or fetched during this turn (PR 4). */
+			sources?: WebSourceDto[];
 			at?: number;
 			reactions?: ReactionDto[];
 	  }

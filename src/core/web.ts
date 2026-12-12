@@ -189,6 +189,15 @@ export const WebSourcesDoc = defineDoc<{ byResponseId: Record<string, WebSourceI
 	checkpointWhen,
 });
 
+/** Snapshot verified web sources stored by provider responseId for one conversation. */
+export async function readWebSourcesMap(
+	harness: Pick<Harness, "snapshot">,
+	conversationId: ConversationId,
+): Promise<Readonly<Record<string, WebSourceItem[]>>> {
+	const doc = await harness.snapshot(WebSourcesDoc, conversationId, BACKGROUND_CONTEXT);
+	return doc?.byResponseId ?? {};
+}
+
 /** Append deduplicated proven URLs into `doc.urls`, capping at `MAX_PROVENANCE_URLS`. */
 export function appendProvenanceUrls(doc: { urls: string[] }, urls: readonly string[]): void {
 	const seen = new Set(doc.urls);

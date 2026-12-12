@@ -324,7 +324,11 @@ test("the bot stream carries reactions like GET /messages does (a refresh keeps 
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: the literal route pattern in src/web/app.ts
 		app.indexOf("rooms/${SLUG}/stream"),
 	);
-	assert.match(streamRoute, /toDtos: async \(entries\) =>/, "the stream maps its own DTOs");
+	assert.match(
+		streamRoute,
+		/toDtos: async \(entries(?:, contextEntries = entries)?\) =>/,
+		"the stream maps its own DTOs",
+	);
 	assert.match(streamRoute, /readReactionMap\(/, "the map includes the owner's reactions");
 	assert.match(streamRoute, /record\.conversationId,/);
 });

@@ -3366,3 +3366,17 @@ test("markdown rich formatting css: bounded answer flex item, table card scroll,
 	const alignRightIdx = css.indexOf(".md th.align-right");
 	assert.ok(thIdx >= 0 && alignRightIdx > thIdx, "table align selectors override th default");
 });
+
+test("sources strip css: bounded horizontal rail, rounded pills, av tokens, zero raw colors, no underline on hover", () => {
+	assert.match(css, /\.md a \{[^}]*text-decoration: none;/);
+	assert.match(css, /\.md a:hover \{[^}]*text-decoration: none;/);
+	assert.match(css, /\.sources-strip \{[^}]*max-width: 100%;[^}]*min-width: 0;/);
+	assert.match(css, /\.sources-list \{[^}]*overflow-x: auto;[^}]*overscroll-behavior-x: contain;/);
+	assert.match(
+		css,
+		/\.source-pill \{[^}]*border: 1px solid var\(--line\);[^}]*background: var\(--raised\);[^}]*color: var\(--ink\);/,
+	);
+	assert.match(css, /\.source-badge \{[^}]*border-radius: 50%;[^}]*color: var\(--markup-white\);/);
+	const stripSource = readFileSync(path.join(root, "web", "src", "SourcesStrip.tsx"), "utf8");
+	assert.doesNotMatch(stripSource, /\bstyle=\{|innerHTML|dangerouslySetInnerHTML|<img\b/i);
+});

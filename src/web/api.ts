@@ -89,6 +89,7 @@ import {
 import { SpendLimitError } from "../core/usage.ts";
 import { isDay } from "../core/usage-ledger.ts";
 import { type MessageAttachment, userInput } from "../core/user-input.ts";
+import { readWebSourcesMap } from "../core/web.ts";
 import { validateAllowHosts } from "../sandbox/env.ts";
 import { withApprovalCards } from "./approvals-api.ts";
 import { applyBotConnectors, prepareBotConnectors } from "./connectors-api.ts";
@@ -629,6 +630,10 @@ export async function messagesApi(bot: BotHarness, slug: string, url: URL): Prom
 						),
 						bot.connectors.servers().map((server) => server.name),
 						record.connectors,
+						{
+							webSourcesByResponseId: await readWebSourcesMap(bot.harness, record.conversationId),
+							contextEntries: items,
+						},
 					),
 				),
 				false,
