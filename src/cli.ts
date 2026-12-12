@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Submission } from "@earendil-works/pi-durable";
 import { CliSession, errorMessage, HELP } from "./core/cli-session.ts";
 import { fileCredentialStore, modelAuthPath } from "./core/credentials.ts";
+import { CustomProviderStore } from "./core/custom-providers.ts";
 import type { BotHarness } from "./core/harness.ts";
 import { botDataDir, openBotHarness } from "./core/harness.ts";
 import { createBotModels } from "./core/models.ts";
@@ -30,7 +31,8 @@ export async function main(): Promise<number> {
 	}
 	const stateDir = path.join(path.resolve(botDataDir()), "state");
 	const authFile = modelAuthPath(stateDir);
-	const models = createBotModels(fileCredentialStore(authFile));
+	const customProviders = new CustomProviderStore(stateDir).list();
+	const models = createBotModels(fileCredentialStore(authFile), { customProviders });
 	let session: CliSession | undefined;
 	let bot: BotHarness;
 	try {

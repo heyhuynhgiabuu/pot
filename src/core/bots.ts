@@ -1241,6 +1241,58 @@ export async function configureUnsetModels(
 }
 
 /**
+ * Clear stale references to a removed custom provider (or removed model IDs of it) across `OwnerDoc.defaultModel`,
+ * every bot's chat + room conversations, and unbound `root` in one commit. Throws `BotBusyError` if an affected bot is busy.
+ */
+export async function clearDeletedProviderModels(
+	harness: Harness,
+	root: Conversation,
+	providerId: string,
+	keepModelIds?: ReadonlySet<string>,
+): Promise<void> {
+	const isRemoved = (model: { provider: string; modelId: string } | undefined): boolean =>
+		model !== undefined &&
+		model.provider === providerId &&
+		(keepModelIds === undefined || !keepModelIds.has(model.modelId));
+
+	await harness.commit(async (tx) => {
+		const index = await tx.doc(BotIndexDoc);
+		const conversationsToClear: ConversationId[] = [];
+		for (const slug of index.slugs) {
+			const entry = await tx.doc(BotDoc, slug, slug);
+			if (entry.conversationId === 0) continue;
+			const convIds = [entry.conversationId, ...Object.values(entry.roomConversations ?? {})];
+			let affected = false;
+			for (const id of convIds) {
+				const agent = await tx.doc(AgentDoc, id);
+				if (isRemoved(agent.model)) {
+					affected = true;
+					conversationsToClear.push(id);
+				}
+			}
+			if (affected && (await botBusy(tx, slug))) {
+				throw new BotBusyError(slug, "remove its model");
+			}
+		}
+		const rootBinding = await tx.doc(BindingDoc, root.id);
+		const rootAgent = await tx.doc(AgentDoc, root.id);
+		if (rootBinding.slug === "" && isRemoved(rootAgent.model)) {
+			if (await hasLiveRun(tx, root.id)) {
+				throw new BotBusyError("root", "remove its model");
+			}
+			conversationsToClear.push(root.id);
+		}
+		for (const id of conversationsToClear) {
+			await configure(tx, id, { model: null });
+		}
+		const owner = await tx.doc(OwnerDoc);
+		if (isRemoved(owner.defaultModel)) {
+			delete owner.defaultModel;
+		}
+	}, ctx);
+}
+
+/**
  * Set the bot's MCP connectors (docs/connectors-design.md decision A, slice 2; slice 3 adds the account): the record
  * field, AND — in the same commit — the extensions its own conversation and every room conversation it joined select, so
  * it is the tool list it is on the next turn. Additions install their extension in the registry first (a selection of an
