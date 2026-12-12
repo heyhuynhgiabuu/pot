@@ -343,11 +343,12 @@ behind it (its draft, scroll position and live stream are kept) but is `inert` â
   bot-page switches still count `allow` as on.
   Poll triggers cannot present per-call approvals: under Ask every time they do not call app tools and record a skipped
   poll with that reason (not a failure); Auto-review and Allow everything still poll tools configured as `read`.
-  **How it works** is collapsed by default behind a native `<details><summary>How it works</summary>` disclosure,
-  explaining Auto-review is a fixed rule, never an AI, the first-use login, skill-save and untrusted-address
+  **History** is folded behind a native `<details>` above **How it works** (lazy-loaded on expand) and keeps a bot
+  picker and newest-first decision log paginated 10 per page (with 2-line request clamping and expand), with owner
+  decisions only. **How it works** is expanded by default behind a native `<details><summary>How it works</summary>`
+  disclosure, explaining Auto-review is a fixed rule, never an AI, the first-use login, skill-save and untrusted-address
   exceptions, and linking to a bot's Websites page. **Waiting now** comes first and shows only while a card
   waits (no empty card), with Allow once / Deny;
-  **History** is folded behind a native `<details>` and keeps a bot picker and decision log, with owner decisions only.
   The **Run commands and change files** group sits under Approvals (above the rule lists), with a line in the menus' own
   words about how the two interact. Computer cards say **Run on its computer**,
   show the command or the full file change as wrapping, keyboard-scrollable plain text, and use the same card/retry
