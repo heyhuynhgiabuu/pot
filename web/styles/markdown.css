@@ -140,6 +140,7 @@
 	border-bottom: 1px solid var(--line);
 	color: var(--ink);
 	vertical-align: top;
+	overflow-wrap: normal;
 }
 
 .md tbody tr:last-child td {
