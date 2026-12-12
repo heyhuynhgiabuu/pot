@@ -1445,14 +1445,16 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 				(await openTab(chrome, state));
 			ensureBotScreencast(botKey, state);
 
-			let docStatus: number | undefined;
+			const docResponses: { frameId?: string; status: number }[] = [];
 			let navFrameId: string | undefined;
 			const unsubNet = chrome.client.on("Network.responseReceived", (params, evtSession) => {
 				if (evtSession !== tab.sessionId || params.type !== "Document") return;
-				const frameId = typeof params.frameId === "string" ? params.frameId : undefined;
-				if (navFrameId && frameId && frameId !== navFrameId) return;
+				const frameId =
+					typeof params.frameId === "string" && params.frameId ? params.frameId : undefined;
 				const resp = params.response as { status?: unknown } | undefined;
-				if (typeof resp?.status === "number") docStatus = resp.status;
+				if (typeof resp?.status === "number") {
+					docResponses.push({ frameId, status: resp.status });
+				}
 			});
 			try {
 				const loadPromise = waitForLoad(
@@ -1470,9 +1472,12 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			} finally {
 				unsubNet();
 			}
+			const matchedDoc = navFrameId
+				? docResponses.filter((r) => r.frameId === navFrameId).at(-1)
+				: docResponses.at(-1);
 			await persistBotCookies(chrome, botKey, state);
 			ensureBotScreencast(botKey, state);
-			return captureSnapshot(chrome, state, tab, docStatus);
+			return captureSnapshot(chrome, state, tab, matchedDoc?.status);
 		},
 
 		async snapshot(botKey) {

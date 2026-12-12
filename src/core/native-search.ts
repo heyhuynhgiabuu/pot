@@ -284,7 +284,10 @@ export function createNativeSearch(options: { dataDir: string }): {
 						const provenanceDoc = await tx.doc(WebProvenanceDoc, api.conversationId);
 						appendProvenanceUrls(provenanceDoc, provenanceUrls);
 						const sourcesDoc = await tx.doc(WebSourcesDoc, api.conversationId);
-						const next = mergeSources(sourcesDoc.byResponseId[responseId] ?? [], normalizedSources);
+						const existingSources = Object.hasOwn(sourcesDoc.byResponseId, responseId)
+							? (sourcesDoc.byResponseId[responseId] ?? [])
+							: [];
+						const next = mergeSources(existingSources, normalizedSources);
 						delete sourcesDoc.byResponseId[responseId];
 						sourcesDoc.byResponseId[responseId] = next;
 						const keys = Object.keys(sourcesDoc.byResponseId);

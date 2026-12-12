@@ -268,10 +268,9 @@ export function detectAntiBotPage(input: {
 		// Ignore unparseable URL strings.
 	}
 	const blockedStatus = input.httpStatus === 403 || input.httpStatus === 429;
-	const serverChallenge = input.httpStatus === 503 && ANTI_BOT_TITLE_RE.test(input.title);
 	const flaggedTitle = ANTI_BOT_TITLE_RE.test(input.title);
 	const flaggedBody = ANTI_BOT_BODY_RE.test(input.text);
-	if (!isGoogleSorry && !blockedStatus && !serverChallenge && !flaggedTitle && !flaggedBody) {
+	if (!isGoogleSorry && !blockedStatus && !flaggedTitle && !flaggedBody) {
 		return undefined;
 	}
 	const statusLabel =
