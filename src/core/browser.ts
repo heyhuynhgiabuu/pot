@@ -18,6 +18,7 @@ import type { Approvals } from "./approvals.ts";
 import { botForConversation } from "./bots.ts";
 import {
 	type AxRefEntry,
+	detectAntiBotPage,
 	formatUntrustedBrowserSnapshot,
 	serializeAxTree,
 	stripBidiAndControls,
@@ -128,7 +129,7 @@ export type Browser = {
 };
 
 const BROWSER_TOOL_DESC =
-	'Control a headless web browser for JavaScript-rendered web apps, interactive UI steps, visual inspection, or server-side Vault sign-in. Prefer web_fetch for static articles/docs. Actions: "open" (navigate to a public http/https URL; enforces URL-provenance & private-IP rules), "snapshot" (compact accessibility tree with generation-scoped @e1 refs; optional focus "interactive" | "all"), "screenshot" (viewport JPEG image), "act" (kind "click" | "hover" | "type" | "select" | "press" | "scroll" | "back" | "reload" | "wait"; ref-based actions require current gen from the latest open/snapshot; mutating clicks/submits raise an approval card), "fill_login" (server-side Vault sign-in on an active https page; pass item="<id>" or "auto"; passwords never reach you), "upload" (set a file from your workspace on <input type="file">; always raises an approval card), "handoff" (pause and hand control of the live browser pane to the user for captcha, 2fa, login, payment, or other human-only steps; wait until they click Done — continue), "tabs" (op "list" | "switch" | "close", max 3 tabs), "viewport" (preset "desktop" | "mobile"), "close" (save session & close).';
+	'Control a headless web browser for JavaScript-rendered web apps, interactive UI steps, visual inspection, or server-side Vault sign-in. Prefer web_fetch for static articles/docs. Do NOT open general search engines (google.com, bing.com, duckduckgo.com) in the browser to search — use or refine web_search instead. Actions: "open" (navigate to a public http/https URL; enforces URL-provenance & private-IP rules), "snapshot" (compact accessibility tree with generation-scoped @e1 refs; optional focus "interactive" | "all"), "screenshot" (viewport JPEG image), "act" (kind "click" | "hover" | "type" | "select" | "press" | "scroll" | "back" | "reload" | "wait"; ref-based actions require current gen from the latest open/snapshot; mutating clicks/submits raise an approval card), "fill_login" (server-side Vault sign-in on an active https page; pass item="<id>" or "auto"; passwords never reach you), "upload" (set a file from your workspace on <input type="file">; always raises an approval card), "handoff" (pause and hand control of the live browser pane to the user for captcha, 2fa, login, payment, or other human-only steps; wait until they click Done — continue), "tabs" (op "list" | "switch" | "close", max 3 tabs), "viewport" (preset "desktop" | "mobile"), "close" (save session & close).';
 
 // Case-insensitive mutating verb/phrase matcher (English + Vietnamese everyday actions).
 const MUTATING_LABEL_RE =
@@ -483,6 +484,12 @@ export function createBrowser(options: BrowserOptions): Browser {
 					});
 					lastSnapshots.set(botKey, { gen: page.gen, refs: snapshot.refs });
 					emitStatus(botKey);
+					const antiBotHint = detectAntiBotPage({
+						url: page.url,
+						title: page.title,
+						httpStatus: page.httpStatus,
+						text: snapshot.text,
+					});
 					return textResult(
 						formatUntrustedBrowserSnapshot({
 							url: page.url,
@@ -492,6 +499,7 @@ export function createBrowser(options: BrowserOptions): Browser {
 							tabCount: page.tabs.length,
 							snapshot,
 							capturedAt: new Date(clock()).toISOString(),
+							antiBotHint,
 						}),
 					);
 				}
@@ -503,6 +511,12 @@ export function createBrowser(options: BrowserOptions): Browser {
 						maxChars: options.maxSnapshotChars,
 					});
 					lastSnapshots.set(botKey, { gen: page.gen, refs: snapshot.refs });
+					const antiBotHint = detectAntiBotPage({
+						url: page.url,
+						title: page.title,
+						httpStatus: page.httpStatus,
+						text: snapshot.text,
+					});
 					return textResult(
 						formatUntrustedBrowserSnapshot({
 							url: page.url,
@@ -512,6 +526,7 @@ export function createBrowser(options: BrowserOptions): Browser {
 							tabCount: page.tabs.length,
 							snapshot,
 							capturedAt: new Date(clock()).toISOString(),
+							antiBotHint,
 						}),
 					);
 				}

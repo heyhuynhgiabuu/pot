@@ -688,6 +688,7 @@ test("the entry-kind closed set covers every kind the sources write, and nothing
 		"pibot.voice-settings",
 		"pibot.web-blocked",
 		"pibot.web-provenance",
+		"pibot.web-sources",
 		// Task kinds written through task constants, never transcript entries.
 		"pibot.ask-reply-deliver",
 		"pibot.memory-sweep",

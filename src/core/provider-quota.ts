@@ -417,15 +417,21 @@ export function createProviderQuota(options: {
 	};
 }
 
-function mergeOnResponse<
+type StreamObserverFactory = () => (data: unknown, model: Model<Api>) => void | Promise<void>;
+
+function mergeStreamObservers<
 	T extends {
 		onResponse?: (response: ProviderResponse, model: Model<Api>) => void | Promise<void>;
+		onProviderStreamEvent?: (data: unknown, model: Model<Api>) => void | Promise<void>;
 	},
 >(
 	options: T | undefined,
 	observe: (response: ProviderResponse, model: Model<Api>) => void | Promise<void>,
+	createStreamObserver?: StreamObserverFactory,
 ): T {
-	const existing = options?.onResponse;
+	const existingResponse = options?.onResponse;
+	const existingEvent = options?.onProviderStreamEvent;
+	const streamObserver = createStreamObserver?.();
 	return {
 		...(options ?? ({} as T)),
 		onResponse: async (response: ProviderResponse, model: Model<Api>) => {
@@ -434,16 +440,39 @@ function mergeOnResponse<
 			} catch {
 				// Passive observation must never fail a model call.
 			}
-			if (existing) await existing(response, model);
+			if (existingResponse) await existingResponse(response, model);
 		},
+		...(streamObserver || existingEvent
+			? {
+					onProviderStreamEvent: async (data: unknown, model: Model<Api>) => {
+						if (streamObserver) {
+							try {
+								await streamObserver(data, model);
+							} catch {
+								// Passive stream observation must never fail a model call.
+							}
+						}
+						if (existingEvent) await existingEvent(data, model);
+					},
+				}
+			: {}),
 	};
 }
 
-/** Wrap a `Models` registry so every chat/deferred stream response passively invokes `observe` while preserving caller `onResponse`. */
+/** Wrap a `Models` registry so every chat/deferred call passively invokes response and stream observers while preserving caller callbacks. */
 export function withQuotaObserver(
 	models: Models,
 	observe: (response: ProviderResponse, model: Model<Api>) => void | Promise<void>,
+	createStreamObserver?: StreamObserverFactory,
 ): Models {
+	const wrap = <
+		T extends {
+			onResponse?: (response: ProviderResponse, model: Model<Api>) => void | Promise<void>;
+			onProviderStreamEvent?: (data: unknown, model: Model<Api>) => void | Promise<void>;
+		},
+	>(
+		options: T | undefined,
+	): T => mergeStreamObservers(options, observe, createStreamObserver);
 	return {
 		getProviders: () => models.getProviders(),
 		getProvider: (id) => models.getProvider(id),
@@ -468,18 +497,13 @@ export function withQuotaObserver(
 		login: (providerId, type, interaction, options) =>
 			models.login(providerId, type, interaction, options),
 		logout: (providerId, options) => models.logout(providerId, options),
-		stream: (model, context, options) =>
-			models.stream(model, context, mergeOnResponse(options, observe)),
-		complete: (model, context, options) =>
-			models.complete(model, context, mergeOnResponse(options, observe)),
-		streamSimple: (model, context, options) =>
-			models.streamSimple(model, context, mergeOnResponse(options, observe)),
+		stream: (model, context, options) => models.stream(model, context, wrap(options)),
+		complete: (model, context, options) => models.complete(model, context, wrap(options)),
+		streamSimple: (model, context, options) => models.streamSimple(model, context, wrap(options)),
 		completeSimple: (model, context, options) =>
-			models.completeSimple(model, context, mergeOnResponse(options, observe)),
-		streamDeferred: (model, handle, options) =>
-			models.streamDeferred(model, handle, mergeOnResponse(options, observe)),
-		fetchDeferred: (model, handle, options) =>
-			models.fetchDeferred(model, handle, mergeOnResponse(options, observe)),
+			models.completeSimple(model, context, wrap(options)),
+		streamDeferred: (model, handle, options) => models.streamDeferred(model, handle, wrap(options)),
+		fetchDeferred: (model, handle, options) => models.fetchDeferred(model, handle, wrap(options)),
 		cancelDeferred: (model, handle, options) => models.cancelDeferred(model, handle, options),
 		generateImages: (model, context, options) => models.generateImages(model, context, options),
 		classify: (model, context, options) => models.classify(model, context, options),

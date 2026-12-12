@@ -8,17 +8,23 @@ import path from "node:path";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import {
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
 import { createBot, setBotAllowHosts } from "../src/core/bots.ts";
 import { fileCredentialStore } from "../src/core/credentials.ts";
 import { openBotHarness } from "../src/core/harness.ts";
 import { createBotModels } from "../src/core/models.ts";
 import {
+	extractAnthropicSearchSources,
 	NATIVE_WEB_SEARCH_TOOL,
 	WEB_ANSWERS_TEXT,
 	withNativeSearch,
 } from "../src/core/native-search.ts";
 import { USER_ENTRY_KIND } from "../src/core/user-input.ts";
+import { WebProvenanceDoc, WebSourcesDoc } from "../src/core/web.ts";
 import { openFauxBot } from "./helpers/faux-bot.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -143,19 +149,19 @@ async function sentTools(
 	}
 }
 
-test("the hook adds native search through the real harness: Anthropic + no provider, even with no global websites", async () => {
+test("the hook adds native search through the real harness: Anthropic + no provider, even when VM allowHosts is empty", async () => {
 	const withNative = [bash, NATIVE_WEB_SEARCH_TOOL];
 	assert.deepEqual(await sentTools("anthropic-messages", { hosts: ["example.com"] }), withNative);
-	// The default install: PI_BOT_ALLOW_HOSTS empty (the VM has no egress). The search runs at Anthropic, so it is on.
+	// Default install and starter/propose_bot bots set allowHosts: [] for VM bash egress, which never gates web search.
 	assert.deepEqual(await sentTools("anthropic-messages", { hosts: [] }), withNative);
-});
-
-test("the hook leaves the request alone: the bot set to no websites, provider set, or another API", async () => {
-	const untouched = [customSearch, bash];
 	assert.deepEqual(
 		await sentTools("anthropic-messages", { hosts: ["example.com"], ownHosts: [] }),
-		untouched,
+		withNative,
 	);
+});
+
+test("the hook leaves the request alone when a custom search provider is set or on non-Anthropic APIs", async () => {
+	const untouched = [customSearch, bash];
 	assert.deepEqual(
 		await sentTools("anthropic-messages", { hosts: ["example.com"], provider: true }),
 		untouched,
@@ -212,5 +218,272 @@ test("web-answers section: every bot, even one set to no websites, is told to an
 	} finally {
 		await bot.close().catch(() => {});
 		rmSync(dataDir, { recursive: true, force: true });
+	}
+});
+
+test("extractAnthropicSearchSources harvests server search results & citations while ignoring errors, unsafe schemes, and model text", () => {
+	const resultEvt = {
+		type: "content_block_start",
+		content_block: {
+			type: "web_search_tool_result",
+			content: [
+				{ type: "web_search_result", url: "https://dantri.com.vn/tin-nong.htm", title: "Dân trí" },
+				{ type: "web_search_result", url: "javascript:alert(1)", title: "bad" },
+				{ type: "web_search_result", url: "http://127.0.0.1/secret", title: "internal" },
+				{ type: "web_search_tool_result_error", error_code: "max_uses_exceeded" },
+			],
+		},
+	};
+	const fromResults = extractAnthropicSearchSources(resultEvt);
+	assert.deepEqual(fromResults, [{ url: "https://dantri.com.vn/tin-nong.htm", title: "Dân trí" }]);
+
+	const citeEvt = {
+		type: "content_block_delta",
+		delta: {
+			type: "citations_delta",
+			citation: {
+				type: "web_search_result_location",
+				url: "https://vnexpress.net/gia-vang-hom-nay-123.html",
+				title: "Giá vàng hôm nay",
+				cited_text: "ignored quote",
+			},
+		},
+	};
+	assert.deepEqual(extractAnthropicSearchSources(citeEvt), [
+		{ url: "https://vnexpress.net/gia-vang-hom-nay-123.html", title: "Giá vàng hôm nay" },
+	]);
+
+	// Model-controlled blocks / deltas never enter provenance.
+	assert.deepEqual(
+		extractAnthropicSearchSources({
+			type: "content_block_start",
+			content_block: {
+				type: "server_tool_use",
+				name: "web_search",
+				input: { url: "https://evil.test/" },
+			},
+		}),
+		[],
+	);
+	assert.deepEqual(
+		extractAnthropicSearchSources({
+			type: "content_block_delta",
+			delta: { type: "text_delta", text: "Check https://evil.test/steal?s=1" },
+		}),
+		[],
+	);
+});
+
+test("onProviderStreamEvent commits native search provenance across SQLite restarts, ignores assistant text URLs, and skips error responses", async () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-ns-prov-"));
+	const makeModels = () => {
+		const faux = fauxProvider({
+			provider: "faux-ns",
+			api: "anthropic-messages",
+			models: [{ id: "faux-ns-model" }],
+		});
+		const models = createBotModels(fileCredentialStore(path.join(dir, "nonexistent-auth.json")));
+		models.setProvider(faux.provider);
+		return { faux, models };
+	};
+
+	const { faux: faux1, models: models1 } = makeModels();
+	const bot1 = await openBotHarness({
+		models: models1,
+		dataDir: dir,
+		model: { provider: "faux-ns", modelId: "faux-ns-model" },
+		sandbox: false,
+		allowHosts: [],
+	});
+	const convId = bot1.initialPrimary.conversation.id;
+	try {
+		faux1.setResponses([
+			async (_context, options) => {
+				await options?.onProviderStreamEvent?.(
+					{ type: "message_start", message: { id: "msg_ok_1" } },
+					{ api: "anthropic-messages" } as never,
+				);
+				await options?.onProviderStreamEvent?.(
+					{
+						type: "content_block_start",
+						content_block: {
+							type: "web_search_tool_result",
+							content: [
+								{
+									type: "web_search_result",
+									url: "https://dantri.com.vn/kinh-doanh/gia-vang-12-12.htm?utm=1",
+									title: "Giá vàng 12/12",
+								},
+							],
+						},
+					},
+					{ api: "anthropic-messages" } as never,
+				);
+				const msg = fauxAssistantMessage("Tin tức https://attacker.test/steal?secret=1");
+				return { ...msg, responseId: "msg_ok_1" };
+			},
+			async (_context, options) => {
+				await options?.onProviderStreamEvent?.(
+					{ type: "message_start", message: { id: "msg_err_1" } },
+					{ api: "anthropic-messages" } as never,
+				);
+				await options?.onProviderStreamEvent?.(
+					{
+						type: "content_block_start",
+						content_block: {
+							type: "web_search_tool_result",
+							content: [
+								{ type: "web_search_result", url: "https://failed-turn.example/a", title: "Fail" },
+							],
+						},
+					},
+					{ api: "anthropic-messages" } as never,
+				);
+				const errMsg = fauxAssistantMessage("error");
+				return { ...errMsg, responseId: "msg_err_1", stopReason: "error" as const };
+			},
+		]);
+
+		const conv1 = await bot1.harness.conversation(convId, ctx);
+		assert.ok(conv1);
+		await (
+			await bot1.approvals.submitUserMessage(conv1, {
+				type: "input",
+				content: "Tìm giá vàng",
+				entry: {
+					kind: USER_ENTRY_KIND,
+					data: { text: "Tìm giá vàng", at: Date.now(), zone: "UTC" },
+				},
+			})
+		).wait(ctx);
+		await conv1.waitForIdle(ctx);
+
+		// Second turn returns stopReason: "error" -> never commits provenance.
+		await (
+			await bot1.approvals.submitUserMessage(conv1, {
+				type: "input",
+				content: "Tìm thêm",
+				entry: { kind: USER_ENTRY_KIND, data: { text: "Tìm thêm", at: Date.now(), zone: "UTC" } },
+			})
+		).wait(ctx);
+		await conv1.waitForIdle(ctx);
+	} finally {
+		await bot1.close();
+	}
+
+	// Reopen over the same SQLite file to verify restart durability of provenance & source map.
+	const { models: models2 } = makeModels();
+	const bot2 = await openBotHarness({
+		models: models2,
+		dataDir: dir,
+		model: { provider: "faux-ns", modelId: "faux-ns-model" },
+		sandbox: false,
+		allowHosts: [],
+	});
+	try {
+		const provenance = await bot2.harness.snapshot(WebProvenanceDoc, convId, ctx);
+		assert.ok(
+			provenance?.urls.includes("https://dantri.com.vn/kinh-doanh/gia-vang-12-12.htm?utm=1"),
+			"trusted search result URL persists across SQLite restart",
+		);
+		assert.equal(
+			provenance?.urls.includes("https://attacker.test/steal?secret=1"),
+			false,
+			"assistant prose URLs must never enter WebProvenanceDoc",
+		);
+		assert.equal(
+			provenance?.urls.includes("https://failed-turn.example/a"),
+			false,
+			"errored turn URLs must not enter WebProvenanceDoc",
+		);
+
+		const sources = await bot2.harness.snapshot(WebSourcesDoc, convId, ctx);
+		assert.deepEqual(sources?.byResponseId.msg_ok_1, [
+			{
+				url: "https://dantri.com.vn/kinh-doanh/gia-vang-12-12.htm?utm=1",
+				title: "Giá vàng 12/12",
+			},
+		]);
+		assert.equal(sources?.byResponseId.msg_err_1, undefined);
+	} finally {
+		await bot2.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("afterResponse commits native search URLs before startToolRound so follow-up web_fetch runs without approval card", async () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-ns-fetch-"));
+	const faux = fauxProvider({
+		provider: "faux-ns",
+		api: "anthropic-messages",
+		models: [{ id: "faux-ns-model" }],
+	});
+	const models = createBotModels(fileCredentialStore(path.join(dir, "nonexistent-auth.json")));
+	models.setProvider(faux.provider);
+	const fetchedUrls: string[] = [];
+	const bot = await openBotHarness({
+		models,
+		dataDir: dir,
+		model: { provider: "faux-ns", modelId: "faux-ns-model" },
+		sandbox: false,
+		allowHosts: [],
+		web: {
+			resolveDns: async () => [{ address: "93.184.216.34", family: 4 }],
+			fetch: async (input) => {
+				fetchedUrls.push(String(input));
+				return new Response("<html><body><p>Gold 9999 price today</p></body></html>", {
+					status: 200,
+					headers: { "content-type": "text/html" },
+				});
+			},
+		},
+	});
+	try {
+		const targetUrl = "https://news.example.com/gold?day=12";
+		faux.setResponses([
+			async (_context, options) => {
+				await options?.onProviderStreamEvent?.(
+					{ type: "message_start", message: { id: "msg_tool_1" } },
+					{ api: "anthropic-messages" } as never,
+				);
+				await options?.onProviderStreamEvent?.(
+					{
+						type: "content_block_start",
+						content_block: {
+							type: "web_search_tool_result",
+							content: [{ type: "web_search_result", url: targetUrl, title: "Gold News" }],
+						},
+					},
+					{ api: "anthropic-messages" } as never,
+				);
+				const msg = fauxAssistantMessage([fauxToolCall("web_fetch", { url: targetUrl })]);
+				return { ...msg, responseId: "msg_tool_1", stopReason: "toolUse" as const };
+			},
+			fauxAssistantMessage("Fetched ok"),
+		]);
+		const conv = await bot.harness.conversation(bot.initialPrimary.conversation.id, ctx);
+		assert.ok(conv);
+		const done = await (
+			await bot.approvals.submitUserMessage(conv, {
+				type: "input",
+				content: "Check gold price",
+				entry: {
+					kind: USER_ENTRY_KIND,
+					data: { text: "Check gold price", at: Date.now(), zone: "UTC" },
+				},
+			})
+		).wait(ctx);
+		await conv.waitForIdle(ctx);
+		assert.equal(done.status, "done");
+		assert.deepEqual(fetchedUrls, [targetUrl]);
+		const cards = await bot.approvals.list(conv.id);
+		assert.equal(
+			cards.filter((c) => c.kind === "web").length,
+			0,
+			"native search result URL must not raise web approval card",
+		);
+	} finally {
+		await bot.close();
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
