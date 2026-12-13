@@ -16,6 +16,7 @@ import {
 	approvalUrl,
 	BOT_CAN_DO_LINE,
 	BOT_CAN_SEE_LINE,
+	canAllowHostInChat,
 	expiryText,
 	SAFETY_LINE,
 	WAITING_WORDS,
@@ -47,14 +48,20 @@ export function ApprovalCard(props: {
 	const shown = props.approval.status !== "pending" ? props.approval : (answer ?? props.approval);
 	const line = approvalLine(shown);
 
-	const decide = async (decision: "allow" | "deny"): Promise<void> => {
+	const decide = async (decision: "allow" | "deny", scope?: "once" | "chat"): Promise<void> => {
 		if (locked.current) return;
 		locked.current = true;
 		setSending(true);
 		setProblem(undefined);
 		const hadFocus = root.current?.contains(document.activeElement) === true;
 		try {
-			const after = await api.decideApproval(shown.bot, shown.conversation, shown.id, decision);
+			const after = await api.decideApproval(
+				shown.bot,
+				shown.conversation,
+				shown.id,
+				decision,
+				scope,
+			);
 			setAnswer(after);
 			onDecided?.(after);
 			// The buttons are gone: keep a keyboard user here, on the line that took their place.
@@ -134,6 +141,11 @@ export function ApprovalCard(props: {
 						>
 							{decisionWords("allow", shown)}
 						</button>
+						{canAllowHostInChat(shown) ? (
+							<button type="button" disabled={sending} onClick={() => void decide("allow", "chat")}>
+								{decisionWords("allow", shown, "chat")}
+							</button>
+						) : null}
 						<button type="button" disabled={sending} onClick={() => void decide("deny")}>
 							{decisionWords("deny", shown)}
 						</button>

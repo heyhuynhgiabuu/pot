@@ -1613,4 +1613,6 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Previous page": "Trước",
 	"Next page": "Sau",
 	"Page {page} of {total}": "Trang {page} / {total}",
+	"Allow {host} in this chat": "Cho phép {host} trong cuộc trò chuyện này",
+	"Allowed {host} in this chat": "Đã cho phép {host} trong cuộc trò chuyện này",
 };

@@ -17,6 +17,7 @@ import {
 	approvalPlain,
 	approvalTitle,
 	approvalUrl,
+	canAllowHostInChat,
 	cardKey,
 	expiryText,
 	foldApprovals,
@@ -25,6 +26,8 @@ import {
 	stripCards,
 	waitingBots,
 } from "../../web/src/approvals.ts";
+import { decisionWords, resolvedOutcome } from "../../web/src/inbox.ts";
+import { historyStatusWords } from "../../web/src/permission-words.ts";
 import { railLabel, statusWords } from "../../web/src/rail.ts";
 import { shortcutBots } from "../../web/src/shortcuts.ts";
 import { layout, rowSentence } from "../../web/src/sidebar.ts";
@@ -426,6 +429,7 @@ import { Chat } from "./web/src/Chat.tsx";
 import { Inbox } from "./web/src/Inbox.tsx";
 import { NeedsYouCard } from "./web/src/NeedsYouCard.tsx";
 import { NeedsYouSection } from "./web/src/NeedsYouSection.tsx";
+import { UndoToasts } from "./web/src/UndoToasts.tsx";
 import { emptyChat } from "./web/src/state.ts";
 
 const noop = () => {};
@@ -457,6 +461,14 @@ export function renderChat(entries, pending, live) {
 	const handle = { chat, status: "live", error: undefined, loadingOlder: false, loadOlder: async () => {}, react: async () => {}, refresh: async () => {} };
 	return renderToString(createElement(Chat, { bot: PI, handle, onUnauthorized: noop, onOpenSites: noop, detail: "simple", pending }));
 }
+export function renderUndoToasts(approval, decision, scope) {
+	return renderToString(createElement(UndoToasts, {
+		windows: [{ key: "k1", approval, decision, ...(scope ? { scope } : {}), at: 0 }],
+		bots: [{ ...PI, name: "Pi Bot" }],
+		now: 0,
+		onUndo: noop,
+	}));
+}
 `;
 
 type Ssr = {
@@ -464,6 +476,11 @@ type Ssr = {
 	renderNeedsYou(approval: ApprovalInfo): string;
 	renderNeedsYouRows(approval: ApprovalInfo): string[];
 	renderChat(entries: EntryDto[], pending?: ApprovalInfo[], live?: Record<string, unknown>): string;
+	renderUndoToasts(
+		approval: ApprovalInfo,
+		decision: "allow" | "deny",
+		scope?: "once" | "chat",
+	): string;
 };
 
 async function withSsr(use: (ssr: Ssr) => void): Promise<void> {
@@ -826,5 +843,61 @@ test("Try again is offered for a failed turn with a plain prompt, never for a fo
 			ssr.renderChat([forwarded], undefined, failure),
 			/<button[^>]*>Try again<\/button>/,
 		);
+	});
+});
+
+test("ApprovalCard: web read cards in chat show Allow <host> in this chat and render Allowed <host> in this chat when settled; ACT/UPLOAD/routine/egress omit it", async () => {
+	await withSsr((ssr) => {
+		const openCard = card({
+			kind: "web",
+			method: "OPEN",
+			host: "www.google.com",
+			pathPreview: "https://www.google.com/maps/search/buffet",
+			origin: "chat",
+		});
+		const openHtml = ssr.renderCard(openCard, "card");
+		assert.match(openHtml, /Allow www\.google\.com in this chat/);
+		assert.match(openHtml, /Allow once/);
+		assert.match(openHtml, /Deny/);
+
+		const getCard = card({
+			kind: "web",
+			method: "GET",
+			host: "dantri.com.vn",
+			pathPreview: "https://dantri.com.vn/long-article",
+			origin: "chat",
+		});
+		assert.match(ssr.renderCard(getCard, "card"), /Allow dantri\.com\.vn in this chat/);
+
+		const settledChat = card({
+			...openCard,
+			status: "allowed",
+			grantScope: "chat",
+			decidedBy: "user",
+		});
+		assert.equal(approvalLine(settledChat), "Allowed www.google.com in this chat");
+		assert.equal(resolvedOutcome(settledChat), "Allowed www.google.com in this chat");
+		assert.equal(historyStatusWords(settledChat), "Allowed www.google.com in this chat");
+		assert.equal(resolvedOutcome({ ...openCard, status: "allowed" }), "Allowed once");
+		assert.equal(historyStatusWords({ ...openCard, status: "allowed" }), "Allowed once");
+		assert.equal(decisionWords("allow", openCard, "chat"), "Allow www.google.com in this chat");
+		assert.match(ssr.renderCard(settledChat, "card"), /Allowed www\.google\.com in this chat/);
+		assert.match(
+			ssr.renderUndoToasts(openCard, "allow", "chat"),
+			/Allow www\.google\.com in this chat/,
+		);
+
+		assert.equal(canAllowHostInChat(openCard), true);
+		assert.equal(canAllowHostInChat({ ...openCard, room: "r1" }), false);
+
+		for (const disallowed of [
+			card({ kind: "web", method: "ACT", host: "shop.example.com", origin: "chat" }),
+			card({ kind: "web", method: "UPLOAD", host: "shop.example.com", origin: "chat" }),
+			card({ kind: "web", method: "OPEN", host: "www.google.com", origin: "routine" }),
+			card({ kind: "web", method: "OPEN", host: "www.google.com", origin: "chat", room: "r1" }),
+			card({ kind: "egress", method: "POST", host: "api.example.com", origin: "chat" }),
+		]) {
+			assert.doesNotMatch(ssr.renderCard(disallowed, "card"), /in this chat/);
+		}
 	});
 });

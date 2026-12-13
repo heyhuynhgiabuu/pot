@@ -11,7 +11,7 @@ import {
 	type PermissionsInfo,
 	UnauthorizedError,
 } from "./api.ts";
-import { cardKey } from "./approvals.ts";
+import { canAllowHostInChat, cardKey } from "./approvals.ts";
 import { displayName } from "./avatar.ts";
 import { tr } from "./i18n.ts";
 import { OptionMenu } from "./OptionMenu.tsx";
@@ -71,13 +71,23 @@ function Waiting(props: {
 	const inFlight = useRef(new Set<string>());
 	const [, setBusyTick] = useState(0);
 
-	const decide = async (card: ApprovalInfo, decision: "allow" | "deny"): Promise<void> => {
+	const decide = async (
+		card: ApprovalInfo,
+		decision: "allow" | "deny",
+		scope?: "once" | "chat",
+	): Promise<void> => {
 		const id = key(card);
 		if (inFlight.current.has(id)) return;
 		inFlight.current.add(id);
 		setBusyTick((n) => n + 1);
 		try {
-			const result = await api.decideApproval(card.bot, card.conversation, card.id, decision);
+			const result = await api.decideApproval(
+				card.bot,
+				card.conversation,
+				card.id,
+				decision,
+				scope,
+			);
 			setAnswered((prev) => ({ ...prev, [id]: result }));
 			setFailed(({ [id]: _gone, ...rest }) => rest);
 			onDecided();
@@ -131,6 +141,16 @@ function Waiting(props: {
 										>
 											{tr("Allow once")}
 										</button>
+										{canAllowHostInChat(card) ? (
+											<button
+												type="button"
+												className="ghost small"
+												disabled={busy}
+												onClick={() => void decide(card, "allow", "chat")}
+											>
+												{tr("Allow {host} in this chat", { host: card.host })}
+											</button>
+										) : null}
 										<button
 											type="button"
 											className="ghost small"

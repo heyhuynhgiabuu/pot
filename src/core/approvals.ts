@@ -104,6 +104,7 @@ import { RoutineRunDoc } from "./routine-store.ts";
 import type { RuleJudge } from "./rule-judge.ts";
 import { ASK_ENTRY_KIND, AskWaitDoc } from "./team.ts";
 import { addVaultGrant, vaultBotKey, vaultGrantsFile } from "./vault-grants.ts";
+import { MAX_CHAT_WEB_HOSTS, normalizeWebHost, WebChatHostsDoc } from "./web.ts";
 import {
 	addWebGrant,
 	removeWebGrantsOf,
@@ -222,6 +223,18 @@ export function approvalRetryText(approval: Readonly<Approval>): string {
 	if (approval.kind === "app")
 		return `The user approved ${approval.method === "update" ? "updating" : "installing"} the ${approval.host} app pack. It is now installed and ready to connect.`;
 	if (approval.kind === "web") {
+		if (approval.grantScope === "chat") {
+			if (approval.method === "OPEN")
+				return (
+					`The user allowed opening pages on ${approval.host} in this chat. ` +
+					`Retry browser(action: "open") with ${approval.pathPreview} now and report the result; other websites still need their own approval.`
+				);
+			if (approval.method === "GET")
+				return (
+					`The user allowed reading pages on ${approval.host} in this chat. ` +
+					`Retry web_fetch with ${approval.pathPreview} now and report the result; other websites still need their own approval.`
+				);
+		}
 		if (approval.method === "OPEN")
 			return (
 				`The user allowed opening ${approval.pathPreview} in the browser once. ` +
@@ -391,6 +404,9 @@ export type CancelResult = { cancelled: string[]; revoke: string[] };
 export type ApprovalDecision = "allow" | "deny";
 
 /** M3b approvals: the doc family (approval-store.ts), the grant file the launcher reads, and the bash wrapper. */
+/** Scope for allowing a request: single-use by default, or chat-wide host read grant on chat web read cards. */
+export type ApprovalGrantScope = "once" | "chat";
+
 export type Approvals = {
 	/** Install in the registry: the bash wrapper that raises cards after a command. */
 	extension: Extension;
@@ -414,6 +430,7 @@ export type Approvals = {
 		conversationId: ConversationId,
 		id: string,
 		decision: ApprovalDecision,
+		scope?: ApprovalGrantScope,
 	): Promise<Readonly<Approval> | undefined>;
 	/**
 	 * Inside a commit: cancel this chat's pending cards (`cancelled`, decided by the user) and return their ids, so the
@@ -1858,12 +1875,25 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		conversationId: ConversationId,
 		id: string,
 		decision: ApprovalDecision,
+		scope: ApprovalGrantScope = "once",
 	): Promise<Readonly<Approval> | undefined> {
 		const botRecord = await botBySlug(open(), botSlug);
 		const before = await readApproval(open(), conversationId, id);
 		if (!botRecord || !before) return undefined;
 		// A card is decided through the bot it belongs to: another bot's slug is "no such approval".
 		if (before.bot !== botSlug) return undefined;
+		if (
+			scope === "chat" &&
+			(decision !== "allow" ||
+				before.kind !== "web" ||
+				(before.method !== "GET" && before.method !== "OPEN") ||
+				before.origin !== "chat" ||
+				before.room !== undefined)
+		) {
+			throw new Error(
+				"Chat-wide approval is only available for reading or opening a website in chat",
+			);
+		}
 		const { after, transitioned, expired } = await open().commit(async (tx) => {
 			const now = clock();
 			const expired = await expireIn(tx, conversationId, now);
@@ -1892,6 +1922,19 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			// A bot card that cannot be made (name taken, too many bots) refuses the whole transition: it stays pending.
 			if (decision === "allow" && doc.kind === "bot") await assertCanMakeBot(tx, doc.method);
 			doc.status = decision === "allow" ? "allowed" : "denied";
+			if (decision === "allow" && scope === "chat") {
+				doc.grantScope = "chat";
+				const host = normalizeWebHost(doc.pathPreview || doc.host);
+				if (host) {
+					const chatHosts = await tx.doc(WebChatHostsDoc, conversationId);
+					if (!chatHosts.hosts.includes(host)) {
+						chatHosts.hosts.push(host);
+						if (chatHosts.hosts.length > MAX_CHAT_WEB_HOSTS) {
+							chatHosts.hosts.splice(0, chatHosts.hosts.length - MAX_CHAT_WEB_HOSTS);
+						}
+					}
+				}
+			}
 			doc.decidedBy = "user";
 			doc.decidedAt = now;
 			const moved = { ...doc };
@@ -1986,13 +2029,13 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		onRoomRetry(handler) {
 			roomRetryHandler = handler;
 		},
-		async decide(botSlug, conversationId, id, decision) {
+		async decide(botSlug, conversationId, id, decision, scope) {
 			// Bot decides run one at a time: two Allows at once make ONE bot (the second sees the first's finished card).
 			if ((await readApproval(open(), conversationId, id))?.kind !== "bot")
-				return decideNow(botSlug, conversationId, id, decision);
+				return decideNow(botSlug, conversationId, id, decision, scope);
 			const run = botDecideTail.then(
-				() => decideNow(botSlug, conversationId, id, decision),
-				() => decideNow(botSlug, conversationId, id, decision),
+				() => decideNow(botSlug, conversationId, id, decision, scope),
+				() => decideNow(botSlug, conversationId, id, decision, scope),
 			);
 			botDecideTail = run.catch(() => undefined);
 			return run;
@@ -2014,17 +2057,23 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			return submission;
 		},
 		async cancelFor(botSlug, conversationId) {
-			if ((await knownIds(conversationId)).length === 0) return [];
+			const ids = await knownIds(conversationId);
 			const { cancelled, revoke } = await open().commit(async (tx) => {
+				const hostsDoc = await tx.doc(WebChatHostsDoc, conversationId);
+				if (hostsDoc.hosts.length > 0) hostsDoc.hosts = [];
+				if (ids.length === 0)
+					return { cancelled: [] as Readonly<Approval>[], revoke: [] as string[] };
 				const result = await cancelIn(tx, conversationId);
 				const out: Readonly<Approval>[] = [];
 				for (const id of result.cancelled)
 					out.push({ ...(await tx.doc(ApprovalDoc, conversationId, id, id)) });
 				return { cancelled: out, revoke: result.revoke };
 			}, ctx);
-			dropGrants(botSlug, conversationId, revoke);
-			dropToolGrants(botSlug, conversationId, revoke);
-			dropWebGrants(botSlug, conversationId, revoke);
+			if (revoke.length > 0) {
+				dropGrants(botSlug, conversationId, revoke);
+				dropToolGrants(botSlug, conversationId, revoke);
+				dropWebGrants(botSlug, conversationId, revoke);
+			}
 			return cancelled;
 		},
 		async expireDue(botSlug, conversationId) {

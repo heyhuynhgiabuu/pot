@@ -641,3 +641,115 @@ test("GETs commit only when a card is due: a sweep with nothing due stores nothi
 		{ now: clock.now },
 	);
 });
+
+test("POST decide: scope 'chat' succeeds on web GET/OPEN chat cards, sets grantScope, and rejects non-read/routine/deny requests with 400", async () => {
+	const clock = new Clock();
+	await withServer(
+		async (h) => {
+			const { bot: record, conversation } = await createBot(h.bot.harness, {
+				slug: "alpha",
+				role: "A.",
+			});
+			const convo = Number(conversation.id);
+
+			// Raise web OPEN (chat), web GET (chat), web ACT (chat), and egress (chat).
+			const openRes = await h.bot.approvals.raiseWeb({
+				bot: record,
+				conversationId: conversation.id,
+				task: 1,
+				callId: "c1",
+				host: "www.google.com",
+				url: "https://www.google.com/maps/search/pho",
+				method: "OPEN",
+				grantKey: "browser:open:https://www.google.com/maps/search/pho",
+			});
+			const actRes = await h.bot.approvals.raiseWeb({
+				bot: record,
+				conversationId: conversation.id,
+				task: 2,
+				callId: "c2",
+				host: "shop.example.com",
+				url: 'Click "Buy" — https://shop.example.com/cart',
+				method: "ACT",
+				grantKey: "browser:act:https://shop.example.com|click|Buy",
+			});
+			assert.equal(openRes.kind, "raised");
+			assert.equal(actRes.kind, "raised");
+			if (openRes.kind !== "raised" || actRes.kind !== "raised") return;
+
+			// Invalid scope value -> 400
+			assert.equal(
+				(
+					await h.post(`/api/bots/alpha/approvals/${openRes.approval.id}`, {
+						conversation: convo,
+						decision: "allow",
+						scope: "forever",
+					})
+				).status,
+				400,
+			);
+			// Deny + chat -> 400
+			assert.equal(
+				(
+					await h.post(`/api/bots/alpha/approvals/${openRes.approval.id}`, {
+						conversation: convo,
+						decision: "deny",
+						scope: "chat",
+					})
+				).status,
+				400,
+			);
+			// ACT + chat -> 400
+			assert.equal(
+				(
+					await h.post(`/api/bots/alpha/approvals/${actRes.approval.id}`, {
+						conversation: convo,
+						decision: "allow",
+						scope: "chat",
+					})
+				).status,
+				400,
+			);
+			// Room web OPEN + chat -> 400 (chat-wide grants are restricted to 1:1 chats)
+			const roomId = await h.bot.harness.commit(
+				(tx) => ensureRoomConversation(tx, "alpha", "r1"),
+				ctx,
+			);
+			assert.ok(roomId !== undefined);
+			const roomConv = await h.bot.harness.conversation(roomId, ctx);
+			assert.ok(roomConv);
+			const roomOpenRes = await h.bot.approvals.raiseWeb({
+				bot: record,
+				conversationId: roomConv.id,
+				task: 1,
+				callId: "c-room",
+				host: "www.google.com",
+				url: "https://www.google.com/maps/search/pho",
+				method: "OPEN",
+				grantKey: "browser:open:https://www.google.com/maps/search/pho",
+			});
+			assert.equal(roomOpenRes.kind, "raised");
+			if (roomOpenRes.kind !== "raised") return;
+			assert.equal(
+				(
+					await h.post(`/api/bots/alpha/approvals/${roomOpenRes.approval.id}`, {
+						conversation: Number(roomId),
+						decision: "allow",
+						scope: "chat",
+					})
+				).status,
+				400,
+			);
+			// Valid OPEN + chat -> 200 with grantScope: "chat"
+			const ok = await h.post(`/api/bots/alpha/approvals/${openRes.approval.id}`, {
+				conversation: convo,
+				decision: "allow",
+				scope: "chat",
+			});
+			assert.equal(ok.status, 200);
+			assert.equal(ok.json.status, "allowed");
+			assert.equal(ok.json.grantScope, "chat");
+		},
+		{ now: clock.now },
+	);
+});

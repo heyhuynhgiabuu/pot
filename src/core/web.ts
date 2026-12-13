@@ -137,6 +137,7 @@ export const DEFAULT_MAX_OUTPUT_CHARS = 50_000;
 export const MAX_REDIRECTS = 5;
 export const MAX_SHORT_PATH_CHARS = 64;
 export const MAX_PROVENANCE_URLS = 500;
+export const MAX_CHAT_WEB_HOSTS = 50;
 export const MAX_BLOCKED_RECORDS = 100;
 /**
  * The vault "server" namespace the search-provider keys live in.
@@ -178,6 +179,34 @@ export const WebProvenanceDoc = defineDoc<{ urls: string[] }>({
 	initial: () => ({ urls: [] }),
 	checkpointWhen,
 });
+
+export const WebChatHostsDoc = defineDoc<{ hosts: string[] }>({
+	kind: "pibot.web-chat-hosts",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "current",
+	initial: () => ({ hosts: [] }),
+	checkpointWhen,
+});
+
+/** Normalize a host or URL into a canonical lowercase hostname without port. */
+export function normalizeWebHost(hostOrUrl: string): string {
+	const trimmed = hostOrUrl.trim();
+	if (!trimmed) return "";
+	if (trimmed.includes("://")) {
+		try {
+			return new URL(trimmed).hostname.toLowerCase();
+		} catch {
+			return "";
+		}
+	}
+	try {
+		return new URL(`https://${trimmed}`).hostname.toLowerCase();
+	} catch {
+		return trimmed.replace(/:\d+$/, "").toLowerCase();
+	}
+}
 
 export const WebSourcesDoc = defineDoc<{ byResponseId: Record<string, WebSourceItem[]> }>({
 	kind: "pibot.web-sources",
@@ -1118,6 +1147,7 @@ export function createWeb(options: WebOptions): Web {
 		rawUrl: string,
 		botSlug?: string,
 		reached?: (host: string) => void,
+		onRedirect?: (nextUrl: URL) => void,
 	): Promise<{ finalUrl: string; text: string; truncated: boolean }> {
 		let currentUrl = validateUrlSyntax(rawUrl);
 		const controller = new AbortController();
@@ -1159,6 +1189,7 @@ export function createWeb(options: WebOptions): Web {
 					if (hop === MAX_REDIRECTS) throw new Error(`too many redirects (max ${MAX_REDIRECTS})`);
 					// Static checks only: the next hop is resolved just before it connects, in the next iteration.
 					currentUrl = validateUrlSyntax(new URL(location, currentUrl).toString());
+					onRedirect?.(currentUrl);
 					continue;
 				}
 				break;
@@ -1349,6 +1380,7 @@ export function createWeb(options: WebOptions): Web {
 			(grant) => grant.kind === "web-get" && grant.host === parsed.hostname,
 		);
 		const provenance = await api.snapshot(WebProvenanceDoc, api.conversationId, context);
+		const chatHostsDoc = await api.snapshot(WebChatHostsDoc, api.conversationId, context);
 		const fromSearch = provenance?.urls.includes(rawUrl) || provenance?.urls.includes(parsed.href);
 		const userUrls = fromSearch
 			? new Set<string>()
@@ -1359,11 +1391,16 @@ export function createWeb(options: WebOptions): Web {
 		// (`attacker.test/<chunk>`), so it needs the card like any other URL.
 		const provenHosts = hostsOf([...(provenance?.urls ?? []), ...userUrls]);
 		const shapeFree = isShortNoQueryPath(rawUrl, parsed);
-		const hostProven = provenHosts.has(parsed.hostname.toLowerCase());
+		const hostKey = parsed.hostname.toLowerCase();
+		const hostProven = provenHosts.has(hostKey);
+		const routine = await isRoutineTurn(api, context);
+		const chatHosts = routine
+			? new Set<string>()
+			: new Set((chatHostsDoc?.hosts ?? []).map((h) => h.toLowerCase()));
+		const chatHostAllowed = !routine && chatHosts.has(hostKey);
 
 		if (!fromSearch && !fromUser && !preauthorized) {
 			// Decision (a): a routine turn has no user in it to answer a card, and no short-path exemption either.
-			const routine = await isRoutineTurn(api, context);
 			if (routine) {
 				const reason =
 					"refused in routine turn: URL did not come from the user or a web_search result";
@@ -1383,7 +1420,9 @@ export function createWeb(options: WebOptions): Web {
 			}
 		}
 
-		const freeInChat = preauthorized || fromSearch || fromUser || (shapeFree && hostProven);
+		const exactOrPreauthorized = preauthorized || fromSearch || fromUser;
+		const freeInChat = exactOrPreauthorized || (shapeFree && hostProven) || chatHostAllowed;
+		const enforceRedirectGuard = !exactOrPreauthorized;
 		if (!freeInChat) {
 			const bot = harness ? await botForConversation(harness, api.conversationId) : undefined;
 			if (!bot || !options.approvals) {
@@ -1425,6 +1464,23 @@ export function createWeb(options: WebOptions): Web {
 				rawUrl,
 				owner ? vaultBotKey(owner) : undefined,
 				(host) => hosts.push(host),
+				enforceRedirectGuard
+					? (nextUrl) => {
+							const nextHost = nextUrl.hostname.toLowerCase();
+							const nextExact =
+								Boolean(provenance?.urls.includes(nextUrl.href)) || userUrls.has(nextUrl.href);
+							const nextAllowed =
+								nextExact ||
+								nextHost === hostKey ||
+								chatHosts.has(nextHost) ||
+								(provenHosts.has(nextHost) && isShortNoQueryPath(nextUrl.href, nextUrl));
+							if (!nextAllowed) {
+								throw new Error(
+									`refused redirect from ${hostKey} to unapproved host ${nextUrl.hostname}`,
+								);
+							}
+						}
+					: undefined,
 			);
 			const fetchedAt = new Date(clock()).toISOString();
 			const safeBody = escapeUntrusted(fetched.text, FETCH_CLOSE_RE);

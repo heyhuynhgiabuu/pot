@@ -6,7 +6,7 @@
 import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { ApprovalAskBody } from "./ApprovalCard.tsx";
 import { type BotInfo, type NeedsYouItem, newRequestId } from "./api.ts";
-import { expiryText, SAFETY_LINE, WAITING_WORDS } from "./approvals.ts";
+import { canAllowHostInChat, expiryText, SAFETY_LINE, WAITING_WORDS } from "./approvals.ts";
 import { displayName } from "./avatar.ts";
 import { tr } from "./i18n.ts";
 import { Avatar } from "./icons.tsx";
@@ -159,7 +159,7 @@ type NeedsYouCardProps = {
 	sending: ReadonlySet<string>;
 	sent: Readonly<Record<string, string>>;
 	problems: Readonly<Record<string, string>>;
-	onDecide: (item: NeedsYouItem, decision: "allow" | "deny") => void;
+	onDecide: (item: NeedsYouItem, decision: "allow" | "deny", scope?: "once" | "chat") => void;
 	onUndo: (key: string) => void;
 	/** Snooze the item until `until` (epoch ms) or, when null, until the owner unsnoozes it. */
 	onSnooze: (item: NeedsYouItem, until: number | null) => Promise<void>;
@@ -210,8 +210,8 @@ function NeedsYouBody(
 		approval?.kind === "bot" ||
 		approval?.kind === "app";
 
-	const decide = (decision: "allow" | "deny"): void => {
-		props.onDecide(item, decision);
+	const decide = (decision: "allow" | "deny", scope?: "once" | "chat"): void => {
+		props.onDecide(item, decision, scope);
 	};
 	const sendReply = async (): Promise<void> => {
 		const text = replyText.trim();
@@ -290,7 +290,7 @@ function NeedsYouBody(
 			{pending !== undefined ? (
 				<p className="quiet needs-you-decision">
 					{tr("{decision} — undo within {seconds}s", {
-						decision: decisionWords(pending.decision, pending.approval),
+						decision: decisionWords(pending.decision, pending.approval, pending.scope),
 						seconds: Math.max(1, Math.ceil(undoLeft(pending, now) / 1000)),
 					})}
 				</p>
@@ -318,14 +318,25 @@ function NeedsYouBody(
 					) : canDeny ? (
 						<>
 							{canAllow ? (
-								<button
-									type="button"
-									className="primary"
-									aria-label={`${decisionWords("allow", approval)} — ${title}`}
-									onClick={() => decide("allow")}
-								>
-									{decisionWords("allow", approval)}
-								</button>
+								<>
+									<button
+										type="button"
+										className="primary"
+										aria-label={`${decisionWords("allow", approval)} — ${title}`}
+										onClick={() => decide("allow")}
+									>
+										{decisionWords("allow", approval)}
+									</button>
+									{canAllowHostInChat(approval) ? (
+										<button
+											type="button"
+											aria-label={`${decisionWords("allow", approval, "chat")} — ${title}`}
+											onClick={() => decide("allow", "chat")}
+										>
+											{decisionWords("allow", approval, "chat")}
+										</button>
+									) : null}
+								</>
 							) : null}
 							<button
 								type="button"
