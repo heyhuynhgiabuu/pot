@@ -21,7 +21,7 @@ export function UndoToasts(props: {
 			{props.windows.map((waiting) => {
 				const bot = props.bots?.find((b) => b.slug === waiting.approval.bot);
 				const who = bot === undefined ? waiting.approval.bot : displayName(bot);
-				const words = `${decisionWords(waiting.decision, waiting.approval)} — ${approvalTitle(who, waiting.approval)}`;
+				const words = `${decisionWords(waiting.decision, waiting.approval, waiting.scope)} — ${approvalTitle(who, waiting.approval)}`;
 				const seconds = Math.max(1, Math.ceil(undoLeft(waiting, props.now) / 1000));
 				return (
 					<div className="undo-toast" key={waiting.key}>

@@ -1440,9 +1440,62 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			signal?.addEventListener("abort", finish, { once: true });
 		});
 
+	let targetAutoAttachCount = 0;
+
+	const recoverBlockedTab = async (
+		chrome: RunningChrome,
+		tab: TabState,
+		blockedUrl: string | undefined,
+		signal?: AbortSignal,
+	): Promise<void> => {
+		await refreshTabMeta(chrome, tab).catch(() => {});
+		const hist = await chrome.client
+			.send("Page.getNavigationHistory", undefined, tab.sessionId)
+			.catch(() => undefined);
+		const currentIndex = typeof hist?.currentIndex === "number" ? hist.currentIndex : 0;
+		const entries = Array.isArray(hist?.entries)
+			? (hist.entries as { id?: number; url?: string }[])
+			: [];
+		const current = entries[currentIndex];
+		const needsRecovery =
+			tab.url === "" ||
+			tab.url.startsWith("chrome-error://") ||
+			current?.url?.startsWith("chrome-error://") ||
+			(blockedUrl !== undefined && current?.url === blockedUrl);
+		if (!needsRecovery) return;
+		const prev = currentIndex > 0 ? entries[currentIndex - 1] : undefined;
+		if (typeof prev?.id !== "number") return;
+		const settlePromise = new Promise<void>((resolve) => {
+			let done = false;
+			const finish = (): void => {
+				if (done) return;
+				done = true;
+				clearTimeout(timer);
+				unsubLoad();
+				unsubStop();
+				signal?.removeEventListener("abort", finish);
+				resolve();
+			};
+			const unsubLoad = chrome.client.on("Page.loadEventFired", (_params, evtSession) => {
+				if (evtSession === tab.sessionId) finish();
+			});
+			const unsubStop = chrome.client.on("Page.frameStoppedLoading", (_params, evtSession) => {
+				if (evtSession === tab.sessionId) finish();
+			});
+			const timer = setTimeout(finish, Math.min(navTimeoutMs, 2_000));
+			signal?.addEventListener("abort", finish, { once: true });
+		});
+		await chrome.client
+			.send("Page.navigateToHistoryEntry", { entryId: prev.id }, tab.sessionId)
+			.catch(() => {});
+		await settlePromise;
+		await refreshTabMeta(chrome, tab).catch(() => {});
+	};
+
 	const withNavigationGuard = async <T>(
 		client: CdpPipeClient,
-		sessionId: string,
+		tab: TabState,
+		signal: AbortSignal | undefined,
 		allowNavigation: ((url: URL) => boolean) | undefined,
 		run: () => Promise<T>,
 	): Promise<{ result?: T; error?: unknown; blockedUrl?: string }> => {
@@ -1454,12 +1507,80 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			}
 		}
 		const tree = (await client
-			.send("Page.getFrameTree", undefined, sessionId)
+			.send("Page.getFrameTree", undefined, tab.sessionId)
 			.catch(() => undefined)) as { frameTree?: { frame?: { id?: string } } } | undefined;
 		const topFrameId = tree?.frameTree?.frame?.id;
 		let blockedUrl: string | undefined;
+		let navigating = false;
+		let resolveSettle: (() => void) | undefined;
+		const markSettled = (): void => {
+			navigating = false;
+			if (resolveSettle) {
+				const cb = resolveSettle;
+				resolveSettle = undefined;
+				cb();
+			}
+		};
+		const unsubFrameStart = client.on("Page.frameStartedLoading", (params, evtSession) => {
+			if (evtSession !== tab.sessionId) return;
+			const frameId = typeof params.frameId === "string" ? params.frameId : undefined;
+			if (!topFrameId || !frameId || frameId === topFrameId) {
+				navigating = true;
+			}
+		});
+		const unsubFrameStop = client.on("Page.frameStoppedLoading", (params, evtSession) => {
+			if (evtSession !== tab.sessionId) return;
+			const frameId = typeof params.frameId === "string" ? params.frameId : undefined;
+			if (!topFrameId || !frameId || frameId === topFrameId) {
+				markSettled();
+			}
+		});
+		const unsubLoad = client.on("Page.loadEventFired", (_params, evtSession) => {
+			if (evtSession === tab.sessionId) {
+				markSettled();
+			}
+		});
+		const unsubTarget = client.on("Target.attachedToTarget", (params, evtSession) => {
+			if (evtSession !== undefined) return;
+			const childSessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+			const waiting = params.waitingForDebugger === true;
+			const info = params.targetInfo as
+				| { targetId?: unknown; type?: unknown; url?: unknown; openerId?: unknown }
+				| undefined;
+			const targetId = typeof info?.targetId === "string" ? info.targetId : "";
+			if (targetId && info?.type === "page" && info?.openerId === tab.targetId) {
+				const targetUrl = typeof info?.url === "string" ? info.url : "";
+				if (targetUrl === "" || targetUrl === "about:blank") {
+					blockedUrl = blockedUrl ?? "popup window";
+				} else {
+					try {
+						const parsed = new URL(targetUrl);
+						if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+							if (!allowNavigation(parsed)) {
+								blockedUrl = blockedUrl ?? targetUrl;
+							}
+						} else {
+							blockedUrl = blockedUrl ?? targetUrl;
+						}
+					} catch {
+						blockedUrl = blockedUrl ?? "popup window";
+					}
+				}
+				// Close paused popup before Runtime.runIfWaitingForDebugger so no network request leaves Chrome.
+				void client.send("Target.closeTarget", { targetId }).catch(() => {});
+				return;
+			}
+			if (waiting && childSessionId) {
+				void client
+					.send("Runtime.runIfWaitingForDebugger", undefined, childSessionId)
+					.catch(() => {});
+			}
+			if (childSessionId && childSessionId !== tab.sessionId) {
+				void client.send("Target.detachFromTarget", { sessionId: childSessionId }).catch(() => {});
+			}
+		});
 		const unsubFetch = client.on("Fetch.requestPaused", (params, evtSession) => {
-			if (evtSession !== sessionId) return;
+			if (evtSession !== tab.sessionId) return;
 			const requestId = typeof params.requestId === "string" ? params.requestId : "";
 			if (!requestId) return;
 			const frameId = typeof params.frameId === "string" ? params.frameId : undefined;
@@ -1473,6 +1594,8 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 						if (!allowNavigation(parsed)) {
 							allowed = false;
 							blockedUrl = blockedUrl ?? reqUrl;
+						} else {
+							navigating = true;
 						}
 					}
 				} catch {
@@ -1480,26 +1603,77 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 				}
 			}
 			if (allowed) {
-				void client.send("Fetch.continueRequest", { requestId }, sessionId).catch(() => {});
+				void client.send("Fetch.continueRequest", { requestId }, tab.sessionId).catch(() => {});
 			} else {
 				void client
-					.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }, sessionId)
+					.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }, tab.sessionId)
 					.catch(() => {});
 			}
 		});
-		await client.send(
-			"Fetch.enable",
-			{ patterns: [{ resourceType: "Document", requestStage: "Request" }] },
-			sessionId,
-		);
+		const waitForSettle = async (timeoutMs: number): Promise<void> => {
+			if (!navigating) return;
+			await new Promise<void>((resolve) => {
+				let settled = false;
+				const done = (): void => {
+					if (settled) return;
+					settled = true;
+					clearTimeout(timer);
+					resolveSettle = undefined;
+					signal?.removeEventListener("abort", done);
+					resolve();
+				};
+				resolveSettle = done;
+				const timer = setTimeout(done, timeoutMs);
+				signal?.addEventListener("abort", done, { once: true });
+				if (!navigating) done();
+			});
+		};
+		let autoAttachAdded = false;
 		try {
+			targetAutoAttachCount += 1;
+			autoAttachAdded = true;
+			if (targetAutoAttachCount === 1) {
+				await client
+					.send("Target.setAutoAttach", {
+						autoAttach: true,
+						waitForDebuggerOnStart: true,
+						flatten: true,
+						filter: [{ type: "page", exclude: false }],
+					})
+					.catch(() => {});
+			}
+			await client.send(
+				"Fetch.enable",
+				{ patterns: [{ resourceType: "Document", requestStage: "Request" }] },
+				tab.sessionId,
+			);
 			const result = await run();
+			await waitForSettle(navTimeoutMs);
 			return { result, blockedUrl };
 		} catch (error) {
+			if (blockedUrl !== undefined) {
+				await waitForSettle(Math.min(navTimeoutMs, 2_000));
+			}
 			return { error, blockedUrl };
 		} finally {
 			unsubFetch();
-			await client.send("Fetch.disable", undefined, sessionId).catch(() => {});
+			unsubTarget();
+			unsubLoad();
+			unsubFrameStop();
+			unsubFrameStart();
+			if (autoAttachAdded) {
+				targetAutoAttachCount = Math.max(0, targetAutoAttachCount - 1);
+				if (targetAutoAttachCount === 0) {
+					await client
+						.send("Target.setAutoAttach", {
+							autoAttach: false,
+							waitForDebuggerOnStart: false,
+							flatten: true,
+						})
+						.catch(() => {});
+				}
+			}
+			await client.send("Fetch.disable", undefined, tab.sessionId).catch(() => {});
 		}
 	};
 
@@ -1526,7 +1700,8 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			try {
 				const guarded = await withNavigationGuard(
 					chrome.client,
-					tab.sessionId,
+					tab,
+					callOptions?.signal,
 					callOptions?.allowNavigation,
 					async () => {
 						const loadPromise = waitForLoad(
@@ -1549,6 +1724,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 					},
 				);
 				if (guarded.blockedUrl) {
+					await recoverBlockedTab(chrome, tab, guarded.blockedUrl, callOptions?.signal);
 					throw new Error(`Refused top-level navigation to unapproved site: ${guarded.blockedUrl}`);
 				}
 				if (guarded.error) throw guarded.error;
@@ -1672,7 +1848,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 							{ type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 },
 							tab.sessionId,
 						);
-						await sleep(150);
+						await sleep(250);
 						summary = "Clicked element.";
 						break;
 					}
@@ -1791,7 +1967,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 								.catch(() => {});
 						}
 						await dispatchKey(chrome.client, tab.sessionId, command.key);
-						await sleep(150);
+						await sleep(250);
 						summary = `Pressed ${command.key}.`;
 						break;
 					}
@@ -1858,26 +2034,14 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			};
 			const guarded = await withNavigationGuard(
 				chrome.client,
-				tab.sessionId,
+				tab,
+				callOptions?.signal,
 				callOptions?.allowNavigation,
 				runCommand,
 			);
 			await refreshTabMeta(chrome, tab);
 			if (guarded.blockedUrl) {
-				if (tab.url.startsWith("chrome-error://")) {
-					const hist = await chrome.client
-						.send("Page.getNavigationHistory", undefined, tab.sessionId)
-						.catch(() => undefined);
-					const currentIndex = typeof hist?.currentIndex === "number" ? hist.currentIndex : 0;
-					const entries = Array.isArray(hist?.entries) ? (hist.entries as { id?: number }[]) : [];
-					const prev = currentIndex > 0 ? entries[currentIndex - 1] : undefined;
-					if (typeof prev?.id === "number") {
-						await chrome.client
-							.send("Page.navigateToHistoryEntry", { entryId: prev.id }, tab.sessionId)
-							.catch(() => {});
-						await refreshTabMeta(chrome, tab).catch(() => {});
-					}
-				}
+				await recoverBlockedTab(chrome, tab, guarded.blockedUrl, callOptions?.signal);
 				throw new Error(`Refused top-level navigation to unapproved site: ${guarded.blockedUrl}`);
 			}
 			if (guarded.error) throw guarded.error;

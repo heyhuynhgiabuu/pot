@@ -234,7 +234,8 @@ export async function decideApprovalApi(
 			decision !== "allow" ||
 			target.kind !== "web" ||
 			(target.method !== "GET" && target.method !== "OPEN") ||
-			target.origin !== "chat"
+			target.origin !== "chat" ||
+			target.room !== undefined
 		) {
 			throw new HttpError(
 				400,

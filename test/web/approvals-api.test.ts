@@ -710,6 +710,36 @@ test("POST decide: scope 'chat' succeeds on web GET/OPEN chat cards, sets grantS
 				).status,
 				400,
 			);
+			// Room web OPEN + chat -> 400 (chat-wide grants are restricted to 1:1 chats)
+			const roomId = await h.bot.harness.commit(
+				(tx) => ensureRoomConversation(tx, "alpha", "r1"),
+				ctx,
+			);
+			assert.ok(roomId !== undefined);
+			const roomConv = await h.bot.harness.conversation(roomId, ctx);
+			assert.ok(roomConv);
+			const roomOpenRes = await h.bot.approvals.raiseWeb({
+				bot: record,
+				conversationId: roomConv.id,
+				task: 1,
+				callId: "c-room",
+				host: "www.google.com",
+				url: "https://www.google.com/maps/search/pho",
+				method: "OPEN",
+				grantKey: "browser:open:https://www.google.com/maps/search/pho",
+			});
+			assert.equal(roomOpenRes.kind, "raised");
+			if (roomOpenRes.kind !== "raised") return;
+			assert.equal(
+				(
+					await h.post(`/api/bots/alpha/approvals/${roomOpenRes.approval.id}`, {
+						conversation: Number(roomId),
+						decision: "allow",
+						scope: "chat",
+					})
+				).status,
+				400,
+			);
 			// Valid OPEN + chat -> 200 with grantScope: "chat"
 			const ok = await h.post(`/api/bots/alpha/approvals/${openRes.approval.id}`, {
 				conversation: convo,

@@ -118,6 +118,7 @@ export function canAllowHostInChat(approval: ApprovalInfo): boolean {
 		approval.kind === "web" &&
 		(approval.method === "GET" || approval.method === "OPEN") &&
 		approval.origin === "chat" &&
+		approval.room === undefined &&
 		Boolean(approval.host)
 	);
 }

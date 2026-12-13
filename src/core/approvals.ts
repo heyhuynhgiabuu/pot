@@ -1887,7 +1887,8 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			(decision !== "allow" ||
 				before.kind !== "web" ||
 				(before.method !== "GET" && before.method !== "OPEN") ||
-				before.origin !== "chat")
+				before.origin !== "chat" ||
+				before.room !== undefined)
 		) {
 			throw new Error(
 				"Chat-wide approval is only available for reading or opening a website in chat",

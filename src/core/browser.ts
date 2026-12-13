@@ -420,7 +420,8 @@ export function createBrowser(options: BrowserOptions): Browser {
 					const preauthorized = preauthHosts.has(target.hostname.toLowerCase());
 					const exactProven = provenUrls.has(urlStr) || provenUrls.has(target.href);
 					const hostKey = target.hostname.toLowerCase();
-					const shortProven = isShortNoQueryPath(urlStr, target) && provenHosts.has(hostKey);
+					const shortProven =
+						!routine && isShortNoQueryPath(urlStr, target) && provenHosts.has(hostKey);
 					const chatHostAllowed = !routine && chatHosts.has(hostKey);
 					return {
 						free: preauthorized || exactProven || shortProven || chatHostAllowed,
