@@ -844,6 +844,41 @@ test("a grant opens exactly the request the card showed: another path, method or
 			/"\/a b"/,
 			"the retry text quotes the path",
 		);
+		assert.match(
+			approvalRetryText({
+				kind: "web",
+				method: "GET",
+				host: "example.com",
+				pathPreview: "https://example.com/a",
+			} as Approval),
+			/Retry web_fetch with that exact URL/,
+		);
+		const openRetry = approvalRetryText({
+			kind: "web",
+			method: "OPEN",
+			host: "www.google.com",
+			pathPreview: "https://www.google.com/maps",
+		} as Approval);
+		assert.match(openRetry, /browser\(action: "open"\)/);
+		assert.doesNotMatch(openRetry, /web_fetch/);
+		const actRetry = approvalRetryText({
+			kind: "web",
+			method: "ACT",
+			host: "shop.example.com",
+			pathPreview: 'Click "Buy Now" — https://shop.example.com/checkout',
+		} as Approval);
+		assert.match(actRetry, /browser\(action: "act"\)/);
+		assert.match(actRetry, /browser\(action: "snapshot"\)/);
+		assert.doesNotMatch(actRetry, /web_fetch/);
+		const uploadRetry = approvalRetryText({
+			kind: "web",
+			method: "UPLOAD",
+			host: "shop.example.com",
+			pathPreview: "Upload invoice.pdf — https://shop.example.com/upload",
+		} as Approval);
+		assert.match(uploadRetry, /browser\(action: "upload"\)/);
+		assert.match(uploadRetry, /browser\(action: "snapshot"\)/);
+		assert.doesNotMatch(uploadRetry, /web_fetch/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

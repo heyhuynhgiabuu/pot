@@ -221,11 +221,27 @@ export function approvalRetryText(approval: Readonly<Approval>): string {
 		return `The user allowed making bot ${approval.method}; it is in the sidebar. Tell them in one line to open it and tell it the first task; there they can save the process as a skill and set up a routine.`;
 	if (approval.kind === "app")
 		return `The user approved ${approval.method === "update" ? "updating" : "installing"} the ${approval.host} app pack. It is now installed and ready to connect.`;
-	if (approval.kind === "web")
+	if (approval.kind === "web") {
+		if (approval.method === "OPEN")
+			return (
+				`The user allowed opening ${approval.pathPreview} in the browser once. ` +
+				'Retry browser(action: "open") with that exact URL now and report the result; any other URL still needs its own approval.'
+			);
+		if (approval.method === "ACT")
+			return (
+				`The user allowed the browser action "${approval.pathPreview}" once. ` +
+				'Retry that exact browser(action: "act") call now (call browser(action: "snapshot") first if your ref or gen is missing or stale) and report the result; any other action still needs its own approval.'
+			);
+		if (approval.method === "UPLOAD")
+			return (
+				`The user allowed the browser upload "${approval.pathPreview}" once. ` +
+				'Retry that exact browser(action: "upload") call now (call browser(action: "snapshot") first if your ref or gen is missing or stale) and report the result; any other upload still needs its own approval.'
+			);
 		return (
 			`The user allowed fetching ${approval.pathPreview} once. ` +
 			"Retry web_fetch with that exact URL now and report the result; any other URL still needs its own approval."
 		);
+	}
 	return (
 		`The user allowed exactly one ${approval.method} request to ${approval.host} with the path ${JSON.stringify(approval.pathPreview)}, once. ` +
 		"Retry that same request now and report the result; any other request still needs its own approval."
@@ -342,8 +358,8 @@ export type WebApprovalRequest = {
 	callId: string;
 	host: string;
 	url: string;
-	/** Defaults to `"GET"` (`web_fetch` / `browser(open)`); `"ACT"` and `"UPLOAD"` gate mutating browser actions. */
-	method?: "GET" | "ACT" | "UPLOAD";
+	/** Defaults to `"GET"` (`web_fetch`); `"OPEN"`, `"ACT"`, and `"UPLOAD"` gate browser navigation and actions. */
+	method?: "GET" | "OPEN" | "ACT" | "UPLOAD";
 	/** Optional deterministic grant key hashed into `argsHash` (defaults to `url`). */
 	grantKey?: string;
 };

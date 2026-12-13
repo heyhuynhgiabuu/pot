@@ -16,6 +16,7 @@ import {
 	approvalLine,
 	approvalPlain,
 	approvalTitle,
+	approvalUrl,
 	cardKey,
 	expiryText,
 	foldApprovals,
@@ -101,7 +102,20 @@ test("rule explanations are quiet sentences below the title, separate from comma
 	});
 });
 
-test("browser ACT and UPLOAD web approval cards render plain titles, inline previews, and collapsed lines", () => {
+test("browser OPEN, ACT and UPLOAD web approval cards render plain titles, inline previews, and collapsed lines", () => {
+	const openCard = card({
+		kind: "web",
+		method: "OPEN",
+		host: "www.google.com",
+		pathPreview: "https://www.google.com/maps/search/buffet",
+	});
+	assert.equal(
+		approvalTitle("Scout", openCard),
+		"Allow Scout to open a page on www.google.com in its browser?",
+	);
+	assert.match(approvalPlain(openCard), /in its browser\. Nothing opens until you answer/);
+	assert.equal(approvalUrl(openCard), "https://www.google.com/maps/search/buffet");
+
 	const act = card({
 		kind: "web",
 		method: "ACT",

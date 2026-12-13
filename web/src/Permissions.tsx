@@ -460,7 +460,9 @@ export function PermissionsPage(props: {
 						))}
 					</ul>
 					<p className="hint perm-hint">
-						{tr("Which websites a bot may reach at all is set on its Websites page")}
+						{tr(
+							"Which websites a bot's scripts and commands may reach is set on its Websites page",
+						)}
 						{link && slug ? (
 							<>
 								{" "}

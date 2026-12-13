@@ -29,6 +29,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId, JsonObject } from "@earendil-works/pi-durable";
 import { ToolResultEntry } from "@earendil-works/pi-durable";
+import { APPROVAL_RETRY_ENTRY_KIND } from "../src/core/approvals.ts";
 import { createBot, deleteBot } from "../src/core/bots.ts";
 import {
 	BrowserControlError,
@@ -434,6 +435,17 @@ async function lastToolResult(
 	return { isError: Boolean(msg.isError), text: messageText(msg), content };
 }
 
+async function lastRetryText(bot: BotHarness, conversationId: ConversationId): Promise<string> {
+	const page = await bot.harness.commit(
+		(tx) => tx.scanEntries({ conversationId, order: "descending" }, 200, undefined),
+		ctx,
+	);
+	const first = page.items.find((entry) => entry.kind === APPROVAL_RETRY_ENTRY_KIND);
+	const msg = first?.model?.[0];
+	assert.ok(msg && msg.role === "user", "expected a retry user entry");
+	return messageText(msg);
+}
+
 async function runBrowserTurn(
 	bot: BotHarness,
 	faux: ReturnType<typeof fauxProvider>,
@@ -676,6 +688,7 @@ test("browser tool: scheme/SSRF refusal, URL provenance, actions (open/snapshot/
 			const pendingBefore = await bot.approvals.list(bot.root.id);
 			const card = pendingBefore.find((a) => a.kind === "web" && a.pathPreview === unprovenUrl);
 			assert.ok(card && card.status === "pending", "expected pending web approval card");
+			assert.equal(card.method, "OPEN");
 		} finally {
 			await bot.close();
 		}
@@ -709,9 +722,68 @@ test("browser tool: scheme/SSRF refusal, URL provenance, actions (open/snapshot/
 			assert.equal(decided?.status, "allowed");
 			await reopened.bot.root.waitForIdle(ctx);
 
+			const retryText = await lastRetryText(reopened.bot, reopened.bot.root.id);
+			assert.match(retryText, /browser\(action: "open"\)/);
+			assert.doesNotMatch(retryText, /web_fetch/);
+
 			const afterAllow = await lastToolResult(reopened.bot, reopened.bot.root.id);
 			assert.equal(afterAllow.isError, false);
 			assert.match(afterAllow.text, /Loaded https:\/\/unproven\.example\/secret\?leak=1/);
+
+			// Grant isolation: allowing browser(open) must NOT satisfy web_fetch on the same URL.
+			const isolatedUrl = "https://unproven.example/browser-only?tab=maps";
+			const gatedOpen = await runBrowserTurn(
+				reopened.bot,
+				reopened.faux,
+				{ action: "open", url: isolatedUrl },
+				"Open isolated URL",
+				"b:isolated-open",
+			);
+			assert.equal(gatedOpen.isError, true);
+			const isolatedCard = (await reopened.bot.approvals.list(reopened.bot.root.id)).find(
+				(a) => a.kind === "web" && a.method === "OPEN" && a.pathPreview === isolatedUrl,
+			);
+			assert.ok(isolatedCard);
+
+			reopened.faux.setResponses([
+				fauxAssistantMessage([fauxToolCall("web_fetch", { url: isolatedUrl })], {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage([fauxToolCall("browser", { action: "open", url: isolatedUrl })], {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("opened browser after web_fetch failed"),
+			]);
+			await reopened.bot.approvals.decide("pi", reopened.bot.root.id, isolatedCard.id, "allow");
+			await reopened.bot.root.waitForIdle(ctx);
+			const entries = (
+				await reopened.bot.harness.commit(
+					(tx) =>
+						tx.scanEntries(
+							{ conversationId: reopened.bot.root.id, order: "descending" },
+							10,
+							undefined,
+						),
+					ctx,
+				)
+			).items.filter((entry) => ToolResultEntry.is(entry));
+			const browserMsg =
+				entries[0] && ToolResultEntry.is(entries[0]) ? entries[0].model?.[0] : undefined;
+			const fetchMsg =
+				entries[1] && ToolResultEntry.is(entries[1]) ? entries[1].model?.[0] : undefined;
+			assert.ok(fetchMsg && fetchMsg.role === "toolResult");
+			assert.equal(
+				Boolean(fetchMsg.isError),
+				true,
+				"web_fetch must not consume browser:open grant",
+			);
+			assert.match(messageText(fetchMsg), /Approval needed/);
+			assert.ok(browserMsg && browserMsg.role === "toolResult");
+			assert.equal(Boolean(browserMsg.isError), false, "browser(open) grant remains intact");
+			assert.match(
+				messageText(browserMsg),
+				/Loaded https:\/\/unproven\.example\/browser-only\?tab=maps/,
+			);
 		} finally {
 			await reopened.bot.close();
 		}
@@ -952,6 +1024,9 @@ test("browser Slice 2: stale gen, read-only act, mutating ACT approval card, Vau
 		]);
 		await bot.approvals.decide("pi", bot.root.id, actCard.id, "allow");
 		await bot.root.waitForIdle(ctx);
+		const actRetryText = await lastRetryText(bot, bot.root.id);
+		assert.match(actRetryText, /browser\(action: "act"\)/);
+		assert.doesNotMatch(actRetryText, /web_fetch/);
 		const afterBuy = await lastToolResult(bot, bot.root.id);
 		assert.equal(afterBuy.isError, false);
 		assert.match(afterBuy.text, /Executed click/);
@@ -1075,6 +1150,9 @@ test("browser Slice 2: stale gen, read-only act, mutating ACT approval card, Vau
 		]);
 		await bot.approvals.decide("pi", bot.root.id, uploadCard.id, "allow");
 		await bot.root.waitForIdle(ctx);
+		const uploadRetryText = await lastRetryText(bot, bot.root.id);
+		assert.match(uploadRetryText, /browser\(action: "upload"\)/);
+		assert.doesNotMatch(uploadRetryText, /web_fetch/);
 		const afterUpload = await lastToolResult(bot, bot.root.id);
 		assert.equal(afterUpload.isError, false);
 		assert.match(afterUpload.text, /Attached invoice\.txt/);
