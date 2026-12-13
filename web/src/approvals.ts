@@ -66,6 +66,11 @@ export function approvalTitle(
 			return tr("Allow {bot} to act on {host}?", { bot: botName, host: approval.host });
 		if (approval.method === "UPLOAD")
 			return tr("Allow {bot} to upload a file to {host}?", { bot: botName, host: approval.host });
+		if (approval.method === "OPEN")
+			return tr("Allow {bot} to open a page on {host} in its browser?", {
+				bot: botName,
+				host: approval.host,
+			});
 		return tr("Allow {bot} to open a page on {host}?", { bot: botName, host: approval.host });
 	}
 	if (approval.kind === "login")
@@ -140,6 +145,10 @@ export function approvalPlain(approval: ApprovalInfo): string {
 			return tr("It wants to take the browser action below. Nothing runs until you answer.");
 		if (approval.method === "UPLOAD")
 			return tr("It wants to upload a file to the page below. Nothing is sent until you answer.");
+		if (approval.method === "OPEN")
+			return tr(
+				"It wants to open the address below in its browser. Nothing opens until you answer.",
+			);
 		return tr("It wants to open the address below. Nothing is fetched until you answer.");
 	}
 	if (approval.kind === "login")

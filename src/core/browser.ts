@@ -454,7 +454,8 @@ export function createBrowser(options: BrowserOptions): Browser {
 								true,
 							);
 						}
-						const grant = takeWebGrant(webGrantDir(options.dataDir, bot.slug), rawUrl, clock());
+						const grantKey = `browser:open:${rawUrl}`;
+						const grant = takeWebGrant(webGrantDir(options.dataDir, bot.slug), grantKey, clock());
 						if (!grant) {
 							const outcome = await options.approvals.raiseWeb({
 								bot,
@@ -463,6 +464,8 @@ export function createBrowser(options: BrowserOptions): Browser {
 								callId: api.callId,
 								host: parsed.host,
 								url: rawUrl,
+								method: "OPEN",
+								grantKey,
 							});
 							if (outcome.kind === "capped") {
 								return textResult(

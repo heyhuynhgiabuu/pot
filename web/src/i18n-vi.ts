@@ -434,6 +434,8 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Allow {bot} to act on {host}?": "Cho phép {bot} thao tác trên {host}?",
 	"Allow {bot} to upload a file to {host}?": "Cho phép {bot} tải tệp lên {host}?",
 	"Allow {bot} to open a page on {host}?": "Cho phép {bot} mở trang trên {host}?",
+	"Allow {bot} to open a page on {host} in its browser?":
+		"Cho phép {bot} mở trang trên {host} bằng trình duyệt?",
 	"Allow {bot} to sign in to {host} with your saved login?":
 		"Cho phép {bot} đăng nhập vào {host} bằng thông tin đã lưu của bạn?",
 	"Allow {bot} to send data to {host}?": "Cho phép {bot} gửi dữ liệu tới {host}?",
@@ -456,6 +458,8 @@ export const VI_MESSAGES: Record<string, string> = {
 		"Trợ lý muốn thực hiện thao tác trình duyệt bên dưới. Chưa có gì chạy cho tới khi bạn trả lời.",
 	"It wants to upload a file to the page below. Nothing is sent until you answer.":
 		"Trợ lý muốn tải tệp lên trang bên dưới. Chưa có gì được gửi cho tới khi bạn trả lời.",
+	"It wants to open the address below in its browser. Nothing opens until you answer.":
+		"Trợ lý muốn mở địa chỉ dưới đây bằng trình duyệt. Chưa có gì được mở cho đến khi bạn trả lời.",
 	"It wants to open the address below. Nothing is fetched until you answer.":
 		"Trợ lý muốn mở địa chỉ bên dưới. Chưa có gì được tải cho tới khi bạn trả lời.",
 	"It wants to use your Vault login for {site}. It never sees the password, and it won't ask again for this login.":
@@ -555,8 +559,8 @@ export const VI_MESSAGES: Record<string, string> = {
 		"Các trợ lý tuân theo mức phê duyệt bạn chọn cho từng công cụ của ứng dụng",
 	"Open apps": "Mở ứng dụng",
 	"How it works": "Cách hoạt động",
-	"Which websites a bot may reach at all is set on its Websites page":
-		"Trang web nào trợ lý được phép truy cập được đặt trong mục Trang web của trợ lý đó",
+	"Which websites a bot's scripts and commands may reach is set on its Websites page":
+		"Các trang web mà lệnh và kịch bản của trợ lý được phép kết nối được đặt trong mục Trang web của trợ lý đó",
 	"for example": "ví dụ",
 	History: "Lịch sử",
 	Bot: "Trợ lý",
