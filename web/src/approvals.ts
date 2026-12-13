@@ -112,6 +112,16 @@ export function approvalBotProposal(
 		: undefined;
 }
 
+/** Whether a card supports an extra "Allow <host> in this chat" read grant button. */
+export function canAllowHostInChat(approval: ApprovalInfo): boolean {
+	return (
+		approval.kind === "web" &&
+		(approval.method === "GET" || approval.method === "OPEN") &&
+		approval.origin === "chat" &&
+		Boolean(approval.host)
+	);
+}
+
 /** The rule line a card carries: the matched rule's words, or the "couldn't check" note; undefined when no rule was consulted. */
 export function approvalRuleLine(approval: ApprovalInfo): string | undefined {
 	if (approval.rule === undefined) return undefined;
@@ -257,6 +267,8 @@ export function approvalLine(approval: ApprovalInfo): string {
 		const isUpload = approval.method === "UPLOAD";
 		switch (approval.status) {
 			case "allowed":
+				if (approval.grantScope === "chat")
+					return tr("Allowed {host} in this chat", { host: approval.host });
 				return isAct
 					? tr("Allowed once: browser action on {host}", { host: approval.host })
 					: isUpload

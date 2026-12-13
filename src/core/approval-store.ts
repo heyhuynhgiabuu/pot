@@ -101,6 +101,8 @@ export type Approval = {
 	/** Ask chain id copied from the ask entry or retried card. */
 	chain?: string;
 	status: ApprovalStatus;
+	/** Chat-wide scope recorded when an owner allows reading a host across a 1:1 chat. */
+	grantScope?: "once" | "chat";
 	/** Routine job cards are denied finally after 24 hours unanswered. */
 	autoDenied?: boolean;
 	/** Who decided: `"user"`; empty while pending. */

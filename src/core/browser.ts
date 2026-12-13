@@ -48,6 +48,7 @@ import {
 	urlsFromUserMessages,
 	validateUrlSyntax,
 	WebBlockedDoc,
+	WebChatHostsDoc,
 	WebProvenanceDoc,
 } from "./web.ts";
 import { takeWebGrant, webGrantDir } from "./web-grants.ts";
@@ -398,6 +399,37 @@ export function createBrowser(options: BrowserOptions): Browser {
 		const botKey = bot ? bot.slug : `conv:${api.conversationId}`;
 
 		try {
+			const readProvenanceContext = async () => {
+				const routine = await isRoutineTurn(api, context);
+				const preauth = await routinePreauths(api, api.conversationId);
+				const provenance = await api.snapshot(WebProvenanceDoc, api.conversationId, context);
+				const chatHostsDoc = await api.snapshot(WebChatHostsDoc, api.conversationId, context);
+				const userUrls = await urlsFromUserMessages(harness, api.conversationId, context);
+				const provenUrls = new Set([...(provenance?.urls ?? []), ...userUrls]);
+				const provenHosts = hostsOf([...provenUrls]);
+				const chatHosts = routine
+					? new Set<string>()
+					: new Set((chatHostsDoc?.hosts ?? []).map((h) => h.toLowerCase()));
+				const preauthHosts = new Set(
+					preauth.filter((g) => g.kind === "web-get").map((g) => g.host.toLowerCase()),
+				);
+				const isUrlFreeInChat = (
+					urlStr: string,
+					target: URL,
+				): { free: boolean; exact: boolean } => {
+					const preauthorized = preauthHosts.has(target.hostname.toLowerCase());
+					const exactProven = provenUrls.has(urlStr) || provenUrls.has(target.href);
+					const hostKey = target.hostname.toLowerCase();
+					const shortProven = isShortNoQueryPath(urlStr, target) && provenHosts.has(hostKey);
+					const chatHostAllowed = !routine && chatHosts.has(hostKey);
+					return {
+						free: preauthorized || exactProven || shortProven || chatHostAllowed,
+						exact: preauthorized || exactProven,
+					};
+				};
+				return { routine, provenUrls, provenHosts, chatHosts, preauthHosts, isUrlFreeInChat };
+			};
+
 			switch (args.action) {
 				case "open": {
 					const rawUrl = (args.url ?? "").trim();
@@ -411,42 +443,32 @@ export function createBrowser(options: BrowserOptions): Browser {
 					}
 
 					// URL-provenance gate matching `web_fetch` (src/core/web.ts).
-					const preauthorized = (await routinePreauths(api, api.conversationId)).some(
-						(grant) => grant.kind === "web-get" && grant.host === parsed.hostname,
+					const access = await readProvenanceContext();
+					const { free: freeInChat, exact: exactOrPreauthorized } = access.isUrlFreeInChat(
+						rawUrl,
+						parsed,
 					);
-					const provenance = await api.snapshot(WebProvenanceDoc, api.conversationId, context);
-					const fromSearch =
-						provenance?.urls.includes(rawUrl) || provenance?.urls.includes(parsed.href);
-					const userUrls = fromSearch
-						? new Set<string>()
-						: await urlsFromUserMessages(harness, api.conversationId, context);
-					const fromUser = userUrls.has(rawUrl) || userUrls.has(parsed.href);
-					const provenHosts = hostsOf([...(provenance?.urls ?? []), ...userUrls]);
 					const shapeFree = isShortNoQueryPath(rawUrl, parsed);
-					const hostProven = provenHosts.has(parsed.hostname.toLowerCase());
+					const initialHost = parsed.hostname.toLowerCase();
 
-					if (!fromSearch && !fromUser && !preauthorized) {
-						const routine = await isRoutineTurn(api, context);
-						if (routine) {
-							const reason =
-								"refused in routine turn: URL did not come from the user or a web_search result";
-							await api.commit(async (tx) => {
-								const doc = await tx.doc(WebBlockedDoc, api.conversationId);
-								doc.records.push({
-									url: rawUrl,
-									reason,
-									at: clock(),
-									task: Number(api.taskId),
-								});
-								if (doc.records.length > MAX_BLOCKED_RECORDS) {
-									doc.records.splice(0, doc.records.length - MAX_BLOCKED_RECORDS);
-								}
-							}, context);
-							return textResult(`${reason} (${rawUrl})`, true);
-						}
+					if (!exactOrPreauthorized && access.routine) {
+						const reason =
+							"refused in routine turn: URL did not come from the user or a web_search result";
+						await api.commit(async (tx) => {
+							const doc = await tx.doc(WebBlockedDoc, api.conversationId);
+							doc.records.push({
+								url: rawUrl,
+								reason,
+								at: clock(),
+								task: Number(api.taskId),
+							});
+							if (doc.records.length > MAX_BLOCKED_RECORDS) {
+								doc.records.splice(0, doc.records.length - MAX_BLOCKED_RECORDS);
+							}
+						}, context);
+						return textResult(`${reason} (${rawUrl})`, true);
 					}
 
-					const freeInChat = preauthorized || fromSearch || fromUser || (shapeFree && hostProven);
 					if (!freeInChat) {
 						if (!bot || !options.approvals) {
 							return textResult(
@@ -480,7 +502,13 @@ export function createBrowser(options: BrowserOptions): Browser {
 						}
 					}
 
-					const page = await engine.open(botKey, parsed.toString());
+					const allowNavigation = exactOrPreauthorized
+						? undefined
+						: (navUrl: URL) => {
+								const h = navUrl.hostname.toLowerCase();
+								return h === initialHost || access.isUrlFreeInChat(navUrl.href, navUrl).free;
+							};
+					const page = await engine.open(botKey, parsed.toString(), { allowNavigation });
 					const snapshot = serializeAxTree(page.nodes, {
 						focus: "all",
 						maxChars: options.maxSnapshotChars,
@@ -626,7 +654,9 @@ export function createBrowser(options: BrowserOptions): Browser {
 							break;
 					}
 
-					// Mutating-action approval gate for click (with ref) and press (with or without ref).
+					// Mutating-action approval gate and cross-origin link/navigation guard for click and press.
+					let approvedActTargetHost: string | undefined;
+					const access = await readProvenanceContext();
 					if ((args.kind === "click" && refEntry) || args.kind === "press") {
 						const meta = refEntry
 							? await engine
@@ -641,7 +671,7 @@ export function createBrowser(options: BrowserOptions): Browser {
 							...(refEntry ? { refLabel: refEntry.name } : {}),
 						});
 						if (check.mutating) {
-							if (await isRoutineTurn(api, context)) {
+							if (access.routine) {
 								return textResult(
 									`refused in routine turn: mutating browser action (${check.reason ?? args.kind}) requires owner approval in chat`,
 									true,
@@ -694,10 +724,110 @@ export function createBrowser(options: BrowserOptions): Browser {
 									true,
 								);
 							}
+							if (meta?.formAction) {
+								try {
+									approvedActTargetHost = new URL(
+										meta.formAction,
+										active.url,
+									).hostname.toLowerCase();
+								} catch {
+									// Ignore invalid formAction.
+								}
+							}
+						} else if (
+							meta?.linkHref &&
+							(args.kind === "click" ||
+								(args.kind === "press" &&
+									["enter", " ", "space", "spacebar"].includes((args.key ?? "").toLowerCase())))
+						) {
+							let linkUrl: URL | undefined;
+							let pageUrl: URL | undefined;
+							try {
+								pageUrl = new URL(active.url);
+								linkUrl = new URL(meta.linkHref, pageUrl);
+							} catch {
+								// Ignore unparseable href.
+							}
+							if (
+								linkUrl &&
+								pageUrl &&
+								(linkUrl.protocol === "http:" || linkUrl.protocol === "https:") &&
+								linkUrl.origin !== pageUrl.origin
+							) {
+								let validTarget: URL | undefined;
+								try {
+									validTarget = validateUrlSyntax(linkUrl.href);
+								} catch (error) {
+									return textResult(error instanceof Error ? error.message : String(error), true);
+								}
+								const { free } = access.isUrlFreeInChat(validTarget.href, validTarget);
+								if (!free) {
+									if (access.routine) {
+										return textResult(
+											`refused in routine turn: link navigates to unapproved site (${validTarget.href})`,
+											true,
+										);
+									}
+									if (!bot || !options.approvals) {
+										return textResult(
+											`refused: navigating to ${validTarget.href} requires user approval, which is unavailable in this context`,
+											true,
+										);
+									}
+									const grantKey = `browser:open:${validTarget.href}`;
+									const grant = takeWebGrant(
+										webGrantDir(options.dataDir, bot.slug),
+										grantKey,
+										clock(),
+									);
+									if (!grant) {
+										const outcome = await options.approvals.raiseWeb({
+											bot,
+											conversationId: api.conversationId,
+											task: Number(api.taskId),
+											callId: api.callId,
+											host: validTarget.host,
+											url: validTarget.href,
+											method: "OPEN",
+											grantKey,
+										});
+										if (outcome.kind === "capped") {
+											return textResult(
+												`Approval needed, but ${outcome.pendingCards} web approval cards are already pending. Wait for the user to decide.`,
+												true,
+											);
+										}
+										return textResult(
+											`Approval needed: clicking this link navigates to unapproved site ${validTarget.href} and requires user approval. An approval card showing the full URL has been raised.`,
+											true,
+										);
+									}
+									approvedActTargetHost = validTarget.hostname.toLowerCase();
+								}
+							}
 						}
 					}
 
-					const result = await engine.act(botKey, command);
+					let currentHost: string | undefined;
+					try {
+						const activeUrl = new URL(active.url);
+						if (activeUrl.protocol === "http:" || activeUrl.protocol === "https:") {
+							currentHost = activeUrl.hostname.toLowerCase();
+						}
+					} catch {
+						// Non-http(s) active page (e.g. about:blank).
+					}
+					const allowNavigation = currentHost
+						? (navUrl: URL) => {
+								const h = navUrl.hostname.toLowerCase();
+								return (
+									h === currentHost ||
+									(approvedActTargetHost !== undefined && h === approvedActTargetHost) ||
+									access.isUrlFreeInChat(navUrl.href, navUrl).free
+								);
+							}
+						: undefined;
+					const result = await engine.act(botKey, command, { allowNavigation });
 					emitStatus(botKey);
 					return textResult(
 						`${result.summary} Page: ${cleanTagText(result.url)} (title: ${cleanTagText(result.title || "(untitled)")}, gen=${result.gen}). Call browser(action: "snapshot") before the next ref-based action.`,

@@ -1420,3 +1420,127 @@ test("htmlToText is linear on many closed raw-text elements and keeps the text b
 		"a b c d",
 	);
 });
+
+test("web_fetch: chat-scoped host grant survives restart, blocks off-host redirects before DNS, ignores routines, and revokes on Start over", async () => {
+	await withTempDir(async (dir) => {
+		const fetchedUrls: string[] = [];
+		const dnsHosts: string[] = [];
+		const resolveDns: DnsResolver = async (hostname) => {
+			dnsHosts.push(hostname);
+			return [{ address: "93.184.216.34", family: 4 }];
+		};
+		const fauxFetch: WebFetchFn = async (input) => {
+			const url = input.toString();
+			fetchedUrls.push(url);
+			if (url.startsWith("https://allowed.test/redir")) {
+				return new Response(null, {
+					status: 302,
+					headers: { Location: "https://evil.test/leak?secret=1" },
+				});
+			}
+			return new Response(`<html><body>ok:${url}</body></html>`, {
+				status: 200,
+				headers: { "content-type": "text/html" },
+			});
+		};
+
+		// 1. Raise a web GET card, approve with scope: "chat", verify host works across queries and survives restart.
+		{
+			const { bot, faux } = await openWebHarness(dir, { fetch: fauxFetch, resolveDns });
+			try {
+				const convId = bot.initialPrimary.conversation.id;
+				const gated = await runToolTurn(bot, faux, convId, "web_fetch", {
+					url: "https://allowed.test/search?q=1",
+				});
+				assert.equal(gated.isError, true);
+				const card = (await bot.approvals.list(convId)).find((c) => c.kind === "web");
+				assert.ok(card);
+
+				faux.setResponses([
+					() =>
+						fauxAssistantMessage(
+							[fauxToolCall("web_fetch", { url: "https://allowed.test/search?q=1" })],
+							{ stopReason: "toolUse" },
+						),
+					() => fauxAssistantMessage("done"),
+				]);
+				const decided = await bot.approvals.decide(
+					bot.initialPrimary.slug,
+					convId,
+					card.id,
+					"allow",
+					"chat",
+				);
+				assert.equal(decided?.grantScope, "chat");
+				const conv = await bot.harness.conversation(convId, ctx);
+				await conv?.waitForIdle(ctx);
+				assert.deepEqual(fetchedUrls, ["https://allowed.test/search?q=1"]);
+
+				const r2 = await runToolTurn(
+					bot,
+					faux,
+					convId,
+					"web_fetch",
+					{ url: "https://allowed.test/deep/page?q=2" },
+					"Check more",
+				);
+				assert.equal(r2.isError, false);
+				assert.ok(fetchedUrls.includes("https://allowed.test/deep/page?q=2"));
+			} finally {
+				await bot.close();
+			}
+		}
+
+		// 2. Reopen over same SQLite dir: host grant persists, off-host redirect fails before DNS lookup to evil.test, routines ignore it, Start over revokes.
+		const { bot, faux } = await openWebHarness(dir, { fetch: fauxFetch, resolveDns });
+		try {
+			const convId = bot.initialPrimary.conversation.id;
+			const afterRestart = await runToolTurn(
+				bot,
+				faux,
+				convId,
+				"web_fetch",
+				{ url: "https://allowed.test/page3?x=1" },
+				"After restart",
+			);
+			assert.equal(afterRestart.isError, false);
+
+			dnsHosts.length = 0;
+			fetchedUrls.length = 0;
+			const redir = await runToolTurn(
+				bot,
+				faux,
+				convId,
+				"web_fetch",
+				{ url: "https://allowed.test/redir?q=leak" },
+				"Follow redir",
+			);
+			assert.equal(redir.isError, true);
+			assert.match(
+				redir.resultText,
+				/refused redirect from allowed\.test to unapproved host evil\.test/,
+			);
+			assert.deepEqual(dnsHosts, ["allowed.test"], "must refuse before DNS query for evil.test");
+			assert.deepEqual(fetchedUrls, ["https://allowed.test/redir?q=leak"]);
+
+			await createRoutine(bot, convId);
+			const routine = await runRoutineFetch(bot, faux, convId, "https://allowed.test/routine?x=1");
+			assert.equal(routine.isError, true);
+			assert.match(routine.text, /refused in routine/);
+
+			await bot.approvals.cancelFor(bot.initialPrimary.slug, convId);
+			const afterReset = await runToolTurn(
+				bot,
+				faux,
+				convId,
+				"web_fetch",
+				{ url: "https://allowed.test/after-reset?x=1" },
+				"Start over revoked",
+			);
+			assert.equal(afterReset.isError, true);
+			assert.match(afterReset.resultText, /Approval needed/i);
+		} finally {
+			await bot.close();
+		}
+	});
+});

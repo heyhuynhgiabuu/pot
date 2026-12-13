@@ -55,6 +55,7 @@ export type ApprovalDto = {
 	/** `bot` cards only: the name and the full role the user reads (from the stored proposal the card's hash covers). */
 	botProposal?: { name: string; role: string };
 	status: Approval["status"];
+	grantScope?: Approval["grantScope"];
 	autoDenied?: boolean;
 	note?: string;
 	decidedBy: string;
@@ -90,6 +91,7 @@ export function approvalDto(
 		...(approval.rule ? { rule: approval.rule } : {}),
 		...(approval.kind === "skill" || approval.kind === "app" ? { body: approval.body ?? "" } : {}),
 		status: approval.status,
+		...(approval.grantScope !== undefined ? { grantScope: approval.grantScope } : {}),
 		...(approval.autoDenied
 			? {
 					autoDenied: true,
@@ -198,11 +200,13 @@ export async function decideApprovalApi(
 	body: Record<string, unknown>,
 ): Promise<ApiResult> {
 	const { record } = await resolveBot(bot, slug); // 404 first
-	const { conversation, decision } = body;
+	const { conversation, decision, scope } = body;
 	if (typeof conversation !== "number" || !Number.isSafeInteger(conversation) || conversation < 0)
 		throw new HttpError(400, '"conversation" must be a conversation id');
 	if (decision !== "allow" && decision !== "deny")
 		throw new HttpError(400, '"decision" must be "allow" or "deny"');
+	if (scope !== undefined && scope !== "once" && scope !== "chat")
+		throw new HttpError(400, '"scope" must be "once" or "chat"');
 	const conversationId = (await conversationsOf(bot, record)).find(
 		(known) => Number(known) === conversation,
 	);
@@ -223,11 +227,26 @@ export async function decideApprovalApi(
 		}
 		throw new HttpError(404, "unknown approval");
 	}
+	if (scope === "chat") {
+		const target = await bot.approvals.get(conversationId, id);
+		if (!target) throw new HttpError(404, "unknown approval");
+		if (
+			decision !== "allow" ||
+			target.kind !== "web" ||
+			(target.method !== "GET" && target.method !== "OPEN") ||
+			target.origin !== "chat"
+		) {
+			throw new HttpError(
+				400,
+				"Chat-wide approval is only available for reading or opening a website in chat",
+			);
+		}
+	}
 	// `decide` appends the display-only decision entry inside its own commit (only when that commit moved the card), so a
 	// replay or a concurrent answer appends nothing more.
 	let after: Awaited<ReturnType<typeof bot.approvals.decide>>;
 	try {
-		after = await bot.approvals.decide(slug, conversationId, id, decision);
+		after = await bot.approvals.decide(slug, conversationId, id, decision, scope);
 	} catch (error) {
 		if (error instanceof BotNameTakenError || error instanceof BotLimitError) {
 			// Only preflight failures keep the card pending (409). If `createBot` failed after the transition commit,

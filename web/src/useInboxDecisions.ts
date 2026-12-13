@@ -26,7 +26,7 @@ export type InboxDecisions = {
 	problems: Readonly<Record<string, string>>;
 	/** The clock for the toast's countdown: ticks once a second while a window is open. */
 	now: number;
-	decide: (item: NeedsYouItem, decision: "allow" | "deny") => void;
+	decide: (item: NeedsYouItem, decision: "allow" | "deny", scope?: "once" | "chat") => void;
 	undo: (key: string) => void;
 	/** Cancel every open window (logout): returns how many were cancelled — they are never sent. */
 	cancelAll: () => number;
@@ -63,6 +63,7 @@ export function useInboxDecisions(
 				decision.approval.conversation,
 				decision.approval.id,
 				decision.decision,
+				decision.scope,
 			);
 			dropSending();
 			setSent((previous) => ({ ...previous, [key]: sentLabel(after, decision.decision) }));
@@ -103,7 +104,7 @@ export function useInboxDecisions(
 	}, [windowsOpen]);
 	const sync = useCallback(() => setWindows(queue.current?.pending() ?? []), []);
 	const decide = useCallback(
-		(item: NeedsYouItem, decision: "allow" | "deny"): void => {
+		(item: NeedsYouItem, decision: "allow" | "deny", scope?: "once" | "chat"): void => {
 			const approval = rowApproval(item);
 			if (approval === undefined) return;
 			const key = itemKey(item);
@@ -115,7 +116,13 @@ export function useInboxDecisions(
 				delete next[key];
 				return next;
 			});
-			queue.current?.start({ key, decision, approval, at: Date.now() });
+			queue.current?.start({
+				key,
+				decision,
+				...(scope !== undefined ? { scope } : {}),
+				approval,
+				at: Date.now(),
+			});
 			sync();
 		},
 		[sending, sync],

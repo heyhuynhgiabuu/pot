@@ -76,9 +76,12 @@ visible to model/VM/logs), per-bot isolation, and live human handoff without hea
 3. **URL Provenance & Read/Write Approval Gate:**
    - `open(url)`: enforces the same URL-provenance rule as `web_fetch` (`src/core/web.ts`) — allowed automatically only
      if the URL appeared in a user message or verbatim `web_search` result (or short no-query path on an already-seen
-     host); otherwise raises an inline `Approval.kind: "web"` card showing the full URL directly (Option A).
+     host, or a host explicitly allowed in this chat via **Allow \<host\> in this chat** on an interactive `GET`/`OPEN` card);
+     otherwise raises an inline `Approval.kind: "web"` (`method: "OPEN"`) card showing the full URL directly (Option A).
+     Off-host top-level redirects/navigations on non-exact opens are blocked via CDP `Fetch.enable` (`Document` frame).
    - **Read actions** (`snapshot`, `scroll`, `back`, `wait`, clicking non-submitting tabs/links on the current origin):
-     run without interrupting the user.
+     run without interrupting the user; clicking an unproven cross-origin link raises an `OPEN` approval card, and
+     top-level off-host navigations during `act` are gated.
    - **Mutating / external side-effect actions** (clicking `type="submit"` or buttons with mutating labels like Buy, Pay,
      Order, Send, Delete, Confirm, Publish, Submit, or cross-origin form submission): raise an inline **Permission Card**
      (Option A: page URL + action + target element label directly on the card, zero `<details>` fold) before clicking.

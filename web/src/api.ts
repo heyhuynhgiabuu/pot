@@ -613,6 +613,7 @@ export type ApprovalInfo = {
 	/** `bot` cards: the name and the FULL role the user reads before the bot is made. */
 	botProposal?: { name: string; role: string };
 	status: "pending" | "allowed" | "auto-allowed" | "denied" | "expired" | "cancelled";
+	grantScope?: "once" | "chat";
 	autoDenied?: boolean;
 	note?: string;
 	decidedBy: string;
@@ -1033,8 +1034,13 @@ export const api = {
 		conversation: number,
 		id: string,
 		decision: "allow" | "deny",
+		scope?: "once" | "chat",
 	): Promise<ApprovalInfo> =>
-		call("POST", `${bot(slug)}/approvals/${encodeURIComponent(id)}`, { conversation, decision }),
+		call("POST", `${bot(slug)}/approvals/${encodeURIComponent(id)}`, {
+			conversation,
+			decision,
+			...(scope !== undefined ? { scope } : {}),
+		}),
 	/** Group chats (G1), oldest first. A server without rooms answers 503: the caller treats it as none. */
 	rooms: async (): Promise<RoomInfo[]> =>
 		(await call<{ rooms: RoomInfo[] }>("GET", "/api/rooms")).rooms,

@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApprovalAskDetails } from "./ApprovalCard.tsx";
 import type { BotInfo, NeedsYouItem, ResolvedNeedsYou, SnoozedNeedsYou } from "./api.ts";
-import { approvalTitle } from "./approvals.ts";
+import { approvalTitle, canAllowHostInChat } from "./approvals.ts";
 import { displayName } from "./avatar.ts";
 import { tr } from "./i18n.ts";
 import { Avatar } from "./icons.tsx";
@@ -56,7 +56,7 @@ export function Inbox(props: {
 	sent: Readonly<Record<string, string>>;
 	/** Why the last decision of a row failed. */
 	problems: Readonly<Record<string, string>>;
-	onDecide: (item: NeedsYouItem, decision: "allow" | "deny") => void;
+	onDecide: (item: NeedsYouItem, decision: "allow" | "deny", scope?: "once" | "chat") => void;
 	onUndo: (key: string) => void;
 	/** Opens the sidebar drawer (narrow screens). */
 	onOpenNav?: () => void;
@@ -81,8 +81,12 @@ export function Inbox(props: {
 	}, [windowsOpen]);
 
 	// A decided row moves focus to its Undo: the way back is where the eyes already are.
-	const decide = (item: NeedsYouItem, decision: "allow" | "deny"): void => {
-		props.onDecide(item, decision);
+	const decide = (
+		item: NeedsYouItem,
+		decision: "allow" | "deny",
+		scope?: "once" | "chat",
+	): void => {
+		props.onDecide(item, decision, scope);
 		const key = itemKey(item);
 		requestAnimationFrame(() => document.getElementById(`inbox-undo-${key}`)?.focus());
 	};
@@ -210,7 +214,11 @@ export function Inbox(props: {
 										<>
 											<span className="inbox-undo-note">
 												{tr("{decision} — undo within {seconds}s", {
-													decision: decisionWords(pending.decision, pending.approval),
+													decision: decisionWords(
+														pending.decision,
+														pending.approval,
+														pending.scope,
+													),
 													seconds: Math.max(1, Math.ceil(undoLeft(pending, now) / 1000)),
 												})}
 											</span>
@@ -229,14 +237,25 @@ export function Inbox(props: {
 									) : approval !== undefined ? (
 										<>
 											{canDecide(item) ? (
-												<button
-													type="button"
-													className="primary"
-													aria-label={`${decisionWords("allow", approval)} — ${title}`}
-													onClick={() => decide(item, "allow")}
-												>
-													{decisionWords("allow", approval)}
-												</button>
+												<>
+													<button
+														type="button"
+														className="primary"
+														aria-label={`${decisionWords("allow", approval)} — ${title}`}
+														onClick={() => decide(item, "allow")}
+													>
+														{decisionWords("allow", approval)}
+													</button>
+													{canAllowHostInChat(approval) ? (
+														<button
+															type="button"
+															aria-label={`${decisionWords("allow", approval, "chat")} — ${title}`}
+															onClick={() => decide(item, "allow", "chat")}
+														>
+															{decisionWords("allow", approval, "chat")}
+														</button>
+													) : null}
+												</>
 											) : (
 												<button
 													type="button"

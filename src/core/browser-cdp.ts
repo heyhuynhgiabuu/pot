@@ -101,6 +101,7 @@ export type BrowserElementMeta = {
 	readonly inForm: boolean;
 	readonly isSearch: boolean;
 	readonly formAction?: string;
+	readonly linkHref?: string;
 	readonly label: string;
 };
 
@@ -153,7 +154,7 @@ export type BrowserEngine = {
 	open(
 		botKey: string,
 		url: string,
-		options?: { signal?: AbortSignal },
+		options?: { signal?: AbortSignal; allowNavigation?: (url: URL) => boolean },
 	): Promise<BrowserPageSnapshot>;
 	snapshot(botKey: string, options?: { signal?: AbortSignal }): Promise<BrowserPageSnapshot>;
 	screenshot(botKey: string, options?: { signal?: AbortSignal }): Promise<BrowserScreenshot>;
@@ -164,7 +165,7 @@ export type BrowserEngine = {
 	act(
 		botKey: string,
 		command: BrowserActCommand,
-		options?: { signal?: AbortSignal },
+		options?: { signal?: AbortSignal; allowNavigation?: (url: URL) => boolean },
 	): Promise<BrowserActResult>;
 	fillLogin(
 		botKey: string,
@@ -561,6 +562,8 @@ const ELEMENT_META_FN = `function() {
 			return raw;
 		}
 	};
+	const anchor = tag === "a" ? this : (typeof this.closest === "function" ? this.closest("a[href]") : null);
+	const linkHref = resolveAttr(anchor, "href");
 	const formAction = resolveAttr(this, "formaction") || resolveAttr(form, "action");
 	const isSubmit = (tag === "input" && (type === "submit" || type === "image")) ||
 		(tag === "button" && (!type || type === "submit") && Boolean(form));
@@ -575,7 +578,7 @@ const ELEMENT_META_FN = `function() {
 		(typeof this.title === "string" && this.title) ||
 		""
 	).replace(/\\s+/g, " ").trim().slice(0, 120);
-	return { tag, type, role, isContentEditable, isSubmit, inForm: Boolean(form), isSearch: Boolean(isSearch), formAction, label };
+	return { tag, type, role, isContentEditable, isSubmit, inForm: Boolean(form), isSearch: Boolean(isSearch), formAction, linkHref, label };
 }`;
 
 function parseElementMeta(value: Partial<BrowserElementMeta> | undefined): BrowserElementMeta {
@@ -590,6 +593,7 @@ function parseElementMeta(value: Partial<BrowserElementMeta> | undefined): Brows
 		inForm: Boolean(value?.inForm),
 		isSearch: Boolean(value?.isSearch),
 		...(typeof value?.formAction === "string" ? { formAction: value.formAction } : {}),
+		...(typeof value?.linkHref === "string" ? { linkHref: value.linkHref } : {}),
 		label: typeof value?.label === "string" ? value.label : "",
 	};
 }
@@ -1436,6 +1440,69 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			signal?.addEventListener("abort", finish, { once: true });
 		});
 
+	const withNavigationGuard = async <T>(
+		client: CdpPipeClient,
+		sessionId: string,
+		allowNavigation: ((url: URL) => boolean) | undefined,
+		run: () => Promise<T>,
+	): Promise<{ result?: T; error?: unknown; blockedUrl?: string }> => {
+		if (!allowNavigation) {
+			try {
+				return { result: await run() };
+			} catch (error) {
+				return { error };
+			}
+		}
+		const tree = (await client
+			.send("Page.getFrameTree", undefined, sessionId)
+			.catch(() => undefined)) as { frameTree?: { frame?: { id?: string } } } | undefined;
+		const topFrameId = tree?.frameTree?.frame?.id;
+		let blockedUrl: string | undefined;
+		const unsubFetch = client.on("Fetch.requestPaused", (params, evtSession) => {
+			if (evtSession !== sessionId) return;
+			const requestId = typeof params.requestId === "string" ? params.requestId : "";
+			if (!requestId) return;
+			const frameId = typeof params.frameId === "string" ? params.frameId : undefined;
+			const reqUrl = (params.request as { url?: unknown } | undefined)?.url;
+			const isTopFrame = !topFrameId || !frameId || frameId === topFrameId;
+			let allowed = true;
+			if (isTopFrame && typeof reqUrl === "string") {
+				try {
+					const parsed = new URL(reqUrl);
+					if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+						if (!allowNavigation(parsed)) {
+							allowed = false;
+							blockedUrl = blockedUrl ?? reqUrl;
+						}
+					}
+				} catch {
+					// Non-URL / special scheme handled normally.
+				}
+			}
+			if (allowed) {
+				void client.send("Fetch.continueRequest", { requestId }, sessionId).catch(() => {});
+			} else {
+				void client
+					.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }, sessionId)
+					.catch(() => {});
+			}
+		});
+		await client.send(
+			"Fetch.enable",
+			{ patterns: [{ resourceType: "Document", requestStage: "Request" }] },
+			sessionId,
+		);
+		try {
+			const result = await run();
+			return { result, blockedUrl };
+		} catch (error) {
+			return { error, blockedUrl };
+		} finally {
+			unsubFetch();
+			await client.send("Fetch.disable", undefined, sessionId).catch(() => {});
+		}
+	};
+
 	return {
 		async open(botKey, url, callOptions) {
 			const chrome = await ensureChrome();
@@ -1457,18 +1524,34 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 				}
 			});
 			try {
-				const loadPromise = waitForLoad(
+				const guarded = await withNavigationGuard(
 					chrome.client,
 					tab.sessionId,
-					navTimeoutMs,
-					callOptions?.signal,
+					callOptions?.allowNavigation,
+					async () => {
+						const loadPromise = waitForLoad(
+							chrome.client,
+							tab.sessionId,
+							navTimeoutMs,
+							callOptions?.signal,
+						);
+						const nav = await chrome.client.send(
+							"Page.navigate",
+							{ url },
+							tab.sessionId,
+							navTimeoutMs,
+						);
+						if (typeof nav.frameId === "string" && nav.frameId) navFrameId = nav.frameId;
+						if (typeof nav.errorText === "string" && nav.errorText !== "") {
+							throw new Error(`Navigation failed: ${nav.errorText}`);
+						}
+						await loadPromise;
+					},
 				);
-				const nav = await chrome.client.send("Page.navigate", { url }, tab.sessionId, navTimeoutMs);
-				if (typeof nav.frameId === "string" && nav.frameId) navFrameId = nav.frameId;
-				if (typeof nav.errorText === "string" && nav.errorText !== "") {
-					throw new Error(`Navigation failed: ${nav.errorText}`);
+				if (guarded.blockedUrl) {
+					throw new Error(`Refused top-level navigation to unapproved site: ${guarded.blockedUrl}`);
 				}
-				await loadPromise;
+				if (guarded.error) throw guarded.error;
 			} finally {
 				unsubNet();
 			}
@@ -1566,58 +1649,59 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			const { state, tab } = getActiveTab(botKey);
 			let summary = "";
 
-			switch (command.kind) {
-				case "click": {
-					const { x, y } = await elementCenter(
-						chrome.client,
-						tab.sessionId,
-						command.backendDOMNodeId,
-					);
-					await chrome.client.send(
-						"Input.dispatchMouseEvent",
-						{ type: "mouseMoved", x, y, buttons: 0 },
-						tab.sessionId,
-					);
-					await chrome.client.send(
-						"Input.dispatchMouseEvent",
-						{ type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 },
-						tab.sessionId,
-					);
-					await chrome.client.send(
-						"Input.dispatchMouseEvent",
-						{ type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 },
-						tab.sessionId,
-					);
-					await sleep(150);
-					summary = "Clicked element.";
-					break;
-				}
-				case "hover": {
-					const { x, y } = await elementCenter(
-						chrome.client,
-						tab.sessionId,
-						command.backendDOMNodeId,
-					);
-					await chrome.client.send(
-						"Input.dispatchMouseEvent",
-						{ type: "mouseMoved", x, y, buttons: 0 },
-						tab.sessionId,
-					);
-					await sleep(100);
-					summary = "Hovered over element.";
-					break;
-				}
-				case "type": {
-					const objectId = await resolveObjectId(
-						chrome.client,
-						tab.sessionId,
-						command.backendDOMNodeId,
-					);
-					const editableCheck = await chrome.client.send(
-						"Runtime.callFunctionOn",
-						{
-							objectId,
-							functionDeclaration: `function() {
+			const runCommand = async (): Promise<void> => {
+				switch (command.kind) {
+					case "click": {
+						const { x, y } = await elementCenter(
+							chrome.client,
+							tab.sessionId,
+							command.backendDOMNodeId,
+						);
+						await chrome.client.send(
+							"Input.dispatchMouseEvent",
+							{ type: "mouseMoved", x, y, buttons: 0 },
+							tab.sessionId,
+						);
+						await chrome.client.send(
+							"Input.dispatchMouseEvent",
+							{ type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 },
+							tab.sessionId,
+						);
+						await chrome.client.send(
+							"Input.dispatchMouseEvent",
+							{ type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 },
+							tab.sessionId,
+						);
+						await sleep(150);
+						summary = "Clicked element.";
+						break;
+					}
+					case "hover": {
+						const { x, y } = await elementCenter(
+							chrome.client,
+							tab.sessionId,
+							command.backendDOMNodeId,
+						);
+						await chrome.client.send(
+							"Input.dispatchMouseEvent",
+							{ type: "mouseMoved", x, y, buttons: 0 },
+							tab.sessionId,
+						);
+						await sleep(100);
+						summary = "Hovered over element.";
+						break;
+					}
+					case "type": {
+						const objectId = await resolveObjectId(
+							chrome.client,
+							tab.sessionId,
+							command.backendDOMNodeId,
+						);
+						const editableCheck = await chrome.client.send(
+							"Runtime.callFunctionOn",
+							{
+								objectId,
+								functionDeclaration: `function() {
 								if (!this || this.disabled || this.readOnly) return { ok: false, reason: "element is disabled or read-only" };
 								const tag = (this.tagName || "").toLowerCase();
 								if (tag === "button" || tag === "a") return { ok: false, reason: "cannot type into a button or link" };
@@ -1634,54 +1718,54 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 								if (this.isContentEditable) return { ok: true };
 								return { ok: false, reason: "target element <" + (tag || "unknown") + "> is not editable" };
 							}`,
-							returnByValue: true,
-						},
-						tab.sessionId,
-					);
-					const checkVal = (
-						editableCheck.result as { value?: { ok?: boolean; reason?: string } } | undefined
-					)?.value;
-					if (!checkVal?.ok) {
-						throw new Error(
-							`Refused type action: ${checkVal?.reason ?? "target is not editable"}.`,
+								returnByValue: true,
+							},
+							tab.sessionId,
 						);
+						const checkVal = (
+							editableCheck.result as { value?: { ok?: boolean; reason?: string } } | undefined
+						)?.value;
+						if (!checkVal?.ok) {
+							throw new Error(
+								`Refused type action: ${checkVal?.reason ?? "target is not editable"}.`,
+							);
+						}
+						// Focus via DOM.focus + element.focus() only — never dispatch synthetic mouse clicks on type.
+						await chrome.client
+							.send("DOM.focus", { backendNodeId: command.backendDOMNodeId }, tab.sessionId)
+							.catch(() => {});
+						await chrome.client
+							.send(
+								"Runtime.callFunctionOn",
+								{
+									objectId,
+									functionDeclaration:
+										"function() { if (typeof this.focus === 'function') this.focus(); }",
+								},
+								tab.sessionId,
+							)
+							.catch(() => {});
+						if (command.clear) {
+							await clearInputObject(chrome.client, tab.sessionId, objectId);
+						}
+						if (command.text.length > 0) {
+							await chrome.client.send("Input.insertText", { text: command.text }, tab.sessionId);
+						}
+						summary = command.clear ? "Cleared and typed into element." : "Typed into element.";
+						break;
 					}
-					// Focus via DOM.focus + element.focus() only — never dispatch synthetic mouse clicks on type.
-					await chrome.client
-						.send("DOM.focus", { backendNodeId: command.backendDOMNodeId }, tab.sessionId)
-						.catch(() => {});
-					await chrome.client
-						.send(
+					case "select": {
+						const objectId = await resolveObjectId(
+							chrome.client,
+							tab.sessionId,
+							command.backendDOMNodeId,
+						);
+						const res = await chrome.client.send(
 							"Runtime.callFunctionOn",
 							{
 								objectId,
-								functionDeclaration:
-									"function() { if (typeof this.focus === 'function') this.focus(); }",
-							},
-							tab.sessionId,
-						)
-						.catch(() => {});
-					if (command.clear) {
-						await clearInputObject(chrome.client, tab.sessionId, objectId);
-					}
-					if (command.text.length > 0) {
-						await chrome.client.send("Input.insertText", { text: command.text }, tab.sessionId);
-					}
-					summary = command.clear ? "Cleared and typed into element." : "Typed into element.";
-					break;
-				}
-				case "select": {
-					const objectId = await resolveObjectId(
-						chrome.client,
-						tab.sessionId,
-						command.backendDOMNodeId,
-					);
-					const res = await chrome.client.send(
-						"Runtime.callFunctionOn",
-						{
-							objectId,
-							arguments: [{ value: command.value }],
-							functionDeclaration: `function(target) {
+								arguments: [{ value: command.value }],
+								functionDeclaration: `function(target) {
 								if (!this || this.tagName !== "SELECT") return { ok: false, reason: "element is not a <select>" };
 								const opts = Array.from(this.options || []);
 								const match = opts.find((o) => o.value === target) || opts.find((o) => (o.textContent || "").trim() === target);
@@ -1691,88 +1775,112 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 								this.dispatchEvent(new Event("change", { bubbles: true }));
 								return { ok: true };
 							}`,
-							returnByValue: true,
-						},
-						tab.sessionId,
-					);
-					const outcome = (res.result as { value?: { ok?: boolean; reason?: string } })?.value;
-					if (!outcome?.ok) throw new Error(outcome?.reason ?? "Could not select option.");
-					summary = "Selected option.";
-					break;
-				}
-				case "press": {
-					if (command.backendDOMNodeId !== undefined) {
-						await chrome.client
-							.send("DOM.focus", { backendNodeId: command.backendDOMNodeId }, tab.sessionId)
-							.catch(() => {});
+								returnByValue: true,
+							},
+							tab.sessionId,
+						);
+						const outcome = (res.result as { value?: { ok?: boolean; reason?: string } })?.value;
+						if (!outcome?.ok) throw new Error(outcome?.reason ?? "Could not select option.");
+						summary = "Selected option.";
+						break;
 					}
-					await dispatchKey(chrome.client, tab.sessionId, command.key);
-					await sleep(150);
-					summary = `Pressed ${command.key}.`;
-					break;
+					case "press": {
+						if (command.backendDOMNodeId !== undefined) {
+							await chrome.client
+								.send("DOM.focus", { backendNodeId: command.backendDOMNodeId }, tab.sessionId)
+								.catch(() => {});
+						}
+						await dispatchKey(chrome.client, tab.sessionId, command.key);
+						await sleep(150);
+						summary = `Pressed ${command.key}.`;
+						break;
+					}
+					case "scroll": {
+						await chrome.client.send(
+							"Input.dispatchMouseEvent",
+							{
+								type: "mouseWheel",
+								x: Math.floor(state.viewportWidth / 2),
+								y: Math.floor(state.viewportHeight / 2),
+								deltaX: 0,
+								deltaY: command.direction === "down" ? 600 : -600,
+							},
+							tab.sessionId,
+						);
+						await sleep(100);
+						summary = `Scrolled ${command.direction}.`;
+						break;
+					}
+					case "back": {
+						const hist = await chrome.client.send(
+							"Page.getNavigationHistory",
+							undefined,
+							tab.sessionId,
+						);
+						const currentIndex = typeof hist.currentIndex === "number" ? hist.currentIndex : 0;
+						const entries = Array.isArray(hist.entries) ? (hist.entries as { id?: number }[]) : [];
+						const prev = currentIndex > 0 ? entries[currentIndex - 1] : undefined;
+						if (typeof prev?.id !== "number") throw new Error("No previous page in tab history.");
+						const loadPromise = waitForLoad(
+							chrome.client,
+							tab.sessionId,
+							navTimeoutMs,
+							callOptions?.signal,
+						);
+						await chrome.client.send(
+							"Page.navigateToHistoryEntry",
+							{ entryId: prev.id },
+							tab.sessionId,
+						);
+						await loadPromise;
+						summary = "Navigated back.";
+						break;
+					}
+					case "reload": {
+						const loadPromise = waitForLoad(
+							chrome.client,
+							tab.sessionId,
+							navTimeoutMs,
+							callOptions?.signal,
+						);
+						await chrome.client.send("Page.reload", {}, tab.sessionId);
+						await loadPromise;
+						summary = "Reloaded page.";
+						break;
+					}
+					case "wait": {
+						const ms = Math.min(5_000, Math.max(100, Math.floor(command.ms ?? 1_000)));
+						await sleep(ms);
+						summary = `Waited ${ms}ms.`;
+						break;
+					}
 				}
-				case "scroll": {
-					await chrome.client.send(
-						"Input.dispatchMouseEvent",
-						{
-							type: "mouseWheel",
-							x: Math.floor(state.viewportWidth / 2),
-							y: Math.floor(state.viewportHeight / 2),
-							deltaX: 0,
-							deltaY: command.direction === "down" ? 600 : -600,
-						},
-						tab.sessionId,
-					);
-					await sleep(100);
-					summary = `Scrolled ${command.direction}.`;
-					break;
-				}
-				case "back": {
-					const hist = await chrome.client.send(
-						"Page.getNavigationHistory",
-						undefined,
-						tab.sessionId,
-					);
-					const currentIndex = typeof hist.currentIndex === "number" ? hist.currentIndex : 0;
-					const entries = Array.isArray(hist.entries) ? (hist.entries as { id?: number }[]) : [];
-					const prev = currentIndex > 0 ? entries[currentIndex - 1] : undefined;
-					if (typeof prev?.id !== "number") throw new Error("No previous page in tab history.");
-					const loadPromise = waitForLoad(
-						chrome.client,
-						tab.sessionId,
-						navTimeoutMs,
-						callOptions?.signal,
-					);
-					await chrome.client.send(
-						"Page.navigateToHistoryEntry",
-						{ entryId: prev.id },
-						tab.sessionId,
-					);
-					await loadPromise;
-					summary = "Navigated back.";
-					break;
-				}
-				case "reload": {
-					const loadPromise = waitForLoad(
-						chrome.client,
-						tab.sessionId,
-						navTimeoutMs,
-						callOptions?.signal,
-					);
-					await chrome.client.send("Page.reload", {}, tab.sessionId);
-					await loadPromise;
-					summary = "Reloaded page.";
-					break;
-				}
-				case "wait": {
-					const ms = Math.min(5_000, Math.max(100, Math.floor(command.ms ?? 1_000)));
-					await sleep(ms);
-					summary = `Waited ${ms}ms.`;
-					break;
-				}
-			}
-
+			};
+			const guarded = await withNavigationGuard(
+				chrome.client,
+				tab.sessionId,
+				callOptions?.allowNavigation,
+				runCommand,
+			);
 			await refreshTabMeta(chrome, tab);
+			if (guarded.blockedUrl) {
+				if (tab.url.startsWith("chrome-error://")) {
+					const hist = await chrome.client
+						.send("Page.getNavigationHistory", undefined, tab.sessionId)
+						.catch(() => undefined);
+					const currentIndex = typeof hist?.currentIndex === "number" ? hist.currentIndex : 0;
+					const entries = Array.isArray(hist?.entries) ? (hist.entries as { id?: number }[]) : [];
+					const prev = currentIndex > 0 ? entries[currentIndex - 1] : undefined;
+					if (typeof prev?.id === "number") {
+						await chrome.client
+							.send("Page.navigateToHistoryEntry", { entryId: prev.id }, tab.sessionId)
+							.catch(() => {});
+						await refreshTabMeta(chrome, tab).catch(() => {});
+					}
+				}
+				throw new Error(`Refused top-level navigation to unapproved site: ${guarded.blockedUrl}`);
+			}
+			if (guarded.error) throw guarded.error;
 			await persistBotCookies(chrome, botKey, state);
 			state.gen += 1;
 			return {

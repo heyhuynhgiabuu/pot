@@ -67,10 +67,15 @@ export function itemMeta(item: NeedsYouItem, now: number): string {
 	return parts.join(" · ");
 }
 
-/** The decision button's words: the card's own rule (a login card says "Allow", the rest "Allow once"). */
-export function decisionWords(decision: "allow" | "deny", approval: ApprovalInfo): string {
+/** The decision button's words: the card's own rule (a login card says "Allow", or chat host grant). */
+export function decisionWords(
+	decision: "allow" | "deny",
+	approval: ApprovalInfo,
+	scope?: "once" | "chat",
+): string {
 	if (approval.kind === "bot") return decision === "deny" ? tr("Not now") : tr("Make bot");
 	if (decision === "deny") return tr("Deny");
+	if (scope === "chat") return tr("Allow {host} in this chat", { host: approval.host });
 	return approval.kind === "login" ? tr("Allow") : tr("Allow once");
 }
 
@@ -78,6 +83,7 @@ export function decisionWords(decision: "allow" | "deny", approval: ApprovalInfo
 export type PendingDecision = {
 	key: string;
 	decision: "allow" | "deny";
+	scope?: "once" | "chat";
 	approval: ApprovalInfo;
 	at: number;
 };

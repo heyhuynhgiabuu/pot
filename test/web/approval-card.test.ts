@@ -828,3 +828,46 @@ test("Try again is offered for a failed turn with a plain prompt, never for a fo
 		);
 	});
 });
+
+test("ApprovalCard: web read cards in chat show Allow <host> in this chat and render Allowed <host> in this chat when settled; ACT/UPLOAD/routine/egress omit it", async () => {
+	await withSsr((ssr) => {
+		const openCard = card({
+			kind: "web",
+			method: "OPEN",
+			host: "www.google.com",
+			pathPreview: "https://www.google.com/maps/search/buffet",
+			origin: "chat",
+		});
+		const openHtml = ssr.renderCard(openCard, "card");
+		assert.match(openHtml, /Allow www\.google\.com in this chat/);
+		assert.match(openHtml, /Allow once/);
+		assert.match(openHtml, /Deny/);
+
+		const getCard = card({
+			kind: "web",
+			method: "GET",
+			host: "dantri.com.vn",
+			pathPreview: "https://dantri.com.vn/long-article",
+			origin: "chat",
+		});
+		assert.match(ssr.renderCard(getCard, "card"), /Allow dantri\.com\.vn in this chat/);
+
+		const settledChat = card({
+			...openCard,
+			status: "allowed",
+			grantScope: "chat",
+			decidedBy: "user",
+		});
+		assert.equal(approvalLine(settledChat), "Allowed www.google.com in this chat");
+		assert.match(ssr.renderCard(settledChat, "card"), /Allowed www\.google\.com in this chat/);
+
+		for (const disallowed of [
+			card({ kind: "web", method: "ACT", host: "shop.example.com", origin: "chat" }),
+			card({ kind: "web", method: "UPLOAD", host: "shop.example.com", origin: "chat" }),
+			card({ kind: "web", method: "OPEN", host: "www.google.com", origin: "routine" }),
+			card({ kind: "egress", method: "POST", host: "api.example.com", origin: "chat" }),
+		]) {
+			assert.doesNotMatch(ssr.renderCard(disallowed, "card"), /in this chat/);
+		}
+	});
+});
