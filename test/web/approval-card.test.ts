@@ -26,7 +26,8 @@ import {
 	stripCards,
 	waitingBots,
 } from "../../web/src/approvals.ts";
-import { decisionWords } from "../../web/src/inbox.ts";
+import { decisionWords, resolvedOutcome } from "../../web/src/inbox.ts";
+import { historyStatusWords } from "../../web/src/permission-words.ts";
 import { railLabel, statusWords } from "../../web/src/rail.ts";
 import { shortcutBots } from "../../web/src/shortcuts.ts";
 import { layout, rowSentence } from "../../web/src/sidebar.ts";
@@ -875,6 +876,10 @@ test("ApprovalCard: web read cards in chat show Allow <host> in this chat and re
 			decidedBy: "user",
 		});
 		assert.equal(approvalLine(settledChat), "Allowed www.google.com in this chat");
+		assert.equal(resolvedOutcome(settledChat), "Allowed www.google.com in this chat");
+		assert.equal(historyStatusWords(settledChat), "Allowed www.google.com in this chat");
+		assert.equal(resolvedOutcome({ ...openCard, status: "allowed" }), "Allowed once");
+		assert.equal(historyStatusWords({ ...openCard, status: "allowed" }), "Allowed once");
 		assert.equal(decisionWords("allow", openCard, "chat"), "Allow www.google.com in this chat");
 		assert.match(ssr.renderCard(settledChat, "card"), /Allowed www\.google\.com in this chat/);
 		assert.match(

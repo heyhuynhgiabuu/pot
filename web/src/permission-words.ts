@@ -63,12 +63,16 @@ export function statusWords(status: ApprovalInfo["status"]): string {
 
 /** Status text shown in the History list, including the matched rule for auto-reviewed calls. */
 export function historyStatusWords(
-	card: Pick<ApprovalInfo, "status" | "decidedBy" | "rule">,
+	card: Pick<ApprovalInfo, "status" | "decidedBy" | "rule"> &
+		Partial<Pick<ApprovalInfo, "kind" | "host" | "grantScope">>,
 ): string {
 	if (card.status === "auto-allowed" || card.decidedBy === "auto-review") {
 		return card.rule?.kind === "matched"
 			? tr("Auto-allowed by rule: {rule}", { rule: card.rule.text })
 			: tr("Auto-allowed");
+	}
+	if (card.status === "allowed" && card.kind === "web" && card.grantScope === "chat" && card.host) {
+		return tr("Allowed {host} in this chat", { host: card.host });
 	}
 	return statusWords(card.status);
 }

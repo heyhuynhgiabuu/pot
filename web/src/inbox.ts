@@ -385,10 +385,16 @@ export function resolvedMeta(
 }
 
 /** The resolved row's outcome in plain words, from the slim DTO (no body/pathPreview): what happened to the ask. A bot card keeps the chat card's words (approvals.ts `approvalLine`): Made / Not now / Withdrawn. */
-export function resolvedOutcome(approval: Pick<ApprovalInfo, "kind" | "status">): string {
+export function resolvedOutcome(
+	approval: Pick<ApprovalInfo, "kind" | "status"> &
+		Partial<Pick<ApprovalInfo, "host" | "grantScope">>,
+): string {
 	switch (approval.status) {
 		case "allowed":
 			if (approval.kind === "login") return tr("Signed in");
+			if (approval.kind === "web" && approval.grantScope === "chat" && approval.host) {
+				return tr("Allowed {host} in this chat", { host: approval.host });
+			}
 			return approval.kind === "bot" ? tr("Made") : tr("Allowed once");
 		case "auto-allowed":
 			return tr("Auto-allowed");
