@@ -30,9 +30,12 @@ import {
 	CUSTOM_PROVIDER_ID_RE,
 	CUSTOM_PROVIDER_MAX,
 	CUSTOM_PROVIDER_MAX_MODELS,
+	CUSTOM_TOKEN_LIMIT_MAX,
 	type CustomProviderApi,
 	type CustomProviderConfig,
 	type CustomProviderModel,
+	DEFAULT_CUSTOM_CONTEXT_WINDOW,
+	DEFAULT_CUSTOM_MAX_TOKENS,
 	RESERVED_CUSTOM_PROVIDER_IDS,
 	slugifyProviderName,
 } from "../shared/custom-providers.ts";
@@ -44,8 +47,6 @@ const MODEL_ID_MAX_CHARS = 160;
 const DISCOVER_TIMEOUT_MS = 5_000;
 const DISCOVER_MAX_BYTES = 256 * 1024;
 const DISCOVER_MAX_MODELS = 500;
-const DEFAULT_CONTEXT_WINDOW = 128_000;
-const DEFAULT_MAX_TOKENS = 8_192;
 
 const BLOCKED_METADATA_HOSTS: ReadonlySet<string> = new Set([
 	"metadata.google.internal",
@@ -200,7 +201,7 @@ export function validateCustomProviderId(raw: unknown): string {
 /** Validate create/update request payload for a custom provider. */
 export function validateCustomProviderInput(
 	body: Record<string, unknown>,
-	options: { fixedId?: string } = {},
+	options: { fixedId?: string; enforceLimitRelation?: boolean } = {},
 ): { config: CustomProviderConfig; apiKey?: string; clearKey: boolean } {
 	const name = validateRequiredText(body.name, "name", NAME_MAX_CHARS);
 	const id = options.fixedId
@@ -210,7 +211,9 @@ export function validateCustomProviderInput(
 			);
 	const api = validateCustomApi(body.api);
 	const baseUrl = validateCustomProviderBaseUrl(body.baseUrl);
-	const models = validateModelsList(body.models);
+	const models = validateModelsList(body.models, {
+		enforceLimitRelation: options.enforceLimitRelation,
+	});
 	const { apiKey, clearKey } = validateApiKeyField(body.apiKey, body.clearKey, api);
 	return {
 		config: { id, name, api, baseUrl, models },
@@ -313,19 +316,23 @@ export function buildCustomProvider(
 	const compat = shouldAttachOpenAICompat(config.api, config.baseUrl)
 		? { supportsStore: false, supportsDeveloperRole: false }
 		: undefined;
-	const models: Model<Api>[] = config.models.map((item) => ({
-		id: item.id,
-		name: item.name?.trim() || item.id,
-		api: config.api,
-		provider: config.id,
-		baseUrl: config.baseUrl,
-		input: ["text"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		reasoning: item.reasoning ?? false,
-		contextWindow: item.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
-		maxTokens: item.maxTokens ?? DEFAULT_MAX_TOKENS,
-		...(compat ? { compat } : {}),
-	}));
+	const models: Model<Api>[] = config.models.map((item) => {
+		const contextWindow = item.contextWindow ?? DEFAULT_CUSTOM_CONTEXT_WINDOW;
+		const maxTokens = Math.min(item.maxTokens ?? DEFAULT_CUSTOM_MAX_TOKENS, contextWindow);
+		return {
+			id: item.id,
+			name: item.name?.trim() || item.id,
+			api: config.api,
+			provider: config.id,
+			baseUrl: config.baseUrl,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			reasoning: item.reasoning ?? false,
+			contextWindow,
+			maxTokens,
+			...(compat ? { compat } : {}),
+		};
+	});
 	return createProvider<Api>({
 		id: config.id,
 		name: config.name,
@@ -491,13 +498,22 @@ function validateRequiredText(raw: unknown, field: string, maxChars: number): st
 
 function validateOptionalPositiveInt(raw: unknown, field: string): number | undefined {
 	if (raw === undefined || raw === null) return undefined;
-	if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw <= 0 || raw > 10_000_000) {
+	if (
+		typeof raw !== "number" ||
+		!Number.isSafeInteger(raw) ||
+		raw <= 0 ||
+		raw > CUSTOM_TOKEN_LIMIT_MAX
+	) {
 		throw new CustomProviderError(400, `"${field}" must be a positive integer`);
 	}
 	return raw;
 }
 
-function validateModelsList(raw: unknown): CustomProviderModel[] {
+function validateModelsList(
+	raw: unknown,
+	options: { enforceLimitRelation?: boolean } = {},
+): CustomProviderModel[] {
+	const enforceLimitRelation = options.enforceLimitRelation !== false;
 	if (!Array.isArray(raw) || raw.length === 0 || raw.length > CUSTOM_PROVIDER_MAX_MODELS) {
 		throw new CustomProviderError(
 			400,
@@ -536,6 +552,12 @@ function validateModelsList(raw: unknown): CustomProviderModel[] {
 		}
 		const contextWindow = validateOptionalPositiveInt(obj.contextWindow, "models[].contextWindow");
 		const maxTokens = validateOptionalPositiveInt(obj.maxTokens, "models[].maxTokens");
+		if (enforceLimitRelation && maxTokens !== undefined) {
+			const effectiveContext = contextWindow ?? DEFAULT_CUSTOM_CONTEXT_WINDOW;
+			if (maxTokens > effectiveContext) {
+				throw new CustomProviderError(400, '"models[].maxTokens" cannot exceed context window');
+			}
+		}
 		models.push({
 			id,
 			...(name ? { name } : {}),
@@ -591,7 +613,10 @@ function parseStoredFile(raw: string): CustomProviderConfig[] {
 	for (const entry of obj.providers) {
 		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
 		try {
-			const { config } = validateCustomProviderInput(entry as Record<string, unknown>);
+			// Legacy stored configs may have maxTokens > default 128K; keep them readable and clamp at runtime.
+			const { config } = validateCustomProviderInput(entry as Record<string, unknown>, {
+				enforceLimitRelation: false,
+			});
 			if (seen.has(config.id)) continue;
 			seen.add(config.id);
 			valid.push(config);
@@ -731,6 +756,24 @@ function fetchPinnedJson(
 	});
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function pickPositiveInt(candidates: readonly unknown[]): number | undefined {
+	for (const value of candidates) {
+		if (
+			typeof value === "number" &&
+			Number.isSafeInteger(value) &&
+			value > 0 &&
+			value <= CUSTOM_TOKEN_LIMIT_MAX
+		) {
+			return value;
+		}
+	}
+	return undefined;
+}
+
 function extractDiscoveredModels(parsed: unknown): CustomProviderModel[] {
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 		throw new CustomProviderError(502, "unexpected model list shape");
@@ -747,24 +790,23 @@ function extractDiscoveredModels(parsed: unknown): CustomProviderModel[] {
 	const models: CustomProviderModel[] = [];
 	const seen = new Set<string>();
 	for (const entry of rawList) {
-		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-		const item = entry as { id?: unknown; name?: unknown; display_name?: unknown; model?: unknown };
+		if (!isRecord(entry)) continue;
 		const rawId =
-			typeof item.id === "string"
-				? item.id
-				: typeof item.model === "string"
-					? item.model
-					: typeof item.name === "string"
-						? item.name
+			typeof entry.id === "string"
+				? entry.id
+				: typeof entry.model === "string"
+					? entry.model
+					: typeof entry.name === "string"
+						? entry.name
 						: "";
 		const id = rawId.trim();
 		if (!id || id.length > MODEL_ID_MAX_CHARS || hasControlChars(id) || seen.has(id)) continue;
 		seen.add(id);
 		const rawLabel =
-			typeof item.display_name === "string"
-				? item.display_name.trim()
-				: typeof item.name === "string"
-					? item.name.trim()
+			typeof entry.display_name === "string"
+				? entry.display_name.trim()
+				: typeof entry.name === "string"
+					? entry.name.trim()
 					: "";
 		const name =
 			rawLabel &&
@@ -773,7 +815,39 @@ function extractDiscoveredModels(parsed: unknown): CustomProviderModel[] {
 			!hasControlChars(rawLabel)
 				? rawLabel
 				: undefined;
-		models.push({ id, ...(name ? { name } : {}) });
+		const topProvider = isRecord(entry.top_provider) ? entry.top_provider : undefined;
+		const limits = isRecord(entry.limits) ? entry.limits : undefined;
+		// Prefer LM Studio's active loaded_context_length over the architecture ceiling.
+		const contextWindow = pickPositiveInt([
+			entry.loaded_context_length,
+			entry.context_length,
+			entry.context_window,
+			entry.max_model_len,
+			entry.max_context_length,
+			entry.input_token_limit,
+			entry.max_input_tokens,
+			topProvider?.context_length,
+			limits?.context,
+		]);
+		const outputCandidates: unknown[] = [
+			entry.max_output_tokens,
+			entry.max_completion_tokens,
+			entry.output_token_limit,
+			topProvider?.max_completion_tokens,
+			limits?.output,
+		];
+		// Some OpenAI-compatible proxies put context length in bare max_tokens, so accept it only alongside a context field.
+		if (contextWindow !== undefined) outputCandidates.push(entry.max_tokens);
+		const rawMaxTokens = pickPositiveInt(outputCandidates);
+		const effectiveContext = contextWindow ?? DEFAULT_CUSTOM_CONTEXT_WINDOW;
+		const maxTokens =
+			rawMaxTokens !== undefined && rawMaxTokens <= effectiveContext ? rawMaxTokens : undefined;
+		models.push({
+			id,
+			...(name ? { name } : {}),
+			...(contextWindow !== undefined ? { contextWindow } : {}),
+			...(maxTokens !== undefined ? { maxTokens } : {}),
+		});
 		if (models.length >= DISCOVER_MAX_MODELS) break;
 	}
 	models.sort((a, b) => a.id.localeCompare(b.id));

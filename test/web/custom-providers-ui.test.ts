@@ -55,6 +55,10 @@ test("CustomProviderModal SSR renders create presets and edit controls cleanly w
 		assert.match(createHtml, /Ollama/);
 		assert.match(createHtml, /LM Studio/);
 		assert.match(createHtml, /Fetch models/);
+		assert.match(createHtml, /Lowercase letters, digits, and hyphens only\./);
+		assert.match(createHtml, /pattern="\[a-z\]\[a-z0-9\\-\]\{0,31\}"/);
+		assert.match(createHtml, /modal-foot custom-provider-foot/);
+		assert.match(createHtml, /modal-actions custom-provider-actions/);
 		assert.doesNotMatch(createHtml, /style=/);
 
 		const editHtml = ssr
@@ -64,13 +68,27 @@ test("CustomProviderModal SSR renders create presets and edit controls cleanly w
 				api: "openai-completions",
 				baseUrl: "http://127.0.0.1:11434/v1",
 				hasKey: true,
-				models: [{ id: "llama3.2", reasoning: false }],
+				models: [
+					{ id: "llama3.2", reasoning: true, contextWindow: 200_000, maxTokens: 16_000 },
+					{ id: "qwen2.5-coder", reasoning: false },
+				],
 			})
 			.replaceAll("<!-- -->", "");
 		assert.match(editHtml, /Edit custom provider/);
-		assert.match(editHtml, /Remove saved key/);
+		assert.match(editHtml, /Cannot be changed\./);
+		assert.doesNotMatch(editHtml, /Lowercase letters, digits, and hyphens only\./);
+		assert.match(editHtml, /for="custom-provider-clear-key">Remove saved key<\/label>/);
 		assert.match(editHtml, /llama3\.2/);
+		assert.match(editHtml, /200K context · 16K output/);
+		assert.match(editHtml, /custom-provider-tag">Reasoning<\/span>/);
+		assert.match(editHtml, /aria-expanded="false"/);
+		assert.match(editHtml, /aria-label="Edit llama3\.2"/);
+		assert.match(editHtml, /Remove llama3\.2/);
+		assert.match(editHtml, /qwen2\.5-coder/);
+		assert.match(editHtml, /Default \(128K · 8K\)/);
 		assert.doesNotMatch(editHtml, /Quick presets/);
+		assert.doesNotMatch(editHtml, /inputmode="numeric"/i);
+		assert.doesNotMatch(editHtml, /custom-provider-model-editor/);
 		assert.doesNotMatch(editHtml, /style=/);
 	});
 });
