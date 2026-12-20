@@ -15,14 +15,66 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, openSync, readFileSync, statSync, writeSync } from "node:fs";
 import path from "node:path";
-import { type SessionStore, sessionId } from "./session-store.ts";
+import { LAST_SEEN_PERSIST_MS, type SessionStore, sessionId } from "./session-store.ts";
 import type { SigninTokenStore } from "./signin-store.ts";
 
 export const SESSION_COOKIE = "pibot_session";
 export const SIGNIN_TTL_MS = 10 * 60 * 1000;
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const SESSION_REFRESH_THRESHOLD_MS = SESSION_TTL_MS / 2;
+/** Hex SHA-256 format of a stored session id (`sessionId(nonce)`). */
+export const SESSION_ID_PATTERN = /^[0-9a-f]{64}$/;
 const MAX_OUTSTANDING_TOKENS = 8;
+
+/** Safe session summary returned by `GET /api/sessions` (never contains cookie or nonce). */
+export type SessionSummary = {
+	id: string;
+	label: string;
+	createdAt: number;
+	lastSeenAt: number;
+	expiresAt: number;
+	current: boolean;
+};
+
+/** Map a `User-Agent` header to a closed, plain-language device label without storing raw UA text. */
+export function sessionLabelFromUserAgent(ua: string | undefined): string {
+	if (!ua) return "Browser";
+	if (/PotMac\//i.test(ua)) return "Pot for macOS";
+	if (/EdgiOS\//i.test(ua)) return /iPad/i.test(ua) ? "Edge on iPad" : "Edge on iPhone";
+	if (/EdgA?\//i.test(ua)) {
+		if (/Windows/i.test(ua)) return "Edge on Windows";
+		if (/Macintosh|Mac OS X/i.test(ua)) return "Edge on macOS";
+		if (/Android/i.test(ua)) return "Edge on Android";
+		if (/Linux/i.test(ua)) return "Edge on Linux";
+		return "Edge";
+	}
+	if (/CriOS\//i.test(ua)) return /iPad/i.test(ua) ? "Chrome on iPad" : "Chrome on iPhone";
+	if (/FxiOS\//i.test(ua)) return /iPad/i.test(ua) ? "Firefox on iPad" : "Firefox on iPhone";
+	if (/Android/i.test(ua)) {
+		if (/Chrome\//i.test(ua)) return "Chrome on Android";
+		if (/Firefox\//i.test(ua)) return "Firefox on Android";
+		return "Android Browser";
+	}
+	if (/Chrome\//i.test(ua)) {
+		if (/Macintosh|Mac OS X/i.test(ua)) return "Chrome on macOS";
+		if (/Windows/i.test(ua)) return "Chrome on Windows";
+		if (/Linux/i.test(ua)) return "Chrome on Linux";
+		return "Chrome";
+	}
+	if (/Firefox\//i.test(ua)) {
+		if (/Macintosh|Mac OS X/i.test(ua)) return "Firefox on macOS";
+		if (/Windows/i.test(ua)) return "Firefox on Windows";
+		if (/Linux/i.test(ua)) return "Firefox on Linux";
+		return "Firefox";
+	}
+	if (/Safari\//i.test(ua)) {
+		if (/iPhone/i.test(ua)) return "Safari on iPhone";
+		if (/iPad/i.test(ua)) return "Safari on iPad";
+		if (/Macintosh|Mac OS X/i.test(ua)) return "Safari on macOS";
+		return "Safari";
+	}
+	return "Browser";
+}
 
 /** Read `<stateDir>/owner.key`, creating it (mode 0600, exclusive create) when missing. A bad file fails closed. */
 export function loadOwnerKey(stateDir: string): Buffer {
@@ -68,6 +120,8 @@ export class Auth {
 	private readonly now: () => number;
 	/** SHA-256 of each outstanding sign-in token → expiry (epoch ms). */
 	private readonly tokens: { hash: Buffer; expires: number }[] = [];
+	/** In-memory latest activity timestamp per session id so `GET /api/sessions` stays fresh between throttled disk writes. */
+	private readonly lastSeen = new Map<string, number>();
 	private readonly store: SessionStore;
 	private readonly signinStore?: SigninTokenStore;
 
@@ -97,7 +151,7 @@ export class Auth {
 	 * Redeem `token` for a new session cookie: a value exactly once, and only before the token expires. The token is
 	 * spent only after the session is recorded, so a failed write leaves the link usable.
 	 */
-	signIn(token: string): string | undefined {
+	signIn(token: string, options?: { label?: string }): string | undefined {
 		this.prune();
 		const presented = sha256(token);
 		let found = -1;
@@ -106,9 +160,9 @@ export class Auth {
 			if (safeEqual(entry.hash, presented)) found = index;
 		});
 		if (found < 0) {
-			return this.signinStore?.consume(token, () => this.createSession());
+			return this.signinStore?.consume(token, () => this.createSession(SESSION_TTL_MS, options));
 		}
-		const session = this.createSession();
+		const session = this.createSession(SESSION_TTL_MS, options);
 		this.tokens.splice(found, 1);
 		return session;
 	}
@@ -125,25 +179,44 @@ export class Auth {
 	}
 
 	/** A new signed session cookie value; its nonce hash is recorded in the store. */
-	createSession(ttlMs: number = SESSION_TTL_MS): string {
+	createSession(ttlMs: number = SESSION_TTL_MS, options?: { label?: string }): string {
 		const createdAt = this.now();
 		const expiresAt = createdAt + ttlMs;
 		const nonce = randomBytes(12).toString("base64url");
 		const payload = `v2.${expiresAt}.${nonce}`;
-		this.store.add({ id: sessionId(nonce), createdAt, expiresAt });
+		this.store.add({
+			id: sessionId(nonce),
+			createdAt,
+			expiresAt,
+			...(options?.label ? { label: options.label } : {}),
+		});
 		return `${payload}.${this.sign(payload)}`;
+	}
+
+	/** Return the stored session id for a valid live cookie, or undefined. */
+	sessionIdOf(value: string | undefined): string | undefined {
+		const parsed = this.parse(value);
+		if (!parsed) return undefined;
+		const id = sessionId(parsed.nonce);
+		return this.store.has(id, this.now()) ? id : undefined;
 	}
 
 	/** Whether `value` is an unexpired v2 cookie signed with our key whose session is still in the store. */
 	verifySession(value: string | undefined): boolean {
 		const parsed = this.parse(value);
-		return parsed !== undefined && this.store.has(sessionId(parsed.nonce), this.now());
+		if (!parsed) return false;
+		const now = this.now();
+		const id = sessionId(parsed.nonce);
+		if (!this.store.has(id, now)) return false;
+		this.lastSeen.set(id, Math.max(this.lastSeen.get(id) ?? 0, now));
+		return true;
 	}
 
 	/**
 	 * Verify `value` and, once past half its lifetime, slide `expiresAt` in place (keeping `nonce` fixed so concurrent
 	 * requests, SSE heartbeats, and OAuth callbacks stay valid). Disk writes trigger only when the stored record is
-	 * past the threshold; `refreshedCookie` is returned whenever the presented cookie is behind the stored expiry.
+	 * past the threshold or `lastSeenAt` is past its throttle; `refreshedCookie` is returned whenever the presented
+	 * cookie is behind the stored expiry.
 	 */
 	verifyAndRefreshSession(value: string | undefined): { valid: boolean; refreshedCookie?: string } {
 		const parsed = this.parse(value);
@@ -152,10 +225,13 @@ export class Auth {
 		const id = sessionId(parsed.nonce);
 		let record = this.store.get(id, now);
 		if (!record) return { valid: false };
+		this.lastSeen.set(id, Math.max(this.lastSeen.get(id) ?? 0, now));
 		if (record.expiresAt - now < SESSION_REFRESH_THRESHOLD_MS) {
 			const touched = this.store.touch(id, now + SESSION_TTL_MS, now);
 			if (!touched) return { valid: false };
 			record = touched;
+		} else if (now - (record.lastSeenAt ?? record.createdAt) >= LAST_SEEN_PERSIST_MS) {
+			this.store.recordLastSeen(id, now);
 		}
 		if (
 			parsed.expiresAt - now < SESSION_REFRESH_THRESHOLD_MS ||
@@ -167,15 +243,51 @@ export class Auth {
 		return { valid: true };
 	}
 
+	/** Live sessions sorted newest-active first, with `current` marking the caller's cookie. */
+	listSessions(currentCookie: string | undefined): SessionSummary[] {
+		const now = this.now();
+		const parsedCurrent = this.parse(currentCookie);
+		const currentId = parsedCurrent ? sessionId(parsedCurrent.nonce) : undefined;
+		const live = this.store.list(now);
+		const liveIds = new Set(live.map((record) => record.id));
+		for (const id of this.lastSeen.keys()) {
+			if (!liveIds.has(id)) this.lastSeen.delete(id);
+		}
+		return live
+			.map((record) => ({
+				id: record.id,
+				label: record.label ?? "Browser",
+				createdAt: record.createdAt,
+				lastSeenAt: Math.max(
+					record.lastSeenAt ?? record.createdAt,
+					this.lastSeen.get(record.id) ?? 0,
+				),
+				expiresAt: record.expiresAt,
+				current: record.id === currentId,
+			}))
+			.sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+	}
+
 	/** Log out: a valid `value` stops verifying, also after a restart. Anything else is ignored. */
 	revokeSession(value: string | undefined): void {
 		const parsed = this.parse(value);
-		if (parsed) this.store.remove(sessionId(parsed.nonce));
+		if (!parsed) return;
+		const id = sessionId(parsed.nonce);
+		this.lastSeen.delete(id);
+		this.store.removeById(id);
+	}
+
+	/** Revoke one stored session by its SHA-256 id; returns false for bad format or unknown session. */
+	revokeSessionById(id: string): boolean {
+		if (!SESSION_ID_PATTERN.test(id)) return false;
+		this.lastSeen.delete(id);
+		return this.store.removeById(id);
 	}
 
 	/** Sign out everywhere: every cookie stops verifying and every unused sign-in link stops working. */
 	revokeAll(): void {
 		this.store.clear();
+		this.lastSeen.clear();
 		this.tokens.length = 0;
 		this.signinStore?.clear();
 	}

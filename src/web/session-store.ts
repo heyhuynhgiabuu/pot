@@ -9,9 +9,30 @@ import path from "node:path";
 
 /** Most sessions kept; adding one past this drops the oldest. */
 export const MAX_SESSIONS = 50;
+/** Minimum gap between disk writes of `lastSeenAt` for ordinary requests (sliding `touch()` writes immediately). */
+export const LAST_SEEN_PERSIST_MS = 15 * 60 * 1000;
+const MAX_LABEL_CHARS = 80;
 
-/** One signed-in browser: the SHA-256 hex of its cookie nonce and when it was made and ends (epoch ms). */
-export type SessionRecord = { id: string; createdAt: number; expiresAt: number };
+/** One signed-in browser: SHA-256 hex of its cookie nonce, lifetime, and optional plain-language label/activity time. */
+export type SessionRecord = {
+	id: string;
+	createdAt: number;
+	expiresAt: number;
+	label?: string;
+	lastSeenAt?: number;
+};
+
+function cleanLabel(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	let out = "";
+	for (let i = 0; i < raw.length; i++) {
+		const code = raw.charCodeAt(i);
+		if (code >= 0x20 && code !== 0x7f) out += raw[i];
+	}
+	const trimmed = out.trim();
+	if (!trimmed) return undefined;
+	return Array.from(trimmed).slice(0, MAX_LABEL_CHARS).join("");
+}
 
 let tempSeq = 0;
 
@@ -44,9 +65,16 @@ export class SessionStore {
 		return this.get(id, now) !== undefined;
 	}
 
+	/** Return all live sessions at `now`, newest-active first. */
+	list(now: number): SessionRecord[] {
+		return this.read()
+			.filter((record) => record.expiresAt > now)
+			.sort((a, b) => (b.lastSeenAt ?? b.createdAt) - (a.lastSeenAt ?? a.createdAt));
+	}
+
 	/**
-	 * Extend an existing live session's expiry in place (keeping its id) and move it to the tail so active sessions
-	 * are not evicted by `MAX_SESSIONS`. Returns undefined when the session is absent or already expired.
+	 * Extend an existing live session's expiry in place (keeping its id), stamp `lastSeenAt`, and move it to the tail
+	 * so active sessions are not evicted by `MAX_SESSIONS`. Returns undefined when the session is absent or already expired.
 	 */
 	touch(id: string, newExpiresAt: number, now: number): SessionRecord | undefined {
 		const live = this.read().filter((existing) => existing.expiresAt > now);
@@ -56,6 +84,7 @@ export class SessionStore {
 		const updated: SessionRecord = {
 			...existing,
 			expiresAt: Math.max(existing.expiresAt, newExpiresAt),
+			lastSeenAt: Math.max(existing.lastSeenAt ?? existing.createdAt, now),
 		};
 		live.splice(index, 1);
 		live.push(updated);
@@ -63,25 +92,61 @@ export class SessionStore {
 		return updated;
 	}
 
+	/**
+	 * Persist `lastSeenAt` for a live session at most once per `LAST_SEEN_PERSIST_MS`. Never touches `expiresAt`
+	 * or reorders `sessions.json`; missing/corrupt files return false without overwriting.
+	 */
+	recordLastSeen(id: string, now: number): boolean {
+		const records = this.read();
+		const index = records.findIndex((existing) => existing.id === id && existing.expiresAt > now);
+		if (index < 0) return false;
+		const existing = records[index] as SessionRecord;
+		if (now - (existing.lastSeenAt ?? existing.createdAt) < LAST_SEEN_PERSIST_MS) return false;
+		records[index] = { ...existing, lastSeenAt: now };
+		this.write(records);
+		return true;
+	}
+
 	/** Record a session, drop the ended ones (as of `record.createdAt`) and the oldest beyond `MAX_SESSIONS`. */
 	add(record: SessionRecord): void {
+		const label = cleanLabel(record.label);
+		const stored: SessionRecord = {
+			id: record.id,
+			createdAt: record.createdAt,
+			expiresAt: record.expiresAt,
+			...(label ? { label } : {}),
+			...(typeof record.lastSeenAt === "number" &&
+			Number.isFinite(record.lastSeenAt) &&
+			record.lastSeenAt > 0
+				? { lastSeenAt: record.lastSeenAt }
+				: {}),
+		};
 		const live = this.read().filter(
-			(existing) => existing.expiresAt > record.createdAt && existing.id !== record.id,
+			(existing) => existing.expiresAt > stored.createdAt && existing.id !== stored.id,
 		);
-		live.push(record);
+		live.push(stored);
 		this.write(live.slice(-MAX_SESSIONS));
 	}
 
-	/** Forget session `id`; unknown ids are ignored. An unreadable file is replaced by an empty list. */
-	remove(id: string): void {
+	/** Forget session `id`; returns true when removed. An unreadable file is replaced by an empty list (fail closed). */
+	removeById(id: string): boolean {
 		const all = this.load();
 		// Unreadable now may be readable later with this id still in it: a logout must not leave that behind.
 		if (all === undefined) {
 			this.write([]);
-			return;
+			return false;
 		}
 		const kept = all.filter((record) => record.id !== id);
-		if (kept.length !== all.length) this.write(kept);
+		if (kept.length !== all.length) {
+			this.write(kept);
+			return true;
+		}
+		return false;
+	}
+
+	/** Forget session `id`; unknown ids are ignored. An unreadable file is replaced by an empty list. */
+	remove(id: string): void {
+		this.removeById(id);
 	}
 
 	/** Forget every session. */
@@ -119,7 +184,20 @@ export class SessionStore {
 				typeof item.createdAt === "number" &&
 				typeof item.expiresAt === "number"
 			) {
-				records.push({ id: item.id, createdAt: item.createdAt, expiresAt: item.expiresAt });
+				const label = cleanLabel(item.label);
+				const lastSeenAt =
+					typeof item.lastSeenAt === "number" &&
+					Number.isFinite(item.lastSeenAt) &&
+					item.lastSeenAt > 0
+						? item.lastSeenAt
+						: undefined;
+				records.push({
+					id: item.id,
+					createdAt: item.createdAt,
+					expiresAt: item.expiresAt,
+					...(label ? { label } : {}),
+					...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
+				});
 			}
 		}
 		return records;

@@ -2,6 +2,7 @@
 import net from "node:net";
 import { isAbsolute } from "node:path";
 import { isExecutable } from "../core/tailscale.ts";
+import { parseHttpsOrigin } from "./signin-store.ts";
 
 export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_PORT = 8787;
@@ -35,6 +36,11 @@ export type WebConfig = {
 	 * also starts the public listener on `public` (slice S4).
 	 */
 	publicUrl?: string;
+	/**
+	 * `PI_BOT_EXTERNAL_URL`: optional configured `https:` origin (e.g. Headscale, WireGuard + Caddy) used by
+	 * `pot login --qr` and automatically added to `allowedHosts`. Strictly separate from `publicUrl` (never starts port 8788).
+	 */
+	externalUrl?: string;
 	/** Where the public listener binds (`PI_BOT_PUBLIC_HOST`/`PI_BOT_PUBLIC_PORT`); only used with `publicUrl`. */
 	public: PublicListenerConfig;
 };
@@ -99,6 +105,22 @@ export function publicBaseUrl(env: NodeJS.ProcessEnv = process.env): string | un
 	return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
 
+/**
+ * `PI_BOT_EXTERNAL_URL` as a strict `https:` origin (no userinfo/path/query/hash). Unset/blank returns undefined;
+ * any invalid non-empty value throws so misconfiguration fails closed.
+ */
+export function externalBaseUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	const raw = env.PI_BOT_EXTERNAL_URL?.trim();
+	if (!raw) return undefined;
+	const parsed = parseHttpsOrigin(raw);
+	if (!parsed) {
+		throw new Error(
+			`PI_BOT_EXTERNAL_URL must be an https: origin without path, query, or fragment, got ${JSON.stringify(raw)}`,
+		);
+	}
+	return parsed;
+}
+
 export function loadWebConfig(env: NodeJS.ProcessEnv = process.env): WebConfig {
 	const host = env.PI_BOT_HOST?.trim() || DEFAULT_HOST;
 	let port = DEFAULT_PORT;
@@ -117,6 +139,11 @@ export function loadWebConfig(env: NodeJS.ProcessEnv = process.env): WebConfig {
 		.map((entry) => entry.trim().toLowerCase())
 		.filter(Boolean);
 	const publicUrl = publicBaseUrl(env);
+	const externalUrl = externalBaseUrl(env);
+	if (externalUrl) {
+		const externalHost = new URL(externalUrl).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+		if (!allowedHosts.includes(externalHost)) allowedHosts.push(externalHost);
+	}
 	// A relative path would run whatever sits at that spot in the working directory: refused here, where the owner sees it.
 	const tailscalePath = env.PI_BOT_TAILSCALE_PATH?.trim() || undefined;
 	if (tailscalePath !== undefined && !isAbsolute(tailscalePath)) {
@@ -136,6 +163,7 @@ export function loadWebConfig(env: NodeJS.ProcessEnv = process.env): WebConfig {
 		allowRemote,
 		allowedHosts,
 		...(publicUrl ? { publicUrl } : {}),
+		...(externalUrl ? { externalUrl } : {}),
 		...(tailscalePath ? { tailscalePath } : {}),
 		public: loadPublicListenerConfig(env, allowRemote),
 	};

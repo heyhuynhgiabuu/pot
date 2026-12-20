@@ -29,6 +29,7 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 
 		let config = WKWebViewConfiguration()
 		config.websiteDataStore = .default()
+		config.applicationNameForUserAgent = "PotMac/1.0"
 		config.preferences.isElementFullscreenEnabled = true
 		config.mediaTypesRequiringUserActionForPlayback = []
 		let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 760), configuration: config)

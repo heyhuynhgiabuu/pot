@@ -33,6 +33,9 @@ window.fetch = (url, init) => {
 	if (path === "/api/server") {
 		return Promise.resolve(Response.json({ online: true, address: "http://127.0.0.1:8787", version: "0.0.0" }));
 	}
+	if (path === "/api/sessions") {
+		return Promise.resolve(Response.json({ sessions: [] }));
+	}
 	return realFetch(url, init);
 };
 const waitFor = async (predicate) => {

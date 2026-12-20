@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { chmodSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { request as httpReq } from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { startWebServer } from "../../src/web/app.ts";
@@ -12,9 +13,15 @@ import {
 	SESSION_COOKIE,
 	SESSION_REFRESH_THRESHOLD_MS,
 	SESSION_TTL_MS,
+	sessionLabelFromUserAgent,
 } from "../../src/web/auth.ts";
 import { MAX_BODY_BYTES } from "../../src/web/http.ts";
-import { MAX_SESSIONS, SessionStore, sessionId } from "../../src/web/session-store.ts";
+import {
+	LAST_SEEN_PERSIST_MS,
+	MAX_SESSIONS,
+	SessionStore,
+	sessionId,
+} from "../../src/web/session-store.ts";
 import { httpRequest, openSse, tempDir, withServer } from "./helpers.ts";
 
 test("owner.key: created 0600, stable across loads, bad content fails closed", () => {
@@ -512,6 +519,7 @@ test("every route of the app's table answers 401 without a session", async () =>
 				.replace(/^\^/, "")
 				.replace(/\$$/, "")
 				.replaceAll("([^/]+)", "x")
+				.replaceAll("([0-9a-f]{64})", "0".repeat(64))
 				.replaceAll(/\(\?:([^|)]+)\|[^)]*\)/g, "$1")
 				.replaceAll("\\/", "/")
 				.replaceAll("\\.", ".");
@@ -740,5 +748,255 @@ test("sliding session over HTTP: refreshes on /api and static 304, keeps SSE ali
 		);
 	} finally {
 		rmSync(uiDir, { recursive: true, force: true });
+	}
+});
+
+test("sessionLabelFromUserAgent maps known browsers/devices cleanly and never leaks raw UA", () => {
+	assert.equal(
+		sessionLabelFromUserAgent(
+			"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 PotMac/1.0",
+		),
+		"Pot for macOS",
+	);
+	assert.equal(
+		sessionLabelFromUserAgent(
+			"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+		),
+		"Safari on iPhone",
+	);
+	assert.equal(
+		sessionLabelFromUserAgent(
+			"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 CriOS/130.0 Mobile/15E148 Safari/604.1",
+		),
+		"Chrome on iPhone",
+	);
+	assert.equal(
+		sessionLabelFromUserAgent(
+			"Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 FxiOS/130.0 Mobile/15E148 Safari/605.1.15",
+		),
+		"Firefox on iPad",
+	);
+	assert.equal(
+		sessionLabelFromUserAgent(
+			"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 EdgiOS/130.0 Mobile/15E148 Safari/604.1",
+		),
+		"Edge on iPhone",
+	);
+	assert.equal(
+		sessionLabelFromUserAgent(
+			"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
+		),
+		"Chrome on macOS",
+	);
+	assert.equal(
+		sessionLabelFromUserAgent(
+			"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+		),
+		"Edge on Windows",
+	);
+	assert.equal(
+		sessionLabelFromUserAgent(
+			"Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36 EdgA/130.0.0.0",
+		),
+		"Edge on Android",
+	);
+	assert.equal(
+		sessionLabelFromUserAgent("Mozilla/5.0 (Android 14; Mobile) Gecko/130.0 Firefox/130.0"),
+		"Firefox on Android",
+	);
+	assert.equal(
+		sessionLabelFromUserAgent(
+			"Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36",
+		),
+		"Chrome on Android",
+	);
+	assert.equal(
+		sessionLabelFromUserAgent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0"),
+		"Chrome on Linux",
+	);
+	assert.equal(sessionLabelFromUserAgent("curl/8.7.1"), "Browser");
+	assert.equal(sessionLabelFromUserAgent(undefined), "Browser");
+});
+
+test("device sessions: GET /api/sessions, throttled lastSeenAt, and single-device DELETE /api/sessions/:id with CSRF/JSON guards", async () => {
+	let now = 1_000_000;
+	const dir = tempDir();
+	const store = new SessionStore(dir);
+	let touches = 0;
+	let lastSeenWrites = 0;
+	const origTouch = store.touch.bind(store);
+	store.touch = (...args) => {
+		touches += 1;
+		return origTouch(...args);
+	};
+	const origRecord = store.recordLastSeen.bind(store);
+	store.recordLastSeen = (...args) => {
+		const wrote = origRecord(...args);
+		if (wrote) lastSeenWrites += 1;
+		return wrote;
+	};
+	const auth = new Auth(Buffer.alloc(32, 3), store, () => now);
+	try {
+		// In-memory freshness before throttle; disk write only after LAST_SEEN_PERSIST_MS; zero touch() calls before half TTL.
+		const desktopVal = auth.createSession(SESSION_TTL_MS, { label: "Chrome on macOS" });
+		const desktopId = auth.sessionIdOf(desktopVal) as string;
+		now += 30_000;
+		assert.deepEqual(auth.verifyAndRefreshSession(desktopVal), { valid: true });
+		assert.equal(touches, 0);
+		assert.equal(lastSeenWrites, 0);
+		assert.equal(
+			auth.listSessions(desktopVal).find((s) => s.id === desktopId)?.lastSeenAt,
+			1_030_000,
+		);
+		now += LAST_SEEN_PERSIST_MS;
+		assert.deepEqual(auth.verifyAndRefreshSession(desktopVal), { valid: true });
+		assert.equal(touches, 0);
+		assert.equal(lastSeenWrites, 1);
+		// Second call inside throttle does not write again.
+		now += 10_000;
+		assert.deepEqual(auth.verifyAndRefreshSession(desktopVal), { valid: true });
+		assert.equal(lastSeenWrites, 1);
+		// When touch() fires past half lifetime, it updates lastSeenAt in the same atomic write (no recordLastSeen double-write).
+		now += SESSION_REFRESH_THRESHOLD_MS + 1000;
+		const renewed = auth.verifyAndRefreshSession(desktopVal);
+		assert.ok(renewed.refreshedCookie);
+		assert.equal(touches, 1);
+		assert.equal(lastSeenWrites, 1);
+		const renewedDesktopCookie = `${SESSION_COOKIE}=${renewed.refreshedCookie}`;
+
+		// Phone session created via HTTP /signin captures UA label.
+		await withServer(async (h) => {
+			const host = new URL(h.web.url).host;
+			const phoneToken = h.auth.issueSigninToken();
+			const phoneSignIn = await httpRequest(`${h.web.url}/signin?token=${phoneToken}`, "GET", {
+				Host: host,
+				"User-Agent":
+					"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+			});
+			assert.equal(phoneSignIn.status, 200);
+			const phoneCookie = (phoneSignIn.headers["set-cookie"]?.[0] ?? "").split(";")[0] as string;
+			const listRes = await h.get("/api/sessions");
+			assert.equal(listRes.status, 200);
+			assert.equal(listRes.headers["cache-control"], "no-store");
+			const sessions = listRes.json.sessions as {
+				id: string;
+				label: string;
+				current: boolean;
+				lastSeenAt: number;
+			}[];
+			assert.equal(sessions.length, 2);
+			const phone = sessions.find((s) => s.label === "Safari on iPhone");
+			const current = sessions.find((s) => s.current);
+			assert.ok(phone);
+			assert.ok(current);
+			assert.equal(phone.current, false);
+			assert.notEqual(phone.id, current.id);
+
+			// Guards on DELETE /api/sessions/:id.
+			assert.equal(
+				(await h.request("DELETE", `/api/sessions/${phone.id}`, { cookie: false, body: {} }))
+					.status,
+				401,
+			);
+			assert.equal(
+				(
+					await h.request("DELETE", `/api/sessions/${phone.id}`, {
+						body: {},
+						headers: { Origin: "http://evil.example" },
+					})
+				).status,
+				403,
+			);
+			assert.equal(
+				(
+					await h.request("DELETE", `/api/sessions/${phone.id}`, {
+						body: {},
+						headers: { "Content-Type": "text/plain" },
+					})
+				).status,
+				415,
+			);
+			assert.equal((await h.request("DELETE", "/api/sessions/bad-id", { body: {} })).status, 404);
+			assert.equal(
+				(await h.request("DELETE", `/api/sessions/${"f".repeat(64)}`, { body: {} })).status,
+				404,
+			);
+			assert.equal(
+				(await h.request("DELETE", "/api/sessions/revoke-all", { body: {} })).status,
+				405,
+			);
+			assert.equal((await h.request("GET", `/api/sessions/${phone.id}`)).status, 405);
+			assert.equal(
+				(await h.request("POST", `/api/sessions/${phone.id}`, { body: {} })).status,
+				405,
+			);
+
+			// TOCTOU: if caller's session is revoked while the DELETE body is still arriving, fail closed (401) and keep target live.
+			const toctouStatus = await new Promise<number>((resolve, reject) => {
+				const parsedUrl = new URL(h.web.url);
+				const req = httpReq(
+					{
+						hostname: parsedUrl.hostname,
+						port: parsedUrl.port,
+						path: `/api/sessions/${phone.id}`,
+						method: "DELETE",
+						headers: {
+							Host: host,
+							Origin: h.web.url,
+							Cookie: h.cookie,
+							"Content-Type": "application/json",
+							"Transfer-Encoding": "chunked",
+						},
+					},
+					(res) => {
+						res.resume();
+						res.on("end", () => resolve(res.statusCode ?? 0));
+					},
+				);
+				req.on("error", reject);
+				req.write("{");
+				setTimeout(() => {
+					h.auth.revokeSessionById(current.id);
+					req.end("}");
+				}, 30);
+			});
+			assert.equal(toctouStatus, 401);
+			assert.equal((await h.request("GET", "/api/bots", { cookie: phoneCookie })).status, 200);
+			// Restore a fresh caller session for the remaining checks in this block.
+			const freshCaller = h.auth.createSession(SESSION_TTL_MS, { label: "Chrome on macOS" });
+			const freshCallerId = h.auth.sessionIdOf(freshCaller) as string;
+			const freshCookie = `${SESSION_COOKIE}=${freshCaller}`;
+
+			// Revoke phone only: phone cookie immediately gets 401; caller stays 200.
+			const delPhone = await h.request("DELETE", `/api/sessions/${phone.id}`, {
+				cookie: freshCookie,
+				body: {},
+			});
+			assert.equal(delPhone.status, 200);
+			assert.deepEqual(delPhone.json, { ok: true, signedOut: false });
+			assert.equal(delPhone.headers["set-cookie"], undefined);
+			assert.equal((await h.request("GET", "/api/bots", { cookie: phoneCookie })).status, 401);
+			assert.equal((await h.request("GET", "/api/bots", { cookie: freshCookie })).status, 200);
+
+			// Revoking current session returns signedOut: true and clears cookie.
+			const delSelf = await h.request("DELETE", `/api/sessions/${freshCallerId}`, {
+				cookie: freshCookie,
+				body: {},
+			});
+			assert.equal(delSelf.status, 200);
+			assert.deepEqual(delSelf.json, { ok: true, signedOut: true });
+			assert.match(delSelf.headers["set-cookie"]?.[0] ?? "", /Max-Age=0/);
+			assert.equal((await h.request("GET", "/api/bots", { cookie: freshCookie })).status, 401);
+		});
+
+		// Reopening store preserves the revocation & label across restart.
+		const reopened = new Auth(Buffer.alloc(32, 3), new SessionStore(dir), () => now);
+		assert.equal(
+			reopened.verifySession(renewedDesktopCookie.slice(`${SESSION_COOKIE}=`.length)),
+			true,
+		);
+		assert.equal(reopened.listSessions(undefined)[0]?.label, "Chrome on macOS");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

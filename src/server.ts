@@ -232,7 +232,7 @@ export async function main({
 		});
 		const syncRunningServer = (reply?: SecureAccessReply): void => {
 			if (shuttingDown || !web) return;
-			const secureUrl = reply?.state === "on" ? reply.address : undefined;
+			const secureUrl = config.externalUrl ?? (reply?.state === "on" ? reply.address : undefined);
 			writeRunningServer(bot.stateDir, {
 				url: web.url,
 				pid: process.pid,

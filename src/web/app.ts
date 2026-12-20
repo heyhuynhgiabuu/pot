@@ -82,6 +82,7 @@ import {
 	extractSigninToken,
 	SESSION_COOKIE,
 	sessionCookieHeader,
+	sessionLabelFromUserAgent,
 } from "./auth.ts";
 import { getAvatarApi, putAvatarApi } from "./avatar-api.ts";
 import {
@@ -411,6 +412,43 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 				auth.revokeAll();
 				const secure = secureCookie(req, hostnameOf(req.headers.host ?? "") ?? "");
 				sendJson(res, 200, { ok: true }, { "Set-Cookie": clearSessionCookieHeader({ secure }) });
+				return Promise.resolve(undefined);
+			},
+		},
+		{
+			method: "GET",
+			pattern: /^\/api\/sessions$/,
+			handler: ({ req, res }) => {
+				sendJson(res, 200, {
+					sessions: auth.listSessions(cookieValue(req.headers.cookie, SESSION_COOKIE)),
+				});
+				return Promise.resolve(undefined);
+			},
+		},
+		{
+			method: "DELETE",
+			pattern: /^\/api\/sessions\/([0-9a-f]{64})$/,
+			handler: ({ req, res, params }) => {
+				const id = params[0] as string;
+				const currentId = auth.sessionIdOf(cookieValue(req.headers.cookie, SESSION_COOKIE));
+				if (!currentId) {
+					throw new HttpError(
+						401,
+						"not signed in: open the one-time sign-in URL printed at server start",
+					);
+				}
+				if (!auth.revokeSessionById(id)) throw new HttpError(404, "session not found");
+				if (id === currentId) {
+					const secure = secureCookie(req, hostnameOf(req.headers.host ?? "") ?? "");
+					sendJson(
+						res,
+						200,
+						{ ok: true, signedOut: true },
+						{ "Set-Cookie": clearSessionCookieHeader({ secure }) },
+					);
+				} else {
+					sendJson(res, 200, { ok: true, signedOut: false });
+				}
 				return Promise.resolve(undefined);
 			},
 		},
@@ -1583,7 +1621,10 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			} else {
 				throw new HttpError(405, "method not allowed", { Allow: "GET, POST" });
 			}
-			const session = token && token.length <= 200 ? auth.signIn(token) : undefined;
+			const session =
+				token && token.length <= 200
+					? auth.signIn(token, { label: sessionLabelFromUserAgent(req.headers["user-agent"]) })
+					: undefined;
 			if (session === undefined) {
 				res.writeHead(401, {
 					"Content-Type": "text/html; charset=utf-8",
@@ -1610,6 +1651,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 
 		const skipSessionRefresh =
 			pathname === "/api/sessions/revoke-all" ||
+			(method === "DELETE" && /^\/api\/sessions\/[0-9a-f]{64}$/.test(pathname)) ||
 			/^\/api\/(?:bots\/[^/]+\/(?:stream|browser\/stream)|rooms\/[^/]+\/stream)$/.test(pathname);
 		const cookie = cookieValue(req.headers.cookie, SESSION_COOKIE);
 		const verified = skipSessionRefresh

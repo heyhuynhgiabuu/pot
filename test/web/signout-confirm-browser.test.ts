@@ -123,3 +123,143 @@ test("Sign out everywhere asks first: a native modal with Cancel focused; Cancel
 		if (cleanupWarning) t.diagnostic(cleanupWarning);
 	}
 });
+
+const devicesEntry = `
+import { createElement } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { AccountGroup } from "./web/src/AccountGroup.tsx";
+
+const out = [];
+const note = (value) => out.push(value);
+const wait = async (predicate) => {
+	for (let i = 0; i < 100; i++) {
+		if (predicate()) return true;
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	return false;
+};
+let listCalls = 0;
+let deleteCalls = 0;
+let listBehavior = "error";
+let deleteBehavior = "ok";
+let unauthorizedCount = 0;
+let releaseDelete;
+
+const mkSessions = (extra = []) => [
+	{ id: "a".repeat(64), label: "Chrome on macOS", createdAt: Date.now() - 1000, lastSeenAt: Date.now() - 1000, expiresAt: Date.now() + 86400000, current: true },
+	{ id: "b".repeat(64), label: "Safari on iPhone", createdAt: Date.now() - 2000, lastSeenAt: Date.now() - 2000, expiresAt: Date.now() + 86400000, current: false },
+	...extra,
+];
+
+window.fetch = (url, init = {}) => {
+	const pathname = new URL(String(url), location.href).pathname;
+	if (pathname === "/api/sessions" && (!init.method || init.method === "GET")) {
+		listCalls += 1;
+		if (listBehavior === "error") return Promise.resolve(Response.json({ error: "boom" }, { status: 500 }));
+		if (listBehavior === "401") return Promise.resolve(Response.json({ error: "not signed in" }, { status: 401 }));
+		if (listBehavior === "ok-two") return Promise.resolve(Response.json({ sessions: mkSessions([{ id: "c".repeat(64), label: "Pot for macOS", createdAt: Date.now() - 3000, lastSeenAt: Date.now() - 3000, expiresAt: Date.now() + 86400000, current: false }]) }));
+		return Promise.resolve(Response.json({ sessions: mkSessions() }));
+	}
+	if (pathname.startsWith("/api/sessions/") && init.method === "DELETE") {
+		deleteCalls += 1;
+		if (deleteBehavior === "hold") return new Promise((resolve) => { releaseDelete = () => resolve(Response.json({ ok: true, signedOut: false })); });
+		if (deleteBehavior === "404") return Promise.resolve(Response.json({ error: "session not found" }, { status: 404 }));
+		if (deleteBehavior === "401") return Promise.resolve(Response.json({ error: "not signed in" }, { status: 401 }));
+		return Promise.resolve(Response.json({ ok: true, signedOut: false }));
+	}
+	return Promise.resolve(Response.json({ error: "unexpected" }, { status: 500 }));
+};
+
+void (async () => {
+	try {
+		const container = document.querySelector("#root");
+		let root = createRoot(container);
+		const render = () => flushSync(() => root.render(createElement(AccountGroup, { onSignOutEverywhere: async () => undefined, onUnauthorized: () => { unauthorizedCount += 1; } })));
+		render();
+		// 1. Load error + Retry recovers.
+		note("loadErr=" + (await wait(() => /Could not load signed-in devices/.test(document.body.textContent ?? ""))));
+		listBehavior = "ok-two";
+		[...document.querySelectorAll("button")].find((b) => b.textContent === "Retry").click();
+		note("retried=" + (await wait(() => listCalls === 2 && /Safari on iPhone/.test(document.body.textContent ?? "") && /Pot for macOS/.test(document.body.textContent ?? ""))));
+		const iphoneBtn = document.querySelector('button[aria-label="Sign out Safari on iPhone"]');
+		const macBtn = document.querySelector('button[aria-label="Sign out Pot for macOS"]');
+		note("ariaOk=" + Boolean(iphoneBtn && macBtn));
+		// 2. Synchronous double-click fires only one DELETE.
+		deleteBehavior = "hold";
+		iphoneBtn.click();
+		macBtn.click();
+		await wait(() => deleteCalls >= 1);
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		note("singleDelete=" + (deleteCalls === 1));
+		releaseDelete();
+		note("rowRemoved=" + (await wait(() => !/Safari on iPhone/.test(document.body.textContent ?? ""))));
+		// 3. 404 removes stale row silently without revoke error.
+		deleteBehavior = "404";
+		document.querySelector('button[aria-label="Sign out Pot for macOS"]').click();
+		note("404Removed=" + (await wait(() => !/Pot for macOS/.test(document.body.textContent ?? "") && !/Could not sign out that device/.test(document.body.textContent ?? ""))));
+		// 4. 401 on DELETE triggers onUnauthorized immediately (UnauthorizedError).
+		flushSync(() => root.unmount());
+		root = createRoot(container);
+		listBehavior = "ok";
+		deleteBehavior = "401";
+		render();
+		await wait(() => Boolean(document.querySelector('button[aria-label="Sign out Safari on iPhone"]')));
+		document.querySelector('button[aria-label="Sign out Safari on iPhone"]').click();
+		note("del401=" + (await wait(() => unauthorizedCount === 1)));
+		// 5. 401 on GET /api/sessions triggers onUnauthorized immediately (UnauthorizedError).
+		flushSync(() => root.unmount());
+		root = createRoot(container);
+		listBehavior = "401";
+		render();
+		note("get401=" + (await wait(() => unauthorizedCount === 2)));
+		flushSync(() => root.unmount());
+	} catch (error) {
+		note("ERROR " + String(error?.stack ?? error).slice(0, 300));
+	}
+	document.body.dataset.report = out.join(" | ");
+})();
+`;
+
+test("SignedInDevices handles load error/retry, aria-labels, double-click guard, 404 prune, and 401 UnauthorizedError", async (t) => {
+	const chrome = findChromeOrSkip(t);
+	if (chrome === undefined) return;
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-devices-dom-"));
+	try {
+		await build({
+			stdin: { contents: devicesEntry, resolveDir: root, loader: "ts" },
+			bundle: true,
+			jsx: "automatic",
+			outfile: path.join(dir, "fixture.js"),
+		});
+		const page = path.join(dir, "index.html");
+		writeFileSync(
+			page,
+			'<!doctype html><title>Devices fixture</title><div id="root"></div><script defer src="fixture.js"></script>',
+		);
+		const stdout = await dumpDom({
+			chrome,
+			url: pathToFileURL(page).href,
+			workDir: dir,
+			readyPattern: /data-report="[^"]*"/,
+			extraArgs: ["--virtual-time-budget=8000"],
+			diagnostic: (message) => t.diagnostic(message),
+		});
+		const report = (stdout.match(/data-report="([^"]*)"/)?.[1] ?? "")
+			.replaceAll("&#x27;", "'")
+			.replaceAll("&quot;", '"');
+		t.diagnostic(`page: ${report}`);
+		assert.ok(!report.includes("ERROR"), "the page script ran to its end");
+		assert.match(report, /loadErr=true/);
+		assert.match(report, /retried=true/);
+		assert.match(report, /ariaOk=true/);
+		assert.match(report, /singleDelete=true/);
+		assert.match(report, /rowRemoved=true/);
+		assert.match(report, /404Removed=true/);
+		assert.match(report, /del401=true/);
+		assert.match(report, /get401=true/);
+	} finally {
+		const cleanupWarning = await removeTempDir(dir);
+		if (cleanupWarning) t.diagnostic(cleanupWarning);
+	}
+});
