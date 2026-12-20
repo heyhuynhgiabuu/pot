@@ -18,10 +18,11 @@ import type {
 	Extension,
 	HookApi,
 	ToolHookCall,
+	ToolNamespace,
 	ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { defineExtension, defineTool, hook, section, ToolTask } from "@earendil-works/pi-durable";
-import { mcpNamespace, normalizeMcpInputSchema } from "@earendil-works/pi-mcp";
+import { mcpNamespace } from "@earendil-works/pi-mcp";
 import type {
 	AppPackAuth,
 	HttpDeclarativeAppPackManifest,
@@ -35,6 +36,7 @@ import {
 	type ConnectorToolMode,
 	connectorExtensionName,
 	connectorToolName,
+	normalizeConnectorToolSchema,
 } from "./connectors-store.ts";
 import { type DnsResolver, guardedRequest, SsrfError, type WebFetchFn } from "./web.ts";
 
@@ -540,15 +542,22 @@ export function buildDeclarativeAppExtension(
 	const { slug, serverName, connector, pack, appPacks } = options;
 	const manifest = pack.manifest;
 
+	const namespace: ToolNamespace = {
+		name: mcpNamespace(serverName),
+		description: `Tools of the ${serverName} app pack.`,
+	};
+
 	const tools: ToolRegistration[] = manifest.tools.flatMap((tool) => {
 		const mode = connector.tools[tool.name];
 		if (mode === undefined || mode === "off") return [];
+		const { parameters, callers } = normalizeConnectorToolSchema(tool.inputSchema);
 		return [
 			defineTool({
 				name: connectorToolName(serverName, tool.name),
 				description: declarativeToolDescription(tool, mode),
-				parameters: normalizeMcpInputSchema(tool.inputSchema),
-				callers: ["tools"],
+				parameters,
+				namespace,
+				callers,
 				...(mode === "read" && tool.request.method === "GET" ? { replay: "safe" as const } : {}),
 				execute: async (rawArgs) => {
 					// Fail closed if a custom pack was modified or revoked on disk after load.
@@ -639,10 +648,8 @@ export function buildDeclarativeAppExtension(
 
 	return defineExtension({
 		name: connectorExtensionName(serverName, slug),
-		namespace: {
-			name: mcpNamespace(serverName),
-			description: `Tools of the ${serverName} app pack.`,
-		},
+		namespace,
+		namespaces: [namespace],
 		tools,
 		hooks: [hook(ToolTask, { beforeTool: options.gateHook })],
 		...(skillText !== undefined

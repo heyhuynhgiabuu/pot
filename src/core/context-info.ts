@@ -28,6 +28,15 @@ const ctx = BACKGROUND_CONTEXT;
 /** Plain error sentence shown when a compaction fails; raw error details stay in server logs. */
 export const COMPACTION_ERROR_TEXT = "Couldn't summarize right now. Try again in a moment.";
 
+/**
+ * Default compaction override for Pot bots (`HarnessSettings.compaction`, `pi-durable/dist/harness/types.d.ts:648-650`).
+ * Keeps `reserveTokens` at 32,768 (26,214 summary+thinking token cap vs pi-durable's 13,107 default) so long-lived
+ * always-on bots avoid compaction death spirals, while preserving `keepRecentTokens` (20,000) and `backgroundTokens`.
+ */
+export const DEFAULT_BOT_COMPACTION: CompactionSettings = {
+	reserveTokens: 32_768,
+};
+
 /** Conversation document recording the latest manual compaction request for idempotent replay. */
 export const CompactRequestDoc = defineDoc<{
 	requestId?: string;
@@ -83,20 +92,21 @@ function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
 	return run;
 }
 
-/** Resolve effective compaction policy: `DEFAULT_COMPACTION_POLICY` overlaid by conversation and model overrides. */
+/** Resolve effective compaction policy: `DEFAULT_COMPACTION_POLICY` + `DEFAULT_BOT_COMPACTION` overlaid by conversation and model overrides. */
 export function resolveCompactionPolicy(
 	model: ModelRef | undefined,
 	override: CompactionSettings | undefined,
 ): CompactionPolicy {
 	const modelKey = model ? `${model.provider}/${model.modelId}` : undefined;
 	const perModel = modelKey ? override?.modelOverrides?.[modelKey] : undefined;
+	const defaultReserve =
+		DEFAULT_BOT_COMPACTION.reserveTokens ?? DEFAULT_COMPACTION_POLICY.reserveTokens;
 	return {
 		enabled:
 			override?.enabled === false
 				? false
 				: (perModel?.enabled ?? override?.enabled ?? DEFAULT_COMPACTION_POLICY.enabled),
-		reserveTokens:
-			perModel?.reserveTokens ?? override?.reserveTokens ?? DEFAULT_COMPACTION_POLICY.reserveTokens,
+		reserveTokens: perModel?.reserveTokens ?? override?.reserveTokens ?? defaultReserve,
 		keepRecentTokens:
 			perModel?.keepRecentTokens ??
 			override?.keepRecentTokens ??

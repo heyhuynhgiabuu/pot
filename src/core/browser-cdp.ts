@@ -9,12 +9,14 @@ import {
 	chmodSync,
 	closeSync,
 	constants,
+	type Dirent,
 	existsSync,
 	fstatSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	openSync,
+	readdirSync,
 	readSync,
 	realpathSync,
 	rmSync,
@@ -599,6 +601,49 @@ function parseElementMeta(value: Partial<BrowserElementMeta> | undefined): Brows
 }
 
 /** Create the lazy Raw-CDP browser engine backed by system Chrome/Chromium and the in-process SSRF proxy. */
+const ORPHAN_CHROME_PROFILE_RE = /^pibot-chrome-(\d+)-/;
+
+function defaultIsPidAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code !== "ESRCH";
+	}
+}
+
+/**
+ * Remove leaked `pibot-chrome-<pid>-*` temp profile dirs left behind by crashed (`SIGKILL`/OOM) Pot processes.
+ * Skips the current PID and any live PID (including `EPERM`) so parallel test workers or sibling instances are never touched.
+ */
+export function cleanupOrphanChromeProfiles(
+	tmpDir: string = os.tmpdir(),
+	isPidAlive: (pid: number) => boolean = defaultIsPidAlive,
+): number {
+	let entries: Dirent[];
+	try {
+		entries = readdirSync(tmpDir, { withFileTypes: true });
+	} catch {
+		return 0;
+	}
+	let removed = 0;
+	for (const entry of entries) {
+		if (!entry.isDirectory()) continue;
+		const match = ORPHAN_CHROME_PROFILE_RE.exec(entry.name);
+		if (!match) continue;
+		const pid = Number(match[1]);
+		if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+		if (isPidAlive(pid)) continue;
+		try {
+			rmSync(path.join(tmpDir, entry.name), { recursive: true, force: true });
+			removed += 1;
+		} catch {
+			// best-effort cleanup
+		}
+	}
+	return removed;
+}
+
 export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserEngine {
 	const maxContexts = options.maxContexts ?? DEFAULT_MAX_CONTEXTS;
 	const maxTabsPerBot = options.maxTabsPerBot ?? DEFAULT_MAX_TABS_PER_BOT;
@@ -945,19 +990,24 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 		rmSync(current.profileDir, { recursive: true, force: true });
 	};
 
+	let cleanedOrphans = false;
 	const ensureChrome = async (): Promise<RunningChrome> => {
 		clearIdleTimer();
 		if (running && running.child.exitCode === null) return running;
 		if (launching) return launching;
 
 		launching = (async () => {
+			if (!cleanedOrphans) {
+				cleanedOrphans = true;
+				cleanupOrphanChromeProfiles();
+			}
 			const chromeBin = findBrowserChrome(options.chromePath);
 			if (!chromeBin) throw new ChromeNotFoundError();
 			const proxy = await startBrowserProxy({
 				...(options.resolveDns ? { resolveDns: options.resolveDns } : {}),
 				...options.proxyOptions,
 			});
-			const profileDir = mkdtempSync(path.join(os.tmpdir(), "pibot-chrome-"));
+			const profileDir = mkdtempSync(path.join(os.tmpdir(), `pibot-chrome-${process.pid}-`));
 			const args = [
 				"--remote-debugging-pipe",
 				"--headless=new",

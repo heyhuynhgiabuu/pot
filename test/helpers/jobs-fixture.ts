@@ -56,6 +56,10 @@ export async function jobFixture(
 				execute: async (_args, _api, context) => {
 					calls++;
 					await new Promise<void>((resolve, reject) => {
+						if (context.abortSignal?.aborted) {
+							reject(new Error("gate aborted"));
+							return;
+						}
 						const aborted = () => {
 							context.abortSignal?.removeEventListener("abort", aborted);
 							reject(new Error("gate aborted"));

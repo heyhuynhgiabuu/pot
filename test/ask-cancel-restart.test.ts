@@ -137,7 +137,7 @@ function failingTeamExtension(onAbort?: () => void) {
 
 test("openBotHarness calls team.revive() after connectors.restore() and harness.resume()", () => {
 	const source = readFileSync(path.join(import.meta.dirname, "../src/core/harness.ts"), "utf8");
-	const restoreIdx = source.indexOf("await connectors.restore();");
+	const restoreIdx = source.indexOf("await connectors.restore(");
 	const resumeIdx = source.indexOf("harness.resume();");
 	const jobsReviveIdx = source.indexOf("await jobs.revive();");
 	const teamReviveIdx = source.indexOf("await team.revive();");

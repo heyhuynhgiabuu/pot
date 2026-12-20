@@ -10,7 +10,13 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, Usage as PiUsage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { CompactionEntry, defineExtension, GenerationTask, hook } from "@earendil-works/pi-durable";
+import {
+	CompactionEntry,
+	configure,
+	defineExtension,
+	GenerationTask,
+	hook,
+} from "@earendil-works/pi-durable";
 import { fileCredentialStore } from "../src/core/credentials.ts";
 import { openBotHarness } from "../src/core/harness.ts";
 import { createBotModels } from "../src/core/models.ts";
@@ -105,6 +111,12 @@ async function openPricedBot(
 		sandbox: false,
 		now: () => SAT_10,
 		extraExtensions: [pricing],
+		beforeResume: async (opened) => {
+			await opened.harness.commit(
+				(tx) => configure(tx, opened.root.id, { compaction: { enabled: false } }),
+				ctx,
+			);
+		},
 	});
 }
 

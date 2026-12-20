@@ -49,6 +49,7 @@ import {
 	ROUTINE_AUTO_DENIED_NOTE,
 } from "./approvals.ts";
 import { botForConversation, botForConversationInTx, configureBotChild, listBots } from "./bots.ts";
+import { compactTaskApiCatalog } from "./connectors.ts";
 import {
 	hideJobTools,
 	type Job,
@@ -253,11 +254,24 @@ export function createJobs(options: JobsOptions) {
 					? ` The previous run's output is available as read-only input at ${output.previous}.`
 					: "";
 				const folder = output ? ` Your working directory is ${output.cwd}.${previous}` : "";
+				let apiHint = "";
+				if (job.kind === "routine" || job.kind === "delegated") {
+					try {
+						const conv = await harness.conversation(child.id, context);
+						const agent = conv ? await conv.agent(context) : undefined;
+						const catalog = agent ? compactTaskApiCatalog(agent) : undefined;
+						if (catalog) {
+							apiHint = `\n\nAvailable connector APIs (call via codemode):\n${catalog}`;
+						}
+					} catch {
+						// Best-effort discovery hint; never block job dispatch if agent snapshot is unavailable.
+					}
+				}
 				await runtime.commit(async (tx) => {
 					const submission = await child.admit(tx, {
 						type: "input",
 						requestId: `job:${job.id}:step:0`,
-						content: `Complete this job in your own workspace.${folder} End with a concise final summary of what you did and any evidence.\n\n${job.prompt}`,
+						content: `Complete this job in your own workspace.${folder} End with a concise final summary of what you did and any evidence.${apiHint}\n\n${job.prompt}`,
 					});
 					if (output) (await tx.doc(AgentDoc, child.id)).cwd = output.cwd;
 					return {
