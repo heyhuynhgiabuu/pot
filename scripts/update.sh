@@ -60,6 +60,11 @@ fi
 NEW_FULL=$(git rev-parse HEAD)
 NEW_SHORT=$(git rev-parse --short HEAD)
 
+if ! sh "$REPO_ROOT/scripts/check-node.sh"; then
+	echo "Upgrade Node.js and re-run sh scripts/update.sh (or pot update) to finish installing dependencies and rebuilding the UI." >&2
+	exit 1
+fi
+
 echo "Reinstalling dependencies (npm ci --ignore-scripts)..."
 npm ci --ignore-scripts
 

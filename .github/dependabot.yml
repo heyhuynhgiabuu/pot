@@ -10,7 +10,7 @@
 # majors too, and gondolin is a group of one where nothing can hide. typescript majors are ignored outright because
 # scripts/check-imports.ts uses the compiler's JS API, which the native TypeScript does not ship — a bump is a
 # migration project, not a version bump. @types/node majors are ignored because the types must stay on the runtime
-# line (engines >=24). The cooldown keeps a release off the menu for its first days: most supply-chain
+# line (engines >=24.24.0 <25 || >=26.15.1; keep @types/node on 24 so Node 26-only APIs cannot break Node 24). The cooldown keeps a release off the menu for its first days: most supply-chain
 # attacks are caught within them; security updates are exempt by dependabot's own rule.
 version: 2
 updates:

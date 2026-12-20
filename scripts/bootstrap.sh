@@ -1,5 +1,5 @@
 #!/bin/sh
-# Standalone one-command installer for Pot / pi-bot (M11): checks git + Node >=24 + npm,
+# Standalone one-command installer for Pot / pi-bot (M11): checks git + Node >=24.24.0 <25 || >=26.15.1 + npm,
 # clones (or fast-forward updates) into PI_BOT_HOME, runs scripts/install.sh, and installs
 # a user-local `pot` launcher shim without sudo or system package installs.
 set -eu
@@ -64,7 +64,7 @@ linux_family() {
 
 print_prereq_hint() {
 	os_name=$(uname -s 2>/dev/null || echo "unknown")
-	echo "To install the required tools (git and Node.js 24+):" >&2
+	echo "To install the required tools (git and Node.js 24.24.0+ or 26.15.1+):" >&2
 	case "$os_name" in
 		Darwin)
 			echo "  brew install git node" >&2
@@ -73,18 +73,18 @@ print_prereq_hint() {
 			case "$(linux_family)" in
 				debian)
 					echo "  sudo apt-get update && sudo apt-get install -y git nodejs npm" >&2
-					echo "  (If your distribution ships Node older than 24, install Node 24 from https://nodejs.org/ or NodeSource.)" >&2
+					echo "  (If your distribution ships an older Node, install Node.js 24.24.0+ or 26.15.1+ from https://nodejs.org/ or NodeSource.)" >&2
 					;;
 				fedora)
 					echo "  sudo dnf install -y git nodejs npm" >&2
 					;;
 				*)
-					echo "  Install git and Node.js 24+ from your package manager or https://nodejs.org/" >&2
+					echo "  Install git and Node.js 24.24.0+ or 26.15.1+ from your package manager or https://nodejs.org/" >&2
 					;;
 			esac
 			;;
 		*)
-			echo "  Install git and Node.js 24+ from https://nodejs.org/" >&2
+			echo "  Install git and Node.js 24.24.0+ or 26.15.1+ from https://nodejs.org/" >&2
 			;;
 	esac
 }
@@ -96,17 +96,27 @@ if ! command -v git >/dev/null 2>&1; then
 fi
 
 if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-	echo "Error: Node.js 24+ and npm are required." >&2
+	echo "Error: Node.js 24.24.0+ or 26.15.1+ and npm are required." >&2
 	print_prereq_hint
 	exit 1
 fi
 
-# ES5 Node >= 24 check so older Node prints a clear message instead of a syntax error.
+# ES5 Node >=24.24.0 <25 || >=26.15.1 check so older Node prints a clear message instead of a syntax error.
 if ! node -e '
-var m = /^v?(\d+)/.exec(process.versions.node || "");
-var major = m ? Number(m[1]) : 0;
-if (major < 24) {
-  console.error("Error: Node.js v" + process.versions.node + " is not supported. Pot requires Node.js >= 24.");
+var raw = String(process.versions.node || "").trim();
+var m = /^v?(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(raw);
+if (!m) {
+  console.error("Error: Could not parse Node.js version " + raw + ".");
+  process.exit(1);
+}
+var maj = Number(m[1]);
+var min = Number(m[2]);
+var pat = Number(m[3]);
+var ok24 = maj === 24 && min >= 24;
+var ok26 = maj > 26 || (maj === 26 && (min > 15 || (min === 15 && pat >= 1)));
+if (!ok24 && !ok26) {
+  var shown = raw.charAt(0) === "v" ? raw : "v" + raw;
+  console.error("Error: Node.js " + shown + " is not supported. Pot requires Node.js >=24.24.0 <25 || >=26.15.1.");
   process.exit(1);
 }
 '; then

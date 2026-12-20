@@ -29,7 +29,7 @@ sh scripts/update.sh    # pull fast-forward updates, reinstall deps, rebuild UI
 
 What `scripts/install.sh` does:
 
-- Checks that `node` (matching `package.json` `engines.node`, `>= 24`) and `npm` are available.
+- Checks that `node` (matching `package.json` `engines.node`, `>=24.24.0 <25 || >=26.15.1`) and `npm` are available.
 - Runs `node src/sandbox/preflight-cli.ts`, using the same host/sandbox checks the server uses (`src/sandbox/preflight.ts`): supported OS/arch (`darwin-arm64`, `linux-x64`, `linux-arm64`), `PI_BOT_SANDBOX_VMM` (`krun` or `qemu`; unset, Linux x64 without read-write `/dev/kvm` picks `qemu`), Linux `glibc >= 2.36` and read-write `/dev/kvm` for `krun`, or `QEMU >= 7.2` (`qemu-system-x86_64` / `qemu-system-aarch64`) for `qemu` (skipped with a warning when `PI_BOT_SANDBOX=off`).
 - Runs `npm ci --ignore-scripts` and `npm run build:ui`.
 - Ensures the ~330 MB Gondolin guest VM image is present in `~/.cache/gondolin/images/` (via `node src/sandbox/ensure-guest-assets.ts`, which calls `@earendil-works/gondolin`'s `ensureGuestAssets()` and skips when the image is already cached or present in `GONDOLIN_GUEST_DIR`, or `PI_BOT_SANDBOX=off`; an incomplete `GONDOLIN_GUEST_DIR` fails, it never downloads there). The server requires this guest image at startup (`assertSandboxSupported()` refuses to start if `hasGuestAssets()` is false).
@@ -804,7 +804,7 @@ these fields for you to confirm and save in settings; it cannot save them itself
 
 ## Develop
 
-Use Node.js 24+ (the version used in CI).
+Use Node.js `>=24.24.0 <25` or `>=26.15.1` (the LTS lines tested in CI).
 
 ```sh
 npm ci --ignore-scripts

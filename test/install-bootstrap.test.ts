@@ -32,6 +32,7 @@ test("all shell scripts pass POSIX sh syntax check (sh -n)", () => {
 	const res = run("sh", [
 		"-n",
 		"scripts/bootstrap.sh",
+		"scripts/check-node.sh",
 		"scripts/pot.sh",
 		"scripts/install.sh",
 		"scripts/update.sh",
@@ -46,6 +47,155 @@ test("bootstrap.sh --help prints Pot (pi-bot) copy, pot CLI, and PI_BOT_* env va
 	assert.doesNotMatch(res.stdout, /stoa/i);
 	assert.match(res.stdout, /pot/);
 	assert.match(res.stdout, /PI_BOT_HOME/);
+});
+
+test("bootstrap.sh and check-node.sh Node version gates enforce >=24.24.0 <25 || >=26.15.1", () => {
+	const extractGate = (rel: string): string => {
+		const text = readFileSync(path.join(REPO_ROOT, rel), "utf8");
+		const match = /if ! node -e '\n([\s\S]*?)\n'; then/.exec(text);
+		assert.ok(match?.[1], `could not extract embedded node version check from ${rel}`);
+		return match[1];
+	};
+	const runIn = (cwd: string, ver: string, script: string) => {
+		const res = spawnSync(
+			process.execPath,
+			[
+				"-e",
+				`Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(ver)}, configurable: true });\n${script}`,
+			],
+			{ cwd, encoding: "utf8", timeout: 60_000 },
+		);
+		return { code: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+	};
+	const emptyDir = mkdtempSync(path.join(os.tmpdir(), "pibot-node-gate-"));
+	try {
+		const gates = [
+			["scripts/bootstrap.sh", REPO_ROOT, extractGate("scripts/bootstrap.sh")],
+			["scripts/check-node.sh (package.json)", REPO_ROOT, extractGate("scripts/check-node.sh")],
+			["scripts/check-node.sh (fallback)", emptyDir, extractGate("scripts/check-node.sh")],
+		] as const;
+		const rejected = ["22.24.0", "24.22.3", "24.23.9", "v24.23.9", "25.0.0", "26.3.1", "26.15.0"];
+		const unparseable = [
+			"24.24.0-rc.0",
+			"24.24.0-rc.0+build.1",
+			"26.15.1-rc.0",
+			"27.0.0-alpha.0",
+			"24.24.0+",
+			"24.24.0+a..b",
+			"24.24",
+			"27abc",
+			"24.24abc",
+			"abc",
+			"",
+			"NaN.NaN.NaN",
+		];
+		const accepted = [
+			"24.24.0",
+			"v24.24.0",
+			"24.25.0",
+			"24.24.0+build.1",
+			"26.15.1",
+			"26.15.1+build.1",
+			"26.16.0",
+			"27.0.0",
+			"  24.24.0  ",
+		];
+		for (const [name, cwd, script] of gates) {
+			for (const ver of rejected) {
+				const res = runIn(cwd, ver, script);
+				assert.notEqual(res.code, 0, `${name} should reject Node ${ver}`);
+				assert.match(res.stderr, /not supported/, `${name} stderr for Node ${ver}: ${res.stderr}`);
+				if (ver === "v24.23.9") {
+					assert.match(res.stderr, /Node\.js v24\.23\.9 /, `${name} should not print vv prefix`);
+				}
+			}
+			for (const ver of unparseable) {
+				const res = runIn(cwd, ver, script);
+				assert.notEqual(res.code, 0, `${name} should reject malformed/prerelease Node ${ver}`);
+				assert.match(
+					res.stderr,
+					/Could not parse/,
+					`${name} stderr for Node ${ver}: ${res.stderr}`,
+				);
+			}
+			for (const ver of accepted) {
+				const res = runIn(cwd, ver, script);
+				assert.equal(res.code, 0, `${name} should accept Node ${ver}: ${res.stderr}`);
+			}
+		}
+	} finally {
+		rmSync(emptyDir, { recursive: true, force: true });
+	}
+});
+
+test("update.sh re-checks Node.js engines floor after git pull --ff-only and stops before npm ci", () => {
+	const temp = mkdtempSync(path.join(os.tmpdir(), "pibot-update-node-gate-"));
+	try {
+		const seed = path.join(temp, "origin");
+		const checkout = path.join(temp, "checkout");
+		const binDir = path.join(temp, "bin");
+		const npmMarker = path.join(temp, "npm-was-called");
+		mkdirSync(path.join(seed, "scripts"), { recursive: true });
+		mkdirSync(binDir, { recursive: true });
+
+		for (const rel of ["scripts/update.sh", "scripts/check-node.sh"]) {
+			copyFileSync(path.join(REPO_ROOT, rel), path.join(seed, rel));
+		}
+		writeFileSync(
+			path.join(seed, "package.json"),
+			JSON.stringify({ name: "pi-bot-test", engines: { node: ">=24" } }),
+		);
+		const npmStub = path.join(binDir, "npm");
+		writeFileSync(npmStub, `#!/bin/sh\necho called > "${npmMarker}"\nexit 99\n`, { mode: 0o755 });
+
+		const gitEnv = {
+			...process.env,
+			GIT_AUTHOR_NAME: "test",
+			GIT_AUTHOR_EMAIL: "test@example.com",
+			GIT_COMMITTER_NAME: "test",
+			GIT_COMMITTER_EMAIL: "test@example.com",
+		};
+		assert.equal(run("git", ["init", "-b", "main", seed], gitEnv).code, 0);
+		assert.equal(
+			run(
+				"git",
+				["-C", seed, "add", "package.json", "scripts/update.sh", "scripts/check-node.sh"],
+				gitEnv,
+			).code,
+			0,
+		);
+		assert.equal(run("git", ["-C", seed, "commit", "-m", "initial"], gitEnv).code, 0);
+		assert.equal(run("git", ["clone", "--quiet", `file://${seed}`, checkout], gitEnv).code, 0);
+
+		writeFileSync(
+			path.join(seed, "package.json"),
+			JSON.stringify({ name: "pi-bot-test", engines: { node: ">=99.0.0" } }),
+		);
+		assert.equal(run("git", ["-C", seed, "add", "package.json"], gitEnv).code, 0);
+		assert.equal(run("git", ["-C", seed, "commit", "-m", "raise node floor"], gitEnv).code, 0);
+		const expectedHead = run("git", ["-C", seed, "rev-parse", "HEAD"], gitEnv).stdout.trim();
+
+		const res = spawnSync("sh", [path.join(checkout, "scripts/update.sh")], {
+			cwd: checkout,
+			env: { ...gitEnv, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+			encoding: "utf8",
+			timeout: 60_000,
+		});
+		const stdout = res.stdout ?? "";
+		const stderr = res.stderr ?? "";
+		assert.notEqual(res.status ?? 0, 0, `expected update.sh to fail: ${stdout}\n${stderr}`);
+		assert.equal(
+			run("git", ["-C", checkout, "rev-parse", "HEAD"], gitEnv).stdout.trim(),
+			expectedHead,
+		);
+		assert.match(stderr, /not supported/);
+		assert.match(stderr, />=99\.0\.0/);
+		assert.match(stderr, /Upgrade Node\.js and re-run/);
+		assert.doesNotMatch(stdout, /Reinstalling dependencies/);
+		assert.equal(existsSync(npmMarker), false, "npm must not run when Node fails engines.node");
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
+	}
 });
 
 test("bootstrap.sh clones from local repo, installs executable pot shim, supports idempotent re-run, and refuses dirty or non-git dirs", () => {

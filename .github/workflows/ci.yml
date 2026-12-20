@@ -14,17 +14,22 @@ concurrency:
 # `uses:` line because dependabot rewrites both together only there; on its own line above it would silently go stale.
 jobs:
   check-and-build:
-    name: check-and-build (node 24)
+    name: check-and-build (node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24', '26']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # package.json engines: >=24
+      # package.json engines: >=24.24.0 <25 || >=26.15.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: ${{ matrix.node }}
+          check-latest: true
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
@@ -32,17 +37,22 @@ jobs:
       - run: node scripts/ui-budget.ts
 
   test:
-    name: test (node 24)
+    name: test (node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24', '26']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # package.json engines: >=24
+      # package.json engines: >=24.24.0 <25 || >=26.15.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: ${{ matrix.node }}
+          check-latest: true
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm test
@@ -51,15 +61,22 @@ jobs:
   # version, and stopped with SIGTERM (scripts/install-test.ts). No VM and no krun: the install test sets
   # PI_BOT_SANDBOX=off, which is also what skips the ~330 MB guest-image download, so a plain runner can do it.
   install-test:
+    name: install-test (node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24', '26']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # package.json engines: >=24.24.0 <25 || >=26.15.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: ${{ matrix.node }}
+          check-latest: true
           cache: npm
       # The test clones this commit itself and runs the clone's install.sh from scratch, so this job installs nothing
       # beforehand: no `npm ci` here, which would make a broken install.sh look fine.
@@ -73,9 +90,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # package.json engines: >=24.24.0 <25 || >=26.15.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
+          check-latest: true
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build:ui
@@ -115,3 +134,19 @@ jobs:
       - name: reader-place-browser
         if: ${{ !cancelled() }}
         run: node scripts/reader-place-browser.ts
+
+  pot-mac:
+    name: pot-mac (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/pot-mac
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - run: make test
+      - run: ./scripts/build-app.sh
+      - run: codesign --verify --strict --verbose=2 build/Pot.app
