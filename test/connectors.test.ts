@@ -40,7 +40,7 @@ import {
 	createGatedFetch,
 	needsCredentialText,
 } from "../src/core/connector-auth.ts";
-import { argsHash, readConnectorGrants } from "../src/core/connector-grants.ts";
+import { addConnectorGrant, argsHash, readConnectorGrants } from "../src/core/connector-grants.ts";
 import { connectorVaultKey, createConnectorVault } from "../src/core/connector-vault.ts";
 import { KEY_REFUSED_PHRASE, keyRefusedText } from "../src/core/connector-words.ts";
 import {
@@ -141,6 +141,19 @@ function scriptThenAnswer(code: string, answer = "done"): FauxResponseStep[] {
 /** Submit a user message and wait for the run to settle. */
 const say = async (conversation: Conversation, content: string) =>
 	(await conversation.submit({ type: "input", content }, ctx)).wait(ctx);
+
+/** Poll `condition` until true or fail after `timeoutMs`. */
+async function until(
+	condition: () => boolean | Promise<boolean>,
+	timeoutMs = 5000,
+	what = "condition",
+): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!(await condition())) {
+		if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+}
 
 /** The text of every tool result the model saw in `conversation`, newest last, with the diagnostics the engine added. */
 async function toolResults(conversation: Conversation): Promise<string[]> {
@@ -454,7 +467,12 @@ test("the card shows every argument key, cutting each value instead of the whole
 					"blocked",
 				),
 			);
-			await say(alpha, "send it");
+			const sub = await alpha.submit({ type: "input", content: "send it" }, ctx);
+			await until(
+				async () => (await cards(bot, alpha)).some((c) => c.status === "pending"),
+				5000,
+				"pending card",
+			);
 			assert.deepEqual(server.calls, [], "nothing was sent before the approval");
 			const [card] = await cards(bot, alpha);
 			assert.ok(card);
@@ -471,6 +489,8 @@ test("the card shows every argument key, cutting each value instead of the whole
 				approvalRetryText(card).includes(card.pathPreview),
 				"the retry message repeats the card's arguments",
 			);
+			await bot.approvals.cancelFor("alpha", alpha.id);
+			await sub.wait(ctx);
 		} finally {
 			await bot.close().catch(() => {});
 		}
@@ -508,9 +528,14 @@ test("a write call from a script is blocked, raises a card, and one Allow lets e
 			const write = connectorToolName("notes", "append_note");
 			const script = `return await tools.${write}({ key: "a", text: "hello" })`;
 
-			// The first attempt: the server is never touched and the user gets a card.
-			bot.faux.setResponses(scriptThenAnswer(script, "waiting for your OK"));
-			await say(alpha, "append it");
+			// The first attempt parks at `beforeTool`: the server is never touched and the user gets a card.
+			bot.faux.setResponses(scriptThenAnswer(script, "appended"));
+			const sub = await alpha.submit({ type: "input", content: "append it" }, ctx);
+			await until(
+				async () => (await cards(bot, alpha)).some((c) => c.status === "pending"),
+				5000,
+				"pending card",
+			);
 			assert.deepEqual(server.calls, [], "nothing was sent before the approval");
 			const [card] = await cards(bot, alpha);
 			assert.ok(card);
@@ -525,24 +550,11 @@ test("a write call from a script is blocked, raises a card, and one Allow lets e
 			);
 			assert.ok(card.task > 0, "the card names the tool task that raised it");
 			assert.match(card.callId, /\/c\d+$/, "the nested call's id, <codemode call>/<script call>");
-			assert.match(await newestToolText(alpha), /needs the user's approval/);
 
-			// The retry the Allow submits asks the same call again: queue the script for that run first.
-			bot.faux.appendResponses(scriptThenAnswer(script, "appended"));
-
-			// Allow: one grant, keyed by the arguments the card showed, and a retry message.
+			// Allow wakes the parked tool in-place in the same turn without a synthetic retry entry or egress grant.
 			const allowed = await bot.approvals.decide("alpha", alpha.id, card.id, "allow");
 			assert.equal(allowed?.status, "allowed");
 			const dir = egressDirFor(dataDir, "alpha");
-			assert.deepEqual(
-				readConnectorGrants(dir).map((grant) => ({
-					id: grant.id,
-					server: grant.server,
-					tool: grant.tool,
-					argsHash: grant.argsHash,
-				})),
-				[{ id: card.id, server: "notes", tool: "append_note", argsHash: card.argsHash }],
-			);
 			assert.ok(
 				allowed !== undefined && allowed.decidedAt > 0,
 				"the decision records when it was made",
@@ -553,26 +565,30 @@ test("a write call from a script is blocked, raises a card, and one Allow lets e
 				"a tool Allow writes no EGRESS grant: the two matchers live in separate files and can never cross",
 			);
 
-			// The retry run is the message the Allow submitted; wait for it to settle before reading the outcome.
+			await sub.wait(ctx);
 			await alpha.waitForIdle(ctx);
-			const retried = await (
+			const retried = (
 				await alpha.commit(
 					(tx) => tx.scanEntries({ conversationId: alpha.id }, 200, undefined),
 					ctx,
 				)
 			).items.filter((entry) => entry.kind === "pibot.approval-retry");
-			assert.equal(retried.length, 1, "exactly one retry message");
+			assert.equal(retried.length, 0, "parked wake executes in-place with zero synthetic retry");
 			assert.deepEqual(server.calls, [
 				{ name: "append_note", arguments: { key: "a", text: "hello" } },
 			]);
-			assert.deepEqual(readConnectorGrants(dir), [], "the grant is consumed by that one call");
+			assert.deepEqual(readConnectorGrants(dir), [], "no unused connector grant remains");
 
-			// A second identical call asks again: the grant was one-shot.
+			// A second identical call asks again: the Allow was one-shot.
 			bot.faux.setResponses(scriptThenAnswer(script, "waiting again"));
-			await say(alpha, "append it again");
+			const sub2 = await alpha.submit({ type: "input", content: "append it again" }, ctx);
+			await until(async () => (await cards(bot, alpha)).length === 2, 5000, "second pending card");
 			const after = await cards(bot, alpha);
 			assert.equal(after.length, 2, "a fresh card for the fresh call");
+			assert.equal(after[1]?.status, "pending");
 			assert.equal(server.calls.length, 1, "still only the approved call reached the server");
+			await bot.approvals.cancelFor("alpha", alpha.id);
+			await sub2.wait(ctx);
 		} finally {
 			await bot.close().catch(() => {});
 		}
@@ -586,15 +602,24 @@ test("a script that calls the same write 50 times leaves exactly one pending car
 			const { conversation: alpha } = await createBot(bot.harness, { slug: "alpha", role: "A." });
 			await enable(bot, "alpha", [NOTES_CONNECTOR]);
 			const write = connectorToolName("notes", "append_note");
-			// The loop catches each refusal and goes on, as a script retrying would: 50 blocked calls, one call's worth of
-			// arguments, so one card for the user to decide.
-			const script = `for (let i = 0; i < 50; i++) { try { await tools.${write}({ key: "a", text: "hello" }) } catch {} } return "done"`;
+			// Fire 50 concurrent calls via Promise.all so all 50 hit beforeTool and deduplicate into one card.
+			const script = `await Promise.all(Array.from({ length: 50 }, () => tools.${write}({ key: "a", text: "hello" }).catch(() => {}))); return "done"`;
 			bot.faux.setResponses(scriptThenAnswer(script, "done"));
-			await say(alpha, "append it 50 times");
+			const sub = await alpha.submit({ type: "input", content: "append it 50 times" }, ctx);
+			await until(
+				async () =>
+					(await cards(bot, alpha)).some(
+						(card) => card.status === "pending" && (card.parkedSignals?.length ?? 0) === 1,
+					),
+				5000,
+				"one pending card with single parked call",
+			);
 			assert.deepEqual(server.calls, [], "none of the 50 calls reached the server");
 			const pending = (await cards(bot, alpha)).filter((card) => card.status === "pending");
 			assert.equal(pending.length, 1, "the user decides once, not 50 times");
 			assert.equal(pending[0]?.argsHash, argsHash({ key: "a", text: "hello" }));
+			await bot.approvals.cancelFor("alpha", alpha.id);
+			await sub.wait(ctx);
 		} finally {
 			await bot.close().catch(() => {});
 		}
@@ -609,14 +634,34 @@ test("a second message asking for the same call does not raise a second card whi
 			await enable(bot, "alpha", [NOTES_CONNECTOR]);
 			const write = connectorToolName("notes", "append_note");
 			const script = `return await tools.${write}({ key: "a", text: "hello" })`;
-			// Two separate runs (two user messages, so two tool tasks) ask for the identical call.
 			bot.faux.setResponses(scriptThenAnswer(script, "waiting"));
-			await say(alpha, "append it");
-			bot.faux.setResponses(scriptThenAnswer(script, "waiting again"));
-			await say(alpha, "append it again");
+			const sub = await alpha.submit({ type: "input", content: "append it" }, ctx);
+			await until(
+				async () => (await cards(bot, alpha)).some((c) => c.status === "pending"),
+				5000,
+				"first pending card",
+			);
+			const [first] = await cards(bot, alpha);
+			assert.ok(first);
+			const alphaRecord = await botBySlug(bot.harness, "alpha");
+			assert.ok(alphaRecord);
+			// A second independent tool task asking for the identical call while the first waits deduplicates onto it.
+			const second = await bot.approvals.raiseTool({
+				bot: alphaRecord,
+				conversationId: alpha.id,
+				task: first.task + 1,
+				callId: "second-task/c1",
+				server: "notes",
+				tool: "append_note",
+				argsText: first.pathPreview,
+				argsHash: first.argsHash,
+			});
+			assert.equal(second.kind, "duplicate");
 			const pending = (await cards(bot, alpha)).filter((card) => card.status === "pending");
 			assert.equal(pending.length, 1, "the pending card IS the approval both asked for");
 			assert.deepEqual(server.calls, [], "and neither call reached the server");
+			await bot.approvals.cancelFor("alpha", alpha.id);
+			await sub.wait(ctx);
 		} finally {
 			await bot.close().catch(() => {});
 		}
@@ -630,19 +675,26 @@ test("distinct writes stop raising cards past MAX_CARDS_PER_CALL, and the model 
 			const { conversation: alpha } = await createBot(bot.harness, { slug: "alpha", role: "A." });
 			await enable(bot, "alpha", [NOTES_CONNECTOR]);
 			const write = connectorToolName("notes", "append_note");
-			// 20 calls with DIFFERENT arguments: each needs its own approval, but the user is not buried in 20 cards. The
-			// last call is NOT caught, so its block reason is what the script fails with and the model reads it.
+			// Concurrent distinct writes: the first MAX_CARDS_PER_CALL park with cards, while any further call is capped
+			// immediately with the block reason so the script returns what the model reads once the parked calls settle.
 			const calls = Array.from(
 				{ length: MAX_CARDS_PER_CALL + 5 },
-				(_, i) => `try { await tools.${write}({ key: "k${i}", text: "t${i}" }) } catch {}`,
-			).join(" ");
+				(_, i) => `tools.${write}({ key: "k${i}", text: "t${i}" }).catch((e) => String(e))`,
+			);
 			bot.faux.setResponses(
 				scriptThenAnswer(
-					`${calls} return await tools.${write}({ key: "over", text: "x" })`,
+					`const results = await Promise.all([${calls.join(", ")}, tools.${write}({ key: "over", text: "x" }).catch((e) => String(e))]); return results.at(-1);`,
 					"done",
 				),
 			);
-			await say(alpha, "append them");
+			const sub = await alpha.submit({ type: "input", content: "append them" }, ctx);
+			await until(
+				async () =>
+					(await cards(bot, alpha)).filter((card) => card.status === "pending").length ===
+					MAX_CARDS_PER_CALL,
+				5000,
+				"MAX_CARDS_PER_CALL pending cards",
+			);
 			assert.deepEqual(server.calls, [], "none of the calls reached the server");
 			const pending = (await cards(bot, alpha)).filter((card) => card.status === "pending");
 			assert.equal(
@@ -650,6 +702,8 @@ test("distinct writes stop raising cards past MAX_CARDS_PER_CALL, and the model 
 				MAX_CARDS_PER_CALL,
 				"the per-conversation cap applies to connector cards too",
 			);
+			await bot.approvals.cancelFor("alpha", alpha.id);
+			await sub.wait(ctx);
 			assert.match(
 				await newestToolText(alpha),
 				/already waiting for the user/,
@@ -669,30 +723,39 @@ test("a changed argument needs its own card, even while the grant for the first 
 			const { conversation: alpha } = await createBot(bot.harness, { slug: "alpha", role: "A." });
 			await enable(bot, "alpha", [NOTES_CONNECTOR]);
 			const write = connectorToolName("notes", "append_note");
-			bot.faux.setResponses(
-				scriptThenAnswer(`return await tools.${write}({ key: "a", text: "one" })`, "ok"),
-			);
-			await say(alpha, "append one");
-			const [first] = await cards(bot, alpha);
-			assert.ok(first);
-			await bot.approvals.decide("alpha", alpha.id, first.id, "allow");
 			const dir = egressDirFor(dataDir, "alpha");
+			addConnectorGrant(dir, {
+				id: "unused-one",
+				conversation: Number(alpha.id),
+				server: "notes",
+				tool: "append_note",
+				argsHash: argsHash({ key: "a", text: "one" }),
+				expiresAt: clock.now() + 30 * 60_000,
+			});
 			assert.equal(readConnectorGrants(dir).length, 1, "the first call's grant waits unused");
 
 			// Same tool, another argument: a different hash, so the grant does not match and a card is raised.
 			bot.faux.setResponses(
 				scriptThenAnswer(`return await tools.${write}({ key: "a", text: "two" })`, "blocked"),
 			);
-			await say(alpha, "append two");
+			const sub = await alpha.submit({ type: "input", content: "append two" }, ctx);
+			await until(
+				async () => (await cards(bot, alpha)).some((c) => c.status === "pending"),
+				5000,
+				"pending card for changed argument",
+			);
 			assert.deepEqual(server.calls, [], "the unapproved call never reached the server");
 			const all = await cards(bot, alpha);
-			assert.equal(all.length, 2);
+			assert.equal(all.length, 1);
 			assert.notEqual(
-				all[1]?.argsHash,
-				first.argsHash,
+				all[0]?.argsHash,
+				argsHash({ key: "a", text: "one" }),
 				"the cards are keyed by different arguments",
 			);
-			assert.match(all[1]?.pathPreview ?? "", /"two"/);
+			assert.match(all[0]?.pathPreview ?? "", /"two"/);
+			assert.equal(readConnectorGrants(dir).length, 1, "the unused grant for one remains unspent");
+			await bot.approvals.cancelFor("alpha", alpha.id);
+			await sub.wait(ctx);
 		} finally {
 			await bot.close().catch(() => {});
 		}
@@ -708,21 +771,31 @@ test("a grant older than 30 minutes opens nothing", async () => {
 			await enable(bot, "alpha", [NOTES_CONNECTOR]);
 			const write = connectorToolName("notes", "append_note");
 			const script = `return await tools.${write}({ key: "a", text: "late" })`;
-			bot.faux.setResponses(scriptThenAnswer(script, "ok"));
-			await say(alpha, "append it");
-			const [card] = await cards(bot, alpha);
-			assert.ok(card);
-			await bot.approvals.decide("alpha", alpha.id, card.id, "allow");
 			const dir = egressDirFor(dataDir, "alpha");
+			addConnectorGrant(dir, {
+				id: "grant-late",
+				conversation: Number(alpha.id),
+				server: "notes",
+				tool: "append_note",
+				argsHash: argsHash({ key: "a", text: "late" }),
+				expiresAt: clock.now() + 30 * 60_000,
+			});
 			assert.equal(readConnectorGrants(dir).length, 1);
 			assert.equal(readConnectorGrants(dir)[0]?.expiresAt, clock.now() + 30 * 60_000);
 
 			clock.t += 30 * 60_000 + 1; // past the TTL: the same call must ask again
 			bot.faux.setResponses(scriptThenAnswer(script, "still blocked"));
-			await say(alpha, "append it again");
+			const sub = await alpha.submit({ type: "input", content: "append it again" }, ctx);
+			await until(
+				async () => (await cards(bot, alpha)).some((c) => c.status === "pending"),
+				5000,
+				"fresh card after grant expiry",
+			);
 			assert.deepEqual(server.calls, [], "an expired grant opens nothing");
-			assert.equal((await cards(bot, alpha)).length, 2, "a fresh card");
+			assert.equal((await cards(bot, alpha)).length, 1, "a fresh card");
 			assert.deepEqual(readConnectorGrants(dir), [], "the expired grant is pruned");
+			await bot.approvals.cancelFor("alpha", alpha.id);
+			await sub.wait(ctx);
 		} finally {
 			await bot.close().catch(() => {});
 		}
@@ -1300,10 +1373,17 @@ test("a restart reinstalls the connectors the registry lost, and the gate still 
 			second.faux.setResponses(
 				scriptThenAnswer(`return await tools.${write}({ key: "a", text: "x" })`, "blocked"),
 			);
-			await say(alpha, "append it");
+			const sub = await alpha.submit({ type: "input", content: "append it" }, ctx);
+			await until(
+				async () => (await cards(second, alpha)).some((card) => card.kind === "tool"),
+				5000,
+				"tool card after restart",
+			);
 			assert.equal(server.calls.length, 1);
 			const tool = (await cards(second, alpha)).filter((card) => card.kind === "tool");
 			assert.equal(tool.length, 1);
+			await second.approvals.cancelFor("alpha", alpha.id);
+			await sub.wait(ctx);
 		} finally {
 			await second.close().catch(() => {});
 		}

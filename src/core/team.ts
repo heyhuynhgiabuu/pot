@@ -152,10 +152,7 @@ function createAskBot(waitMs: number, deliveryTask: ReplyTask) {
 			if (target.slug === me.slug) return text("rejected: you cannot ask yourself", true);
 			const requestId = `ask:${api.taskId}`;
 			const position = await chainPosition(api, context);
-			// M3b HOOK POINT (not built): the approval denial breaker goes where M3b records approval results (the module
-			// that stores grants), not here; this is the marker and the shape it should copy. After 3 consecutive
-			// Deny/expired results in one conversation, the next blocked call's tool result adds "stop trying variations;
-			// tell the user what you wanted to do". Design note: docs/hermes-adoption.md.
+			// Approval denial circuit breaker lives in src/core/approval-breaker.ts (hooked into approvals.ts).
 			if (position.refused === "hops") return text(HOP_REFUSAL, true);
 			const conversation = await api.conversation(target.conversationId, context);
 			if (!conversation) return text(`bot ${target.slug} is unavailable`, true);

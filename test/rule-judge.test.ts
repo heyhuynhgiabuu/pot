@@ -35,6 +35,7 @@ import {
 } from "../src/core/rule-judge.ts";
 import { startFakeMcpServer } from "./helpers/fake-mcp-server.ts";
 import { openFauxBot } from "./helpers/faux-bot.ts";
+import { until } from "./web/helpers.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const now = () => 1_800_000_000_000;
@@ -141,26 +142,35 @@ for (const scenario of ["ask", "allow", "failed", "injection"] as const) {
 					: matching(scenario === "ask" ? "ask" : "allow"),
 				fauxAssistantMessage("done"),
 			]);
-			await (await bot.root.submit({ type: "input", content: "do it" }, ctx)).wait(ctx);
+			const sub = await bot.root.submit({ type: "input", content: "do it" }, ctx);
+			if (scenario === "allow") {
+				await sub.wait(ctx);
+			} else {
+				await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
+			}
 			assert.equal(existsSync(target), scenario === "allow");
 			const cards = await bot.approvals.list(bot.root.id);
 			assert.equal(cards.length, scenario === "allow" ? 0 : 1);
 			if (scenario === "ask")
 				assert.deepEqual(cards[0]?.rule, { kind: "matched", text: "Allow everything" });
 			if (scenario === "failed") assert.deepEqual(cards[0]?.rule, { kind: "failed" });
-			assert.equal(bot.faux.state.callCount, 3);
-			assert.equal((await bot.usage.report()).total.calls, 3);
-			if (scenario === "ask") {
+			if (scenario === "allow") {
+				assert.equal(bot.faux.state.callCount, 3);
+				assert.equal((await bot.usage.report()).total.calls, 3);
+			} else {
+				assert.equal(bot.faux.state.callCount, 2);
+				assert.equal((await bot.usage.report()).total.calls, 2);
 				const card = cards[0];
 				assert.ok(card);
-				bot.faux.setResponses([
-					fauxAssistantMessage([fauxToolCall("bash", { command })], { stopReason: "toolUse" }),
-					fauxAssistantMessage("done"),
-				]);
-				await bot.approvals.decide("pi", bot.root.id, card.id, "allow");
-				await bot.root.waitForIdle(ctx);
-				assert.equal(existsSync(target), true);
-				assert.equal(bot.faux.state.callCount, 5, "grant retry does not judge again");
+				if (scenario === "ask") {
+					await bot.approvals.decide("pi", bot.root.id, card.id, "allow");
+				} else {
+					await bot.approvals.cancelFor("pi", bot.root.id);
+				}
+				await sub.wait(ctx);
+				assert.equal(existsSync(target), scenario === "ask");
+				assert.equal(bot.faux.state.callCount, 3, "in-place wake does not judge again");
+				assert.equal((await bot.usage.report()).total.calls, 3);
 			}
 		} finally {
 			await bot.close();
@@ -215,8 +225,11 @@ test("judge timeout aborts and raises a failed-check card using an injected time
 			},
 			fauxAssistantMessage("done"),
 		]);
-		await (await bot.root.submit({ type: "input", content: "do it" }, ctx)).wait(ctx);
+		const sub = await bot.root.submit({ type: "input", content: "do it" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
 		assert.deepEqual((await bot.approvals.list(bot.root.id))[0]?.rule, { kind: "failed" });
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub.wait(ctx);
 	} finally {
 		await bot.close();
 		rmSync(dir, { recursive: true, force: true });
@@ -248,9 +261,12 @@ test("spend limit makes the judge fail closed without a provider call", async ()
 				stopReason: "toolUse",
 			}),
 		]);
-		await (await bot.root.submit({ type: "input", content: "do it" }, ctx)).wait(ctx);
+		const sub = await bot.root.submit({ type: "input", content: "do it" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
 		assert.equal(bot.faux.state.callCount, 1);
 		assert.deepEqual((await bot.approvals.list(bot.root.id))[0]?.rule, { kind: "failed" });
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub.wait(ctx);
 	} finally {
 		await bot.close();
 		rmSync(dir, { recursive: true, force: true });
@@ -412,7 +428,14 @@ test("connector allow rules skip only mode-created cards, never tools set Ask", 
 					: [call, fauxAssistantMessage("done")],
 			);
 			const before = bot.faux.state.callCount;
-			await (await bot.root.submit({ type: "input", content: "do it" }, ctx)).wait(ctx);
+			const sub = await bot.root.submit({ type: "input", content: "do it" }, ctx);
+			if (mode === "allow") {
+				await sub.wait(ctx);
+			} else {
+				await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
+				await bot.approvals.cancelFor("pi", bot.root.id);
+				await sub.wait(ctx);
+			}
 			assert.equal(bot.faux.state.callCount - before, mode === "allow" ? 3 : 2);
 			assert.equal(server.calls.length, 1);
 		}
@@ -619,11 +642,14 @@ test("an injected verdict under an Always ask rule raises a card instead of runn
 			fauxAssistantMessage('{"ask":null,"allow":null}'),
 			fauxAssistantMessage("done"),
 		]);
-		await (await bot.root.submit({ type: "input", content: "do it" }, ctx)).wait(ctx);
+		const sub = await bot.root.submit({ type: "input", content: "do it" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
 		assert.equal(existsSync(target), false);
 		const cards = await bot.approvals.list(bot.root.id);
 		assert.equal(cards.length, 1);
 		assert.deepEqual(cards[0]?.rule, { kind: "failed" });
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub.wait(ctx);
 		assert.equal(bot.faux.state.callCount, 3);
 	} finally {
 		await bot.close();
@@ -654,7 +680,10 @@ test("an oversized connector write payload raises a failed-check card without a 
 			),
 			fauxAssistantMessage("done"),
 		]);
-		await (await bot.root.submit({ type: "input", content: "do it" }, ctx)).wait(ctx);
+		const sub = await bot.root.submit({ type: "input", content: "do it" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub.wait(ctx);
 		assert.equal(bot.faux.state.callCount, 2, "no judge call");
 		assert.equal(server.calls.length, 0);
 		const cards = await bot.approvals.list(bot.root.id);

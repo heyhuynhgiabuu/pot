@@ -41,6 +41,7 @@ import {
 	UserEntry,
 } from "@earendil-works/pi-durable";
 import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { checkDenialBreaker, denialBreakerBlockText } from "./approval-breaker.ts";
 import type { Approvals } from "./approvals.ts";
 import { botForConversation } from "./bots.ts";
 import { redactWith } from "./connector-auth.ts";
@@ -1433,6 +1434,14 @@ export function createWeb(options: WebOptions): Web {
 			}
 			const grant = takeWebGrant(webGrantDir(options.dataDir, bot.slug), rawUrl, clock());
 			if (!grant) {
+				const hostLower = parsed.host.toLowerCase();
+				const breaker = await checkDenialBreaker(api, api.conversationId, [
+					`web:${hostLower}:get`,
+					`web:${hostLower}`,
+				]);
+				if (breaker.tripped) {
+					return textResult(denialBreakerBlockText(breaker.label, breaker.count), true);
+				}
 				const outcome = await options.approvals.raiseWeb({
 					bot,
 					conversationId: api.conversationId,

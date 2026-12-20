@@ -43,7 +43,7 @@
 // `authProvider` (pi-mcp transports/streamable-http.d.ts:26-36), `createMcpToolName`/`mcpNamespace`, `normalizeMcpInputSchema`,
 // `toLlmContent`. `@earendil-works/pi-codemode` is pinned directly in package.json at the same exact version as pi-durable.
 import path from "node:path";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { discover } from "@earendil-works/pi-codemode/discovery";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
@@ -108,7 +108,8 @@ import { GOOGLE_CLIENT_MISSING_TEXT, googleApiFailure } from "../shared/google-e
 import { buildDeclarativeAppExtension, formatUntrustedMcpData } from "./app-http.ts";
 import { type AppPackStore, type LoadedAppPack, loadBundledMcpPresets } from "./app-packs.ts";
 import { buildScriptAppExtension, createAppWorkerPool } from "./app-script.ts";
-import type { Approval } from "./approval-store.ts";
+import { checkDenialBreaker, denialBreakerBlockText } from "./approval-breaker.ts";
+import { type Approval, ApprovalDecisionSignal, listApprovals } from "./approval-store.ts";
 import type { Approvals } from "./approvals.ts";
 import {
 	type BotRecord,
@@ -1563,7 +1564,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				// The reason goes where a UI can read it: a connector whose account has no credential is not installed (no
 				// tools), and `status()` says "needs credential" instead of only throwing.
 				remember(slug, connector.server, account, state, detail, activationUrl);
-				if (state === "unavailable") {
+				if (state === "unavailable" && nextAttempt < retryDelaysMs.length) {
 					scheduleRetry(slug, connector.server, nextAttempt, gen, epochAtStart);
 				}
 			});
@@ -1630,11 +1631,24 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 	 * name outside the MCP namespace, so a bot's other tools keep their own gates (`bash` and `ask_bot` still go through
 	 * approvals.ts and team.ts).
 	 */
+	function connectorDecisionBlockText(
+		call: { server: string; tool: string },
+		decision: "denied" | "cancelled" | "expired",
+	): string {
+		if (decision === "cancelled") {
+			return `${call.tool} on ${call.server} was cancelled by the user's new message. Nothing was sent.`;
+		}
+		if (decision === "expired") {
+			return `${call.tool} on ${call.server} expired without approval. Nothing was sent.`;
+		}
+		return `The user denied calling ${call.tool} on ${call.server}. Nothing was sent; do not retry it.`;
+	}
+
 	function gateHookFor(server: string) {
 		// The prefix of THIS server's tool names (`mcp__<server>__`), so a bot with two connectors runs exactly one gate per
 		// call: two passes would consume a grant on the first and raise a second card on the second.
 		const prefix = `${mcpNamespace(server)}__`;
-		return async (call: ToolHookCall, api: HookApi) => {
+		return async (call: ToolHookCall, api: HookApi, context: Context) => {
 			if (!call.name.startsWith(prefix)) return undefined;
 			const blocking = (text: string) => ({ block: text });
 			const record = await botForConversation(api, api.conversationId);
@@ -1642,6 +1656,64 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			if (!record) return blocking(connectorUnknownText(call.name));
 			const target = callTarget(record, call.name);
 			if (target.kind === "block") return blocking(target.text);
+			const sigKey = `approval:tool:${Number(api.taskId)}:${call.id}`;
+			const sig = await api.readSignal(ApprovalDecisionSignal, sigKey, context);
+			if (sig?.kind === "value") {
+				if (sig.value.decision === "allowed") return undefined;
+				return blocking(
+					connectorDecisionBlockText(
+						{ server: target.server, tool: target.tool },
+						sig.value.decision,
+					),
+				);
+			}
+			if (sig?.kind === "expired") {
+				await options.approvals.expireDue(record.slug, api.conversationId);
+				return blocking(
+					connectorDecisionBlockText({ server: target.server, tool: target.tool }, "expired"),
+				);
+			}
+			const existingCards = await listApprovals(api, api.conversationId);
+			const ownCard = existingCards.findLast(
+				(card) =>
+					card.kind === "tool" && card.task === Number(api.taskId) && card.callId === call.id,
+			);
+			if (ownCard) {
+				if (ownCard.status === "allowed") return undefined;
+				if (ownCard.status === "pending") {
+					if (ownCard.expiresAt > 0 && ownCard.expiresAt <= clock()) {
+						await options.approvals.expireDue(record.slug, api.conversationId);
+						return blocking(
+							connectorDecisionBlockText({ server: target.server, tool: target.tool }, "expired"),
+						);
+					}
+					return {
+						sleep: {
+							signals: [ApprovalDecisionSignal.key(sigKey)],
+							...(ownCard.expiresAt > 0 ? { until: ownCard.expiresAt } : {}),
+						},
+					};
+				}
+				if (
+					ownCard.status === "denied" ||
+					ownCard.status === "cancelled" ||
+					ownCard.status === "expired"
+				) {
+					return blocking(
+						connectorDecisionBlockText(
+							{ server: target.server, tool: target.tool },
+							ownCard.status,
+						),
+					);
+				}
+			}
+			const breaker = await checkDenialBreaker(api, api.conversationId, [
+				`tool:${target.server.toLowerCase()}:${target.tool.toLowerCase()}`,
+				`tool:${target.server.toLowerCase()}`,
+			]);
+			if (breaker.tripped) {
+				return blocking(denialBreakerBlockText(breaker.label, breaker.count));
+			}
 			const permissions = await readPermissions(api);
 			const skippable = target.mode === "read" || target.mode === "allow";
 			const baselineRun = skippable && permissions.mode !== "ask";
@@ -1769,6 +1841,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				tool: target.tool,
 				argsText: cardArgsText,
 				argsHash: hash,
+				parkedSignal: { taskId: Number(api.taskId), key: sigKey },
 				...(rule ? { rule } : {}),
 			});
 			if (outcome.kind === "capped")
@@ -1779,7 +1852,28 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 						pendingCards: outcome.pendingCards,
 					}),
 				);
-			return blocking(connectorBlockText({ server: target.server, tool: target.tool }));
+			const card = outcome.approval;
+			if (!card) return blocking(connectorBlockText({ server: target.server, tool: target.tool }));
+			if (
+				outcome.kind === "duplicate" &&
+				(card.task !== Number(api.taskId) || card.callId !== call.id)
+			) {
+				return blocking(connectorBlockText({ server: target.server, tool: target.tool }));
+			}
+			if (card.status === "allowed") return undefined;
+			if (card.status !== "pending") {
+				const status =
+					card.status === "cancelled" || card.status === "expired" ? card.status : "denied";
+				return blocking(
+					connectorDecisionBlockText({ server: target.server, tool: target.tool }, status),
+				);
+			}
+			return {
+				sleep: {
+					signals: [ApprovalDecisionSignal.key(sigKey)],
+					...(card.expiresAt > 0 ? { until: card.expiresAt } : {}),
+				},
+			};
 		};
 	}
 

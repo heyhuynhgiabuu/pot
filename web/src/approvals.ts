@@ -78,6 +78,7 @@ export function approvalTitle(
 			bot: botName,
 			host: approval.host,
 		});
+	if (approval.kind === "memory") return tr("Allow {bot} to update its memory?", { bot: botName });
 	return tr("Allow {bot} to send data to {host}?", { bot: botName, host: approval.host });
 }
 
@@ -167,6 +168,10 @@ export function approvalPlain(approval: ApprovalInfo): string {
 			"It wants to use your Vault login for {site}. It never sees the password, and it won't ask again for this login.",
 			{ site: approval.pathPreview },
 		);
+	if (approval.kind === "memory")
+		return tr("{preview} Nothing is saved until you answer.", {
+			preview: approval.pathPreview || tr("Memory change from untrusted content."),
+		});
 	return tr("It wants to send a {method} request. Nothing is sent until you answer.", {
 		method: approval.method,
 	});
@@ -293,6 +298,22 @@ export function approvalLine(approval: ApprovalInfo): string {
 					: isUpload
 						? tr("Cancelled: nothing was uploaded")
 						: tr("Cancelled: the page was not opened");
+			default:
+				return "";
+		}
+	}
+	if (approval.kind === "memory") {
+		switch (approval.status) {
+			case "allowed":
+				return tr("Allowed: memory updated — {preview}", {
+					preview: approval.pathPreview || approval.method,
+				});
+			case "denied":
+				return tr("Denied: memory was not changed");
+			case "expired":
+				return tr("Expired: memory was not changed");
+			case "cancelled":
+				return tr("Cancelled: memory was not changed");
 			default:
 				return "";
 		}

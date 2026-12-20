@@ -599,7 +599,7 @@ export type ApprovalInfo = {
 	 * can include the vetted preview). `skill`: a skill the bot
 	 * proposes to save. `web`: one `web_fetch` of a URL that did not come from the user or
 	 * `web_search` (P0-6), where `host` is the website and `pathPreview` is the FULL URL. */
-	kind: "egress" | "tool" | "computer" | "skill" | "web" | "login" | "bot" | "app";
+	kind: "egress" | "tool" | "computer" | "skill" | "web" | "login" | "bot" | "app" | "memory";
 	/** The app step that raised a tool card. */
 	toolCallId?: string;
 	method: string;

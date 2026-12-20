@@ -18,6 +18,7 @@
 // filled here and returns a hint to use `browser(action: "open")` + `browser(action: "fill_login")` instead.
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness, ToolExecutionApi, ToolExecutionResult } from "@earendil-works/pi-durable";
+import { checkDenialBreaker, denialBreakerBlockText } from "./approval-breaker.ts";
 import type { Approvals } from "./approvals.ts";
 import { botForConversation } from "./bots.ts";
 import type { CookieJar } from "./cookie-jar.ts";
@@ -245,6 +246,13 @@ export function createVaultLogin(options: VaultLoginOptions): VaultLoginEngine {
 				);
 			if (!options.approvals)
 				return textResult("refused: approval is unavailable in this context", true);
+			const breaker = await checkDenialBreaker(api, api.conversationId, [
+				`login:${page.hostname.toLowerCase()}`,
+				"login",
+			]);
+			if (breaker.tripped) {
+				return textResult(denialBreakerBlockText(breaker.label, breaker.count), true);
+			}
 			const outcome = await options.approvals.raiseLogin({
 				bot,
 				conversationId: api.conversationId,

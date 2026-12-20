@@ -75,6 +75,7 @@ import {
 	LiveDoc,
 	ToolTask,
 } from "@earendil-works/pi-durable";
+import { resetDenialBreaker } from "./approval-breaker.ts";
 import type { ApprovalOrigin } from "./approval-store.ts";
 import type { Approvals, RoomRetryDraft, RoomRetryHandler } from "./approvals.ts";
 import {
@@ -1112,6 +1113,7 @@ export function createRooms(options: RoomsOptions = {}): Rooms {
 			const conversation = convs?.[slug];
 			if (conversation === undefined || !approvals) continue;
 			const { revoke } = await approvals.cancelIn(tx, asConversation(conversation), origin);
+			if (revoke.length > 0) await resetDenialBreaker(tx, asConversation(conversation));
 			out.push({ slug, conversation: asConversation(conversation), revoke });
 		}
 		return out;

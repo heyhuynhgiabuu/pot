@@ -89,7 +89,9 @@ export function approvalDto(
 		...presentation,
 		...(approval.kind === "tool" && approval.callId ? { toolCallId: approval.callId } : {}),
 		...(approval.rule ? { rule: approval.rule } : {}),
-		...(approval.kind === "skill" || approval.kind === "app" ? { body: approval.body ?? "" } : {}),
+		...(approval.kind === "skill" || approval.kind === "app" || approval.kind === "memory"
+			? { body: approval.body ?? "" }
+			: {}),
 		status: approval.status,
 		...(approval.grantScope !== undefined ? { grantScope: approval.grantScope } : {}),
 		...(approval.autoDenied

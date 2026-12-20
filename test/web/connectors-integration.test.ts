@@ -184,40 +184,46 @@ test("a real MCP server over HTTP, end to end: add, store the token, list tools,
 				"the tool's own answer text, not a placeholder",
 			);
 
-			// 7. The write tool is stopped before it reaches the server: a `tool` card names the server and tool without
-			// shipping the argument JSON to the pending card.
+			// 7. The write tool parks at beforeTool before reaching the server: a `tool` card names the server and tool
+			// without shipping the argument JSON to the pending card.
 			h.bot.faux.setResponses(
-				scriptThenAnswer(
-					`return await tools.${write}({ key: "live", text: "one line" })`,
-					"waiting",
-				),
+				scriptThenAnswer(`return await tools.${write}({ key: "live", text: "one line" })`, "noted"),
 			);
-			assert.equal((await say(conversation, "note it")).status, "done");
-			assert.equal(JSON.parse(await newestToolText(conversation))[0]?.isError, true);
+			const writeSub = await conversation.submit({ type: "input", content: "note it" }, ctx);
+			let pending: Awaited<ReturnType<typeof h.get>> | undefined;
+			let card:
+				| {
+						id: string;
+						kind: string;
+						bot: string;
+						host: string;
+						method: string;
+						pathPreview: string;
+						status: string;
+						toolCallId: string;
+						conversation: number;
+				  }
+				| undefined;
+			for (let i = 0; i < 100 && !card; i += 1) {
+				pending = await h.get("/api/approvals");
+				assert.equal(pending.status, 200);
+				card = pending.json.approvals.find(
+					(approval: { kind: string; status: string }) =>
+						approval.kind === "tool" && approval.status === "pending",
+				);
+				if (!card) await new Promise((r) => setTimeout(r, 15));
+			}
+			assert.ok(card && pending, `no tool card: ${pending?.text}`);
 			assert.equal(existsSync(path.join(notes, "live.txt")), false, "nothing was written");
-			const pending = await h.get("/api/approvals");
-			assert.equal(pending.status, 200);
-			const [card] = pending.json.approvals.filter(
-				(approval: { kind: string }) => approval.kind === "tool",
-			);
-			assert.ok(card, `no tool card: ${pending.text}`);
 			assert.equal(card.bot, "alpha");
 			assert.equal(card.host, "docs", "the card names the server");
 			assert.equal(card.method, "append_note", "and the tool");
 			assert.equal(card.pathPreview, "");
 			assert.equal(card.status, "pending");
 			assert.match(card.toolCallId, /\/c\d+$/);
-			const transcript = await h.get("/api/bots/alpha/messages");
-			const blockedStep = transcript.json.entries.find((entry: { calls?: { id: string }[] }) =>
-				entry.calls?.some((step) => step.id === card.toolCallId),
-			);
-			assert.equal(blockedStep?.scriptFailureCovered, true);
 			assert.equal(pending.text.includes(TOKEN), false, "the card carries no credential");
 
-			// 8. Allow it through the route: one grant, a retry submitted, and the retry's call really writes — once.
-			h.bot.faux.appendResponses(
-				scriptThenAnswer(`return await tools.${write}({ key: "live", text: "one line" })`, "noted"),
-			);
+			// 8. Allow it through the route: wakes the parked tool in-place (no synthetic retry) and really writes — once.
 			const allowed = await h.post(`/api/bots/alpha/approvals/${card.id}`, {
 				conversation: card.conversation,
 				decision: "allow",
@@ -226,6 +232,7 @@ test("a real MCP server over HTTP, end to end: add, store the token, list tools,
 			assert.equal(allowed.json.status, "allowed");
 			assert.equal(allowed.json.kind, "tool");
 			assert.equal(allowed.json.toolCallId, card.toolCallId);
+			assert.equal((await writeSub.wait(ctx)).status, "done");
 			await conversation.waitForIdle(ctx);
 			const lines = readFileSync(path.join(notes, "live.txt"), "utf8")
 				.split("\n")
@@ -239,10 +246,17 @@ test("a real MCP server over HTTP, end to end: add, store the token, list tools,
 					"waiting",
 				),
 			);
-			await say(conversation, "note it again");
-			const [second] = (await h.get("/api/approvals")).json.approvals.filter(
-				(approval: { kind: string }) => approval.kind === "tool",
-			);
+			const secondSub = await conversation.submit({ type: "input", content: "note it again" }, ctx);
+			let second:
+				| { id: string; kind: string; pathPreview: string; conversation: number }
+				| undefined;
+			for (let i = 0; i < 100 && !second; i += 1) {
+				second = (await h.get("/api/approvals")).json.approvals.find(
+					(approval: { kind: string; status: string }) =>
+						approval.kind === "tool" && approval.status === "pending",
+				);
+				if (!second) await new Promise((r) => setTimeout(r, 15));
+			}
 			assert.ok(second, "a fresh card for the fresh arguments");
 			assert.equal(second.pathPreview, "");
 			const denied = await h.post(`/api/bots/alpha/approvals/${second.id}`, {
@@ -251,6 +265,7 @@ test("a real MCP server over HTTP, end to end: add, store the token, list tools,
 			});
 			assert.equal(denied.status, 200, JSON.stringify(denied.json));
 			assert.equal(denied.json.status, "denied");
+			await secondSub.wait(ctx);
 			await conversation.waitForIdle(ctx);
 			assert.deepEqual(
 				readFileSync(path.join(notes, "live.txt"), "utf8")

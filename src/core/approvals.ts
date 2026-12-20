@@ -46,7 +46,7 @@
 // Computer previews follow tools/write.d.ts:3-6 and tools/edit.d.ts:3-9: path + content or all oldText/newText edits.
 
 import { createHash } from "node:crypto";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type {
 	Conversation,
 	ConversationId,
@@ -55,22 +55,41 @@ import type {
 	HookApi,
 	InputSubmissionDraft,
 	Submission,
+	TaskId,
 	ToolExecutionApi,
 	ToolHookCall,
 	ToolRegistration,
 	Tx,
 } from "@earendil-works/pi-durable";
 import { hook, LiveDoc, ToolTask, wrapTool } from "@earendil-works/pi-durable";
-import { addGrant, egressDirFor, removeGrantsOf, takeBlocked } from "../sandbox/egress.ts";
-import type { Approval, ApprovalOrigin } from "./approval-store.ts";
+import {
+	addGrant,
+	type BlockedAttempt,
+	clearActiveRun,
+	egressDirFor,
+	removeGrantsOfBatch,
+	setActiveRun,
+	takeBlocked,
+} from "../sandbox/egress.ts";
+import {
+	checkDenialBreaker,
+	DenialBreakerDoc,
+	denialBreakerBlockText,
+	recordApprovalAllow,
+	recordApprovalDenial,
+	resetDenialBreaker,
+} from "./approval-breaker.ts";
+import type { Approval, ApprovalOrigin, ParkedApprovalSignal } from "./approval-store.ts";
 import {
 	APPROVAL_ENTRY_KIND,
 	APPROVAL_REF_ENTRY_KIND,
 	APPROVAL_RETRY_ENTRY_KIND,
+	ApprovalDecisionSignal,
 	ApprovalDoc,
 	ApprovalIndexDoc,
 	addApproval,
 	addAutoAllowedApproval,
+	attachParkedSignal,
 	listApprovals,
 	readApproval,
 } from "./approval-store.ts";
@@ -161,7 +180,9 @@ function grantTtlMs(kind: Approval["kind"]): number {
  * no expiry), so the retry still works however long the server was down.
  */
 function retryLostToCrash(card: Readonly<Approval>, now: number): boolean {
-	if (card.kind === "bot" || card.kind === "skill" || card.kind === "app") return false;
+	if (card.kind === "bot" || card.kind === "skill" || card.kind === "app" || card.kind === "memory")
+		return false;
+	if ((card.parkedSignals?.length ?? 0) > 0) return false;
 	if (card.kind === "login") return true;
 	return card.decidedAt + grantTtlMs(card.kind) > now;
 }
@@ -255,6 +276,11 @@ export function approvalRetryText(approval: Readonly<Approval>): string {
 			"Retry web_fetch with that exact URL now and report the result; any other URL still needs its own approval."
 		);
 	}
+	if (approval.kind === "memory")
+		return (
+			`The user allowed the ${approval.method} memory change (${approval.pathPreview}). ` +
+			"It is saved; continue what you were doing and report the result."
+		);
 	return (
 		`The user allowed exactly one ${approval.method} request to ${approval.host} with the path ${JSON.stringify(approval.pathPreview)}, once. ` +
 		"Retry that same request now and report the result; any other request still needs its own approval."
@@ -294,6 +320,8 @@ export type ToolApprovalRequest = {
 	argsHash: string;
 	/** Internal card kind for the shared Computer gate. */
 	kind?: "tool" | "computer";
+	/** Parked `beforeTool` signal to wake in-place when this card is decided (no synthetic retry). */
+	parkedSignal?: ParkedApprovalSignal;
 };
 
 /** One connector "review" tool call auto-allowed by an owner rule: written as a durable audit record, never a card. */
@@ -317,7 +345,29 @@ export type AutoAllowedToolRequest = {
  */
 export type ToolApprovalOutcome =
 	| { kind: "raised"; approval: Readonly<Approval> }
-	| { kind: "duplicate" }
+	| { kind: "duplicate"; approval?: Readonly<Approval> }
+	| { kind: "capped"; pendingCards: number };
+
+/** One quarantined memory write from a tainted 1:1 turn awaiting owner confirmation (`memory.ts`). */
+export type MemoryApprovalRequest = {
+	bot: BotRecord;
+	conversationId: ConversationId;
+	task: number;
+	callId: string;
+	/** Quarantine id (`Approval.argsHash`). */
+	quarantineId: string;
+	/** Memory action (`"add" | "update" | "remove"`, `Approval.method`). */
+	action: "add" | "update" | "remove";
+	/** Plain-language summary shown on the card (`Approval.pathPreview`). */
+	summary: string;
+	/** Full note text or change details (`Approval.body`). */
+	body: string;
+};
+
+/** `raiseMemory`: stored (`raised`), duplicate (`duplicate`), or capped (`capped`). */
+export type MemoryApprovalOutcome =
+	| { kind: "raised"; approval: Readonly<Approval> }
+	| { kind: "duplicate"; approval: Readonly<Approval> }
 	| { kind: "capped"; pendingCards: number };
 
 /** The sha256 hex of a skill body: stored on the card, re-checked when the skill is written. */
@@ -494,12 +544,18 @@ export type Approvals = {
 	raiseBot(request: BotApprovalRequest): Promise<BotApprovalOutcome>;
 	/** Store one card for a proposed App Pack install or update (`app-designer.ts`). */
 	raiseApp(request: AppApprovalRequest): Promise<AppApprovalOutcome>;
+	/** Store one card for a quarantined memory write from a tainted 1:1 turn (`memory.ts`). */
+	raiseMemory(request: MemoryApprovalRequest): Promise<MemoryApprovalOutcome>;
 	/** Register the handler called when the owner allows a `bot` approval card (`bot-designer.ts`). */
 	onAllowBot(handler: (approval: Readonly<Approval>) => Promise<void>): void;
 	/** Register the handler called when the owner allows a `skill` approval card (`skills.ts`). */
 	onAllowSkill(handler: (approval: Readonly<Approval>) => Promise<void>): void;
 	/** Register the handler called when the owner allows an `app` approval card (`app-designer.ts`). */
 	onAllowApp(handler: (approval: Readonly<Approval>) => Promise<void>): void;
+	/** Register the handler called when the owner allows a `memory` approval card (`memory.ts`). */
+	onAllowMemory(handler: (approval: Readonly<Approval>) => Promise<void>): void;
+	/** Register the handler called when the owner denies or cancels a `memory` approval card (`memory.ts`). */
+	onDenyMemory(handler: (approval: Readonly<Approval>) => Promise<void>): void;
 	/** Register how an Allow on a group-chat card retries (`rooms.ts`); without one such a card gets no retry. */
 	onRoomRetry(handler: RoomRetryHandler): void;
 };
@@ -597,6 +653,8 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 	let skillAllowedHandler: ((approval: Readonly<Approval>) => Promise<void>) | undefined;
 	let botAllowedHandler: ((approval: Readonly<Approval>) => Promise<void>) | undefined;
 	let appAllowedHandler: ((approval: Readonly<Approval>) => Promise<void>) | undefined;
+	let memoryAllowedHandler: ((approval: Readonly<Approval>) => Promise<void>) | undefined;
+	let memoryDeniedHandler: ((approval: Readonly<Approval>) => Promise<void>) | undefined;
 	let roomRetryHandler: RoomRetryHandler | undefined;
 	const clock = options.now ?? Date.now;
 	const open = (): Harness => {
@@ -788,9 +846,32 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			return true;
 		});
 		if (fresh.length === 0) return [];
+		const allowedFresh: BlockedAttempt[] = [];
+		const breakerMessages: string[] = [];
+		for (const attempt of fresh) {
+			const hostLower = attempt.host.toLowerCase();
+			const methodLower = attempt.method.toLowerCase();
+			const breaker = await checkDenialBreaker(open(), conversationId, [
+				`egress:${hostLower}:${methodLower}`,
+				`egress:${hostLower}`,
+			]);
+			if (breaker.tripped) {
+				breakerMessages.push(denialBreakerBlockText(breaker.label, breaker.count));
+			} else {
+				allowedFresh.push(attempt);
+			}
+		}
+		if (breakerMessages.length > 0) {
+			api.diagnostic({
+				severity: "warn",
+				code: "approval_denied_breaker",
+				message: breakerMessages.join(" "),
+			});
+		}
+		if (allowedFresh.length === 0) return [];
 		// A runaway loop must not bury the user: the first cards get a decision each, the rest are one note.
-		const carded = fresh.slice(0, MAX_CARDS_PER_CALL);
-		const more = fresh.length - carded.length;
+		const carded = allowedFresh.slice(0, MAX_CARDS_PER_CALL);
+		const more = allowedFresh.length - carded.length;
 		const origin = await originOf(conversationId, botRecord);
 		const checkAsk = await hasSingleRunInput(conversationId);
 		const jobRef = await jobRefOf(conversationId);
@@ -867,17 +948,16 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 	}
 
 	/** Read the channel after a command that ran in the sandbox and turn it into cards. */
-	async function raiseAfterCommand(api: ToolExecutionApi): Promise<void> {
+	async function raiseAfterCommand(api: ToolExecutionApi, runId: string): Promise<void> {
 		const botRecord = await botForConversation(open(), api.conversationId);
 		if (!botRecord) return;
 		// A card from an earlier routine or bot run that is past its TTL stops being actionable here: every command is a
 		// natural moment to sweep, and nothing else drives the clock in this slice (no UI, no route).
 		await expireDue(botRecord.slug, api.conversationId);
 		const dir = grants(botRecord.slug);
-		// Taken by rename, not read-then-delete: a line the launcher appends meanwhile stays for the next take. The lines are
-		// attributed to THIS call, including ones a background process or a concurrent run of the same bot made (the log
-		// is per bot). If raising throws they go back; a crash in between leaves a file the next take recovers.
-		const taken = takeBlocked(dir);
+		// Taken by rename, scoped to THIS run's `blocked.<runId>.jsonl` so concurrent runs never hijack each other's
+		// approvals. If raising throws they go back; a crash in between leaves a file the next take recovers.
+		const taken = takeBlocked(dir, { runId });
 		if (taken.attempts.length === 0) {
 			taken.done();
 			return;
@@ -896,13 +976,25 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		return {
 			...tool,
 			execute: async (args, api, context) => {
+				const runId = `t${Number(api.taskId)}-${api.callId}`;
+				const botRecord = await botForConversation(open(), api.conversationId);
+				const dir = botRecord ? grants(botRecord.slug) : undefined;
+				if (dir) {
+					setActiveRun(dir, {
+						runId,
+						taskId: Number(api.taskId),
+						conversationId: Number(api.conversationId),
+						at: clock(),
+					});
+				}
 				try {
 					return await tool.execute(args, api, context);
 				} finally {
+					if (dir) clearActiveRun(dir, runId);
 					// In a finally: a command that timed out or threw still made attempts worth a card, and a failure here
 					// must never mask the tool's own error. Logged rather than swallowed: a card lost this way is invisible
 					// to the model, so it must not vanish silently.
-					await raiseAfterCommand(api).catch((error) => {
+					await raiseAfterCommand(api, runId).catch((error) => {
 						process.stderr.write(
 							`pi-bot approvals: could not raise the egress card: ${error instanceof Error ? error.message : String(error)}\n`,
 						);
@@ -1015,14 +1107,15 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		return { cancelled, revoke };
 	}
 
-	/** Finalize due cards through `tx`; the caller drops their grants after commit. */
-	async function expireIn(
+	/** Finalize due cards through `tx`, optionally deferring `appendDecision` so callers can `tx.signal` first. */
+	async function expireInCollect(
 		tx: Tx,
 		conversationId: ConversationId,
 		now = clock(),
-	): Promise<string[]> {
+	): Promise<{ ids: string[]; toAppend: Approval[] }> {
 		const index = await tx.doc(ApprovalIndexDoc, conversationId);
 		const ids: string[] = [];
+		const toAppend: Approval[] = [];
 		for (const id of index.ids) {
 			const doc = await tx.doc(ApprovalDoc, conversationId, id, id);
 			if (doc.status !== "pending" || doc.expiresAt <= 0 || doc.expiresAt > now) continue;
@@ -1036,10 +1129,20 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 				}
 			}
 			doc.decidedAt = now;
-			if (doc.jobId !== undefined || doc.room !== undefined)
-				await appendDecision(tx, conversationId, doc);
+			if (doc.jobId !== undefined || doc.room !== undefined) toAppend.push({ ...doc });
 			ids.push(id);
 		}
+		return { ids, toAppend };
+	}
+
+	/** Finalize due cards through `tx`; the caller drops their grants after commit. */
+	async function expireIn(
+		tx: Tx,
+		conversationId: ConversationId,
+		now = clock(),
+	): Promise<string[]> {
+		const { ids, toAppend } = await expireInCollect(tx, conversationId, now);
+		for (const doc of toAppend) await appendDecision(tx, conversationId, doc);
 		return ids;
 	}
 
@@ -1048,9 +1151,10 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		conversationId: ConversationId,
 		ids: readonly string[],
 	): void => {
+		if (ids.length === 0) return;
 		const dir = grants(botSlug);
+		removeGrantsOfBatch(dir, Number(conversationId), ids);
 		for (const id of ids) {
-			removeGrantsOf(dir, Number(conversationId), id);
 			removeComputerGrantsOf(dir, Number(conversationId), id);
 		}
 	};
@@ -1225,7 +1329,24 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 	 *    task counts even after a decision, so a rerun after a crash does not ask twice.
 	 *  - Cap: at most `MAX_CARDS_PER_CALL` PENDING tool cards per conversation; past that the model is told to wait.
 	 */
-	async function raiseTool(request: ToolApprovalRequest): Promise<ToolApprovalOutcome> {
+	// Serialize `raiseTool` per conversation so concurrent `Promise.all` calls in codemode cannot race on dedupe or MAX_CARDS_PER_CALL.
+	const toolRaiseTails = new Map<number, Promise<unknown>>();
+	function raiseTool(request: ToolApprovalRequest): Promise<ToolApprovalOutcome> {
+		const key = Number(request.conversationId);
+		const prev = toolRaiseTails.get(key) ?? Promise.resolve();
+		const run = prev.then(
+			() => raiseToolNow(request),
+			() => raiseToolNow(request),
+		);
+		const tail = run.catch(() => undefined);
+		toolRaiseTails.set(key, tail);
+		void tail.finally(() => {
+			if (toolRaiseTails.get(key) === tail) toolRaiseTails.delete(key);
+		});
+		return run;
+	}
+
+	async function raiseToolNow(request: ToolApprovalRequest): Promise<ToolApprovalOutcome> {
 		await expireDue(request.bot.slug, request.conversationId);
 		const kind = request.kind ?? "tool";
 		const existing = await listApprovals(open(), request.conversationId);
@@ -1235,13 +1356,28 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			approval.host === request.server &&
 			approval.method === request.tool &&
 			approval.argsHash === request.argsHash;
-		const duplicate = existing.some(
+		const duplicate = existing.findLast(
 			(approval) =>
 				sameCall(approval) &&
 				approval.status !== "auto-allowed" &&
 				(approval.status === "pending" || approval.task === request.task),
 		);
-		if (duplicate) return { kind: "duplicate" };
+		if (duplicate) {
+			if (
+				request.parkedSignal &&
+				duplicate.status === "pending" &&
+				duplicate.task === request.task &&
+				duplicate.callId === request.callId
+			) {
+				const parked = request.parkedSignal;
+				const updated = await open().commit(
+					(tx) => attachParkedSignal(tx, request.conversationId, duplicate.id, parked),
+					ctx,
+				);
+				return { kind: "duplicate", approval: updated };
+			}
+			return { kind: "duplicate", approval: duplicate };
+		}
 		const pendingCards = existing.filter(
 			(approval) => approval.kind === kind && approval.status === "pending",
 		).length;
@@ -1268,6 +1404,7 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 				pathPreview: request.argsText,
 				argsHash: request.argsHash,
 				...(request.rule ? { rule: request.rule } : {}),
+				...(request.parkedSignal ? { parkedSignals: [request.parkedSignal] } : {}),
 				expiresAt:
 					cardOrigin === "chat" &&
 					Number(request.conversationId) === Number(request.bot.conversationId)
@@ -1534,6 +1671,78 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		return { kind: "raised", approval };
 	}
 
+	async function raiseMemory(request: MemoryApprovalRequest): Promise<MemoryApprovalOutcome> {
+		await expireDue(request.bot.slug, request.conversationId);
+		const existing = await listApprovals(open(), request.conversationId);
+		const existingSame = existing.find(
+			(approval) =>
+				approval.kind === "memory" &&
+				approval.argsHash === request.quarantineId &&
+				(approval.status === "pending" || approval.task === request.task),
+		);
+		if (existingSame) return { kind: "duplicate", approval: existingSame };
+		const pendingCards = existing.filter(
+			(approval) => approval.kind === "memory" && approval.status === "pending",
+		).length;
+		if (pendingCards >= MAX_CARDS_PER_CALL) return { kind: "capped", pendingCards };
+		const origin = await originOf(request.conversationId, request.bot);
+		const jobRef = await jobRefOf(request.conversationId);
+		const roomRef = await roomRefOf(request.conversationId, request.bot);
+		const now = clock();
+		let entryId: number | undefined;
+		let refEntryId: number | undefined;
+		const { approval, roomEntryId } = await open().commit(async (tx) => {
+			const added = await addApproval(tx, request.conversationId, {
+				bot: request.bot.slug,
+				origin,
+				...(jobRef ? { jobId: jobRef.jobId } : {}),
+				...(roomRef ?? {}),
+				kind: "memory",
+				host: "memory",
+				method: request.action,
+				pathPreview: request.summary,
+				argsHash: request.quarantineId,
+				body: request.body,
+				expiresAt:
+					origin === "chat" && Number(request.conversationId) === Number(request.bot.conversationId)
+						? 0
+						: now + (origin === "routine" && jobRef ? ROUTINE_APPROVAL_TTL_MS : APPROVAL_TTL_MS),
+				at: now,
+				task: request.task,
+				callId: request.callId,
+			});
+			const entry = await tx.appendEntry(request.conversationId, {
+				kind: APPROVAL_ENTRY_KIND,
+				data: { id: added.approval.id },
+			});
+			entryId = Number(entry.id);
+			if (jobRef) {
+				const ref = await tx.appendEntry(jobRef.parent, {
+					kind: APPROVAL_REF_ENTRY_KIND,
+					data: {
+						id: added.approval.id,
+						conversation: Number(request.conversationId),
+						jobId: jobRef.jobId,
+					},
+				});
+				refEntryId = Number(ref.id);
+			}
+			return added;
+		}, ctx);
+		notifyRaised(
+			approval,
+			request.conversationId,
+			request.bot,
+			{ ...(jobRef ? { jobRef } : {}), ...(roomRef ? { roomRef } : {}) },
+			{
+				...(entryId === undefined ? {} : { entryId }),
+				...(refEntryId === undefined ? {} : { refEntryId }),
+				...(roomEntryId === undefined ? {} : { roomEntryId }),
+			},
+		);
+		return { kind: "raised", approval };
+	}
+
 	/**
 	 * Mark due cards `expired` in one commit and drop their grants; returns what expired. Commits only when a `pending` card
 	 * is actually due (`expiresAt > 0 && expiresAt <= now`), so a read-only caller (the pending list, a decision log) that
@@ -1564,9 +1773,67 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		return expired;
 	}
 
+	function computerDecisionBlockText(
+		toolName: string,
+		decision: "denied" | "cancelled" | "expired",
+	): string {
+		if (decision === "cancelled") {
+			return `Computer access (${toolName}) was cancelled by the user's new message; this command or file change was not run.`;
+		}
+		if (decision === "expired") {
+			return `Computer access (${toolName}) expired without approval; this command or file change was not run.`;
+		}
+		return `The user denied computer access (${toolName}). This command or file change was not run; do not retry it.`;
+	}
+
 	// beforeTool also runs for nested calls (pi-durable dist/harness/types.d.ts:1087-1110).
-	async function computerGate(call: ToolHookCall, api: HookApi) {
+	async function computerGate(call: ToolHookCall, api: HookApi, context: Context) {
 		if (!["bash", "write", "edit"].includes(call.name)) return undefined;
+		const sigKey = `approval:computer:${Number(api.taskId)}:${call.id}`;
+		const sig = await api.readSignal(ApprovalDecisionSignal, sigKey, context);
+		if (sig?.kind === "value") {
+			if (sig.value.decision === "allowed") return undefined;
+			return { block: computerDecisionBlockText(call.name, sig.value.decision) };
+		}
+		if (sig?.kind === "expired") {
+			const botForExpire = await botForConversation(api, api.conversationId);
+			if (botForExpire) await expireDue(botForExpire.slug, api.conversationId);
+			return { block: computerDecisionBlockText(call.name, "expired") };
+		}
+		const existingCards = await listApprovals(api, api.conversationId);
+		const ownCard = existingCards.findLast(
+			(card) =>
+				card.kind === "computer" && card.task === Number(api.taskId) && card.callId === call.id,
+		);
+		if (ownCard) {
+			if (ownCard.status === "allowed") return undefined;
+			if (ownCard.status === "pending") {
+				if (ownCard.expiresAt > 0 && ownCard.expiresAt <= clock()) {
+					await expireDue(ownCard.bot, api.conversationId);
+					return { block: computerDecisionBlockText(call.name, "expired") };
+				}
+				return {
+					sleep: {
+						signals: [ApprovalDecisionSignal.key(sigKey)],
+						...(ownCard.expiresAt > 0 ? { until: ownCard.expiresAt } : {}),
+					},
+				};
+			}
+			if (
+				ownCard.status === "denied" ||
+				ownCard.status === "cancelled" ||
+				ownCard.status === "expired"
+			) {
+				return { block: computerDecisionBlockText(call.name, ownCard.status) };
+			}
+		}
+		const breaker = await checkDenialBreaker(api, api.conversationId, [
+			`computer:${call.name.toLowerCase()}`,
+			"computer",
+		]);
+		if (breaker.tripped) {
+			return { block: denialBreakerBlockText(breaker.label, breaker.count) };
+		}
 		const { mode, computer: globalComputer, askRules, allowRules } = await readPermissions(api);
 		// The bot's own Computer rule (`BotRecord.computer`) tightens the owner's global one — the stricter of the two
 		// applies (never > ask > allow), and a per-bot "ask" is a floor the global "allow-all" cannot lift: a template
@@ -1638,13 +1905,42 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			argsText: preview,
 			argsHash: hash,
 			kind: "computer",
+			parkedSignal: { taskId: Number(api.taskId), key: sigKey },
 			...(rule ? { rule } : {}),
 		});
+		if (outcome.kind === "capped") {
+			return {
+				block:
+					"Computer access is waiting for approval. Too many cards are waiting; decide those first.",
+			};
+		}
+		const card = outcome.approval;
+		if (!card) {
+			return {
+				block:
+					"Computer access needs your approval. A card is waiting; this command or file change was not run.",
+			};
+		}
+		if (
+			outcome.kind === "duplicate" &&
+			(card.task !== Number(api.taskId) || card.callId !== call.id)
+		) {
+			return {
+				block:
+					"Computer access needs your approval. An identical card is already waiting; this duplicate command or file change was not run.",
+			};
+		}
+		if (card.status === "allowed") return undefined;
+		if (card.status !== "pending") {
+			const status =
+				card.status === "cancelled" || card.status === "expired" ? card.status : "denied";
+			return { block: computerDecisionBlockText(call.name, status) };
+		}
 		return {
-			block:
-				outcome.kind === "capped"
-					? "Computer access is waiting for approval. Too many cards are waiting; decide those first."
-					: "Computer access needs your approval. A card is waiting; this command or file change was not run.",
+			sleep: {
+				signals: [ApprovalDecisionSignal.key(sigKey)],
+				...(card.expiresAt > 0 ? { until: card.expiresAt } : {}),
+			},
 		};
 	}
 
@@ -1797,6 +2093,35 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			await submitRetry(botRecord, conversationId, after);
 			return after;
 		}
+		if (after.kind === "memory") {
+			try {
+				await memoryAllowedHandler?.(after);
+			} catch (error) {
+				await memoryDeniedHandler?.(after).catch((error) => {
+					process.stderr.write(
+						`pi-bot approvals: could not reject quarantined memory for card ${after.id}: ${error instanceof Error ? error.message : String(error)}\n`,
+					);
+				});
+				if (after.jobId !== undefined)
+					await submitRetry(
+						botRecord,
+						conversationId,
+						after,
+						`The user allowed the ${after.method} memory change, but applying it failed. Continue what you were doing and report the result.`,
+					);
+				await open().commit(async (tx) => {
+					(await tx.doc(ApprovalDoc, conversationId, after.id, after.id)).grantWritten = true;
+				}, ctx);
+				after.grantWritten = true;
+				throw error;
+			}
+			if (after.jobId !== undefined) await submitRetry(botRecord, conversationId, after);
+			await open().commit(async (tx) => {
+				(await tx.doc(ApprovalDoc, conversationId, after.id, after.id)).grantWritten = true;
+			}, ctx);
+			after.grantWritten = true;
+			return after;
+		}
 		if (after.kind === "skill") {
 			try {
 				await skillAllowedHandler?.(after);
@@ -1896,9 +2221,33 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		}
 		const { after, transitioned, expired } = await open().commit(async (tx) => {
 			const now = clock();
-			const expired = await expireIn(tx, conversationId, now);
+			// Defer `appendDecision` table writes until after every `tx.signal()` call to avoid ReadAfterWrite.
+			const { ids: expired, toAppend: expiredToAppend } = await expireInCollect(
+				tx,
+				conversationId,
+				now,
+			);
+			const flushExpired = async () => {
+				for (const item of expiredToAppend) await appendDecision(tx, conversationId, item);
+			};
 			const doc = await tx.doc(ApprovalDoc, conversationId, id, id);
-			if (!decidable(doc.status)) return { after: { ...doc }, transitioned: false, expired }; // final, or cancelled
+			if (!decidable(doc.status)) {
+				// A parked routine card auto-denied by `expireInCollect` inside this commit is suppressed from `observeCommits`.
+				if (expired.includes(id) && doc.parkedSignals?.length) {
+					const expiredDecision =
+						doc.status === "denied" ? ("denied" as const) : ("expired" as const);
+					await Promise.all(
+						doc.parkedSignals.map((target) =>
+							tx.signal(target.taskId as TaskId, ApprovalDecisionSignal, target.key, {
+								cardId: id,
+								decision: expiredDecision,
+							}),
+						),
+					);
+				}
+				await flushExpired();
+				return { after: { ...doc }, transitioned: false, expired }; // final, or cancelled
+			}
 			if (
 				decision === "allow" &&
 				doc.askRequest !== undefined &&
@@ -1911,17 +2260,33 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 					doc.askRequest,
 				);
 				if (wait.cancelRequested) {
+					const parked = [...(doc.parkedSignals ?? [])];
 					doc.status = "cancelled";
 					doc.decidedBy = "user";
 					doc.decidedAt = now;
+					// Wake parked ToolTask before table writes so an ask-cancelled card never strands its task.
+					if (parked.length > 0) {
+						await Promise.all(
+							parked.map((target) =>
+								tx.signal(target.taskId as TaskId, ApprovalDecisionSignal, target.key, {
+									cardId: id,
+									decision: "cancelled",
+								}),
+							),
+						);
+					}
 					const moved = { ...doc };
+					await flushExpired();
 					await appendDecision(tx, conversationId, moved);
 					return { after: moved, transitioned: true, expired };
 				}
 			}
 			// A bot card that cannot be made (name taken, too many bots) refuses the whole transition: it stays pending.
 			if (decision === "allow" && doc.kind === "bot") await assertCanMakeBot(tx, doc.method);
-			doc.status = decision === "allow" ? "allowed" : "denied";
+			const wasPending = doc.status === "pending";
+			const nextStatus = decision === "allow" ? ("allowed" as const) : ("denied" as const);
+			const parked = [...(doc.parkedSignals ?? [])];
+			doc.status = nextStatus;
 			if (decision === "allow" && scope === "chat") {
 				doc.grantScope = "chat";
 				const host = normalizeWebHost(doc.pathPreview || doc.host);
@@ -1937,10 +2302,37 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			}
 			doc.decidedBy = "user";
 			doc.decidedAt = now;
+			// Deliver parked signals BEFORE any table write (`appendDecision` calls `tx.appendEntry`) to avoid ReadAfterWrite.
+			// Keep `doc.parkedSignals` when a live sleeping task received the signal so `jobs.ts` and `approvals.ts` know
+			// it resumed in-place; clear it only when falling back to `applyAllow` (e.g., late Allow on an expired card).
+			let deliveredCount = 0;
+			const stillParked = (wasPending || expired.includes(id)) && parked.length > 0;
+			if (stillParked) {
+				const results = await Promise.all(
+					parked.map((target) =>
+						tx.signal(target.taskId as TaskId, ApprovalDecisionSignal, target.key, {
+							cardId: id,
+							decision: nextStatus,
+						}),
+					),
+				);
+				deliveredCount = results.filter((r) => r === "delivered").length;
+				if (nextStatus === "allowed" && deliveredCount > 0) doc.grantWritten = true;
+			}
+			if (nextStatus === "allowed" && (!stillParked || deliveredCount === 0)) {
+				doc.parkedSignals = [];
+			}
+			if (nextStatus === "allowed") await recordApprovalAllow(tx, conversationId, doc);
+			else {
+				const live = await tx.doc(LiveDoc, conversationId);
+				const runFirst = live.run?.first !== undefined ? Number(live.run.first) : undefined;
+				await recordApprovalDenial(tx, conversationId, doc, runFirst);
+			}
 			const moved = { ...doc };
 			// Display only, in THIS commit: an open stream hears of the decision exactly when the decision exists, and only
 			// when this commit moved the card — a replay or a second answer appends nothing. A job's card is mirrored into
 			// the parent chat (`approval-ref`): the decision is written to both.
+			await flushExpired();
 			await appendDecision(tx, conversationId, moved);
 			return { after: moved, transitioned: true, expired };
 		}, ctx);
@@ -1953,6 +2345,13 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			dropGrants(botSlug, conversationId, [id]);
 			dropToolGrants(botSlug, conversationId, [id]);
 			dropWebGrants(botSlug, conversationId, [id]);
+			if (after.kind === "memory") {
+				await memoryDeniedHandler?.(after).catch((error) => {
+					process.stderr.write(
+						`pi-bot approvals: could not reject quarantined memory for card ${id}: ${error instanceof Error ? error.message : String(error)}\n`,
+					);
+				});
+			}
 		} else if (after.status === "allowed" && !after.grantWritten) {
 			// The same side effects a replay after a crash takes: the grant file, the flag, the retry.
 			return await applyAllow(botRecord, conversationId, after, now);
@@ -1971,6 +2370,84 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		},
 		attach(h) {
 			harness = h;
+			// Wake parked `beforeTool` tasks when an approval transitions out of `"pending"` outside `decideNow`
+			// (such as `cancelIn`, `cancelForAsk`, or `expireIn`, which run after table writes like `conversation.admit`).
+			// Defer Session API reads off synchronous `advance` (`pi-durable/dist/types.d.ts:1129-1130`).
+			// Never suppress during `decideNow`: `deliverSignal` and `rejectQuarantinedMemory` are idempotent, so
+			// keeping observation active prevents a concurrent cancel/expire from losing its wake.
+			const pendingObserve: { convId: ConversationId; cardId: string }[] = [];
+			let drainScheduled = false;
+			const drainObserved = () => {
+				drainScheduled = false;
+				const batch = pendingObserve.splice(0, pendingObserve.length);
+				for (const { convId, cardId } of batch) {
+					void h
+						.snapshot(ApprovalDoc, convId, cardId, ctx)
+						.then((card) => {
+							if (!card) return;
+							if (
+								card.kind === "memory" &&
+								(card.status === "denied" || card.status === "cancelled")
+							) {
+								void memoryDeniedHandler?.(card).catch((error) => {
+									process.stderr.write(
+										`pi-bot approvals: could not reject quarantined memory for card ${cardId}: ${error instanceof Error ? error.message : String(error)}\n`,
+									);
+								});
+							}
+							if (!card.parkedSignals?.length) return;
+							if (
+								card.status !== "allowed" &&
+								card.status !== "denied" &&
+								card.status !== "cancelled" &&
+								card.status !== "expired"
+							)
+								return;
+							const decision = card.status;
+							for (const target of card.parkedSignals) {
+								void h
+									.signal(
+										target.taskId as TaskId,
+										ApprovalDecisionSignal,
+										target.key,
+										{ cardId, decision },
+										ctx,
+									)
+									.catch((error) => {
+										process.stderr.write(
+											`pi-bot approvals: could not signal parked task ${target.taskId} for card ${cardId}: ${error instanceof Error ? error.message : String(error)}\n`,
+										);
+									});
+							}
+						})
+						.catch((error) => {
+							process.stderr.write(
+								`pi-bot approvals: could not inspect observed card ${cardId}: ${error instanceof Error ? error.message : String(error)}\n`,
+							);
+						});
+				}
+			};
+			h.observeCommits({
+				advance: (publication) => {
+					for (const change of publication.changes) {
+						if (
+							change.type !== "document" ||
+							change.record.kind !== "pibot.approval" ||
+							change.conversationId === undefined ||
+							change.record.key === undefined
+						)
+							continue;
+						const convId = change.conversationId;
+						const cardId = change.record.key;
+						pendingObserve.push({ convId, cardId });
+					}
+					if (pendingObserve.length > 0 && !drainScheduled) {
+						drainScheduled = true;
+						queueMicrotask(drainObserved);
+					}
+				},
+				end: () => {},
+			});
 		},
 		async recoverAllowedCards() {
 			const h = open();
@@ -1979,6 +2456,44 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 					const conversation = await h.conversation(conversationId, ctx);
 					if (!conversation) continue;
 					for (const card of await listApprovals(h, conversationId)) {
+						// Re-signal terminal cards whose parked ToolTask may have missed an in-memory `observeCommits` wake before a crash.
+						if (
+							card.bot === bot.slug &&
+							card.parkedSignals?.length &&
+							(card.status === "denied" || card.status === "cancelled" || card.status === "expired")
+						) {
+							for (const target of card.parkedSignals) {
+								await h
+									.signal(
+										target.taskId as TaskId,
+										ApprovalDecisionSignal,
+										target.key,
+										{ cardId: card.id, decision: card.status },
+										ctx,
+									)
+									.catch((error) => {
+										process.stderr.write(
+											`pi-bot approvals: could not re-signal parked task ${target.taskId} for card ${card.id}: ${error instanceof Error ? error.message : String(error)}\n`,
+										);
+									});
+							}
+						}
+						// Repair denied/cancelled memory cards whose fire-and-forget quarantine rejection was cut off by a crash.
+						// Expired memory cards stay pending on purpose so late Allow can still promote them.
+						if (
+							card.bot === bot.slug &&
+							card.kind === "memory" &&
+							(card.status === "denied" || card.status === "cancelled")
+						) {
+							try {
+								await memoryDeniedHandler?.(card);
+							} catch (error) {
+								process.stderr.write(
+									`pi-bot approvals: could not reject quarantined memory for card ${card.id} of ${bot.slug}: ${error instanceof Error ? error.message : String(error)}\n`,
+								);
+							}
+							continue;
+						}
 						if (card.status !== "allowed" || card.bot !== bot.slug) continue;
 						// One try per card, wrapping the reads as well as every branch: a card that cannot be repaired (a read
 						// throwing on a closing Session, a failed admission, a bad proposal) must not stop the sweep, and it
@@ -2042,11 +2557,18 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		},
 		raiseBot,
 		raiseApp,
+		raiseMemory,
 		onAllowBot(handler) {
 			botAllowedHandler = handler;
 		},
 		onAllowApp(handler) {
 			appAllowedHandler = handler;
+		},
+		onAllowMemory(handler) {
+			memoryAllowedHandler = handler;
+		},
+		onDenyMemory(handler) {
+			memoryDeniedHandler = handler;
 		},
 		cancelIn,
 		cancelForAsk,
@@ -2097,7 +2619,10 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 	): Promise<{ submission: Submission; cancelled: number }> {
 		// The common case: a chat that never had a card writes nothing extra (a commit here would create the index
 		// doc even when there is nothing to cancel).
-		if ((await knownIds(conversation.id)).length === 0)
+		const existingIds = await knownIds(conversation.id);
+		const breaker = await open().snapshot(DenialBreakerDoc, conversation.id, ctx);
+		const hasBreakerState = breaker !== undefined && Object.keys(breaker.scopes).length > 0;
+		if (existingIds.length === 0 && !hasBreakerState)
 			return { submission: await conversation.submit(draft, ctx), cancelled: 0 };
 		// Cancellation and admission in ONE commit: the message is stored together with the cancellations, or neither.
 		// Documents may be written before the admission; the admission itself writes first among table writes
@@ -2108,9 +2633,12 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 				draft.requestId !== undefined &&
 				(await tx.submissionByRequest(conversation.id, draft.requestId)) !== undefined;
 			const submissionId = await conversation.admit(tx, draft);
-			const result: CancelResult = replay
-				? { cancelled: [], revoke: [] }
-				: await cancelIn(tx, conversation.id);
+			// Skip cancelIn when no approval index exists so resetting a breaker never mints an empty ApprovalIndexDoc.
+			const result: CancelResult =
+				replay || existingIds.length === 0
+					? { cancelled: [], revoke: [] }
+					: await cancelIn(tx, conversation.id);
+			if (!replay) await resetDenialBreaker(tx, conversation.id);
 			return { revoke: result.revoke, cancelled: result.cancelled.length, submissionId };
 		}, ctx);
 		const slug = (await botForConversation(open(), conversation.id))?.slug ?? "";

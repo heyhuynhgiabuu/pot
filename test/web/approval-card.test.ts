@@ -26,8 +26,8 @@ import {
 	stripCards,
 	waitingBots,
 } from "../../web/src/approvals.ts";
-import { decisionWords, resolvedOutcome } from "../../web/src/inbox.ts";
-import { historyStatusWords } from "../../web/src/permission-words.ts";
+import { canDecide, decisionWords, resolvedOutcome } from "../../web/src/inbox.ts";
+import { historyStatusWords, requestLine } from "../../web/src/permission-words.ts";
 import { railLabel, statusWords } from "../../web/src/rail.ts";
 import { shortcutBots } from "../../web/src/shortcuts.ts";
 import { layout, rowSentence } from "../../web/src/sidebar.ts";
@@ -899,5 +899,49 @@ test("ApprovalCard: web read cards in chat show Allow <host> in this chat and re
 		]) {
 			assert.doesNotMatch(ssr.renderCard(disallowed, "card"), /in this chat/);
 		}
+	});
+});
+
+test("memory approval cards require full preview, stay card-only in inbox, and format in Permissions history", async () => {
+	const memCard = card({
+		kind: "memory",
+		host: "memory",
+		method: "add",
+		pathPreview: "Save bot memory: Prefer concise replies",
+		body: "Tainted sources: web_search\nScope: bot\nAction: add\nText: Prefer concise replies",
+	});
+	assert.equal(approvalTitle("Pi", memCard), "Allow Pi to update its memory?");
+	assert.equal(
+		approvalPlain(memCard),
+		"Save bot memory: Prefer concise replies Nothing is saved until you answer.",
+	);
+	assert.equal(
+		approvalPlain({ ...memCard, pathPreview: "" }),
+		"Memory change from untrusted content. Nothing is saved until you answer.",
+	);
+	assert.equal(
+		approvalLine({ ...memCard, status: "allowed" }),
+		"Allowed: memory updated — Save bot memory: Prefer concise replies",
+	);
+	assert.equal(approvalLine({ ...memCard, status: "denied" }), "Denied: memory was not changed");
+	assert.equal(approvalLine({ ...memCard, status: "expired" }), "Expired: memory was not changed");
+	assert.equal(
+		approvalLine({ ...memCard, status: "cancelled" }),
+		"Cancelled: memory was not changed",
+	);
+	assert.equal(
+		canDecide({ kind: "approval", at: 0, approval: memCard }),
+		false,
+		"memory Allow stays card-only so the owner reads the full quarantined body",
+	);
+	assert.equal(requestLine(memCard), "memory: add — Save bot memory: Prefer concise replies");
+	await withSsr((ssr) => {
+		const html = ssr.renderCard(memCard, "card");
+		assert.match(html, /Allow Pi to update its memory\?/);
+		assert.match(html, /Tainted sources: web_search/);
+		assert.match(html, /class="approval-skill-body"/);
+		const stripHtml = ssr.renderCard(memCard, "strip");
+		assert.match(stripHtml, /Tainted sources: web_search/);
+		assert.doesNotMatch(html, /\sstyle=/);
 	});
 });

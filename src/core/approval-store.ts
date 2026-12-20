@@ -10,9 +10,26 @@
 // `decidedBy`/`decidedAt` who and when. Entries are never rewritten after a decision, so the history stays readable.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, DocumentReader, Tx } from "@earendil-works/pi-durable";
-import { defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily, defineSignal } from "@earendil-works/pi-durable";
+import { obj, oneOf, str } from "@earendil-works/pi-schema";
 
 const ctx = BACKGROUND_CONTEXT;
+
+/** Signal delivered to parked `beforeTool` tasks when an approval card leaves `"pending"`. */
+export const ApprovalDecisionSignal = defineSignal({
+	name: "pibot.approval-decision",
+	version: 1,
+	schema: obj({
+		cardId: str(),
+		decision: oneOf(["allowed", "denied", "cancelled", "expired"] as const),
+	}),
+});
+
+/** Parked `ToolTask` signal target waiting on an approval card's decision. */
+export type ParkedApprovalSignal = {
+	taskId: number;
+	key: string;
+};
 
 /** Entry kind of the follow-up message an Allow submits (`data: { id, host, method }`); the model sees `content`. */
 export const APPROVAL_RETRY_ENTRY_KIND = "pibot.approval-retry";
@@ -44,7 +61,7 @@ export type ApprovalOrigin = "chat" | "routine" | "bot";
  * `pathPreview` = plain-language summary, `argsHash` = canonical sha256 of the pack, `body` = full technical preview.
  */
 export type ApprovalKind =
-	"egress" | "tool" | "computer" | "skill" | "web" | "login" | "bot" | "app";
+	"egress" | "tool" | "computer" | "skill" | "web" | "login" | "bot" | "app" | "memory";
 
 export type ApprovalStatus =
 	"pending" | "allowed" | "auto-allowed" | "denied" | "expired" | "cancelled";
@@ -110,6 +127,11 @@ export type Approval = {
 	 * flag set never grants again (a consumed grant stays consumed).
 	 */
 	grantWritten: boolean;
+	/**
+	 * Parked `beforeTool` task signals waiting on this card (`pi-durable@1.10.0` `parkAtGate`). When non-empty,
+	 * deciding the card wakes the parked tool call in-place via `ApprovalDecisionSignal` without a synthetic retry.
+	 */
+	parkedSignals?: ParkedApprovalSignal[];
 };
 
 type IndexValue = { ids: string[]; next: number };
@@ -288,6 +310,21 @@ export async function retireApprovals(
 	for (const id of ids) await tx.retireDoc(ApprovalDoc, conversationId, id);
 	const index = await tx.doc(ApprovalIndexDoc, conversationId);
 	index.ids.splice(0, index.ids.length);
+}
+
+/** Inside `tx`: attach a parked `beforeTool` task signal to an existing pending approval card (deduplicated). */
+export async function attachParkedSignal(
+	tx: Tx,
+	conversationId: ConversationId,
+	cardId: string,
+	signal: ParkedApprovalSignal,
+): Promise<Readonly<Approval>> {
+	const doc = await tx.doc(ApprovalDoc, conversationId, cardId, cardId);
+	const list = doc.parkedSignals ?? [];
+	if (!list.some((item) => item.taskId === signal.taskId && item.key === signal.key)) {
+		doc.parkedSignals = [...list, signal];
+	}
+	return { ...doc };
 }
 
 /** The ids of a bot's approvals, for a caller that must retire them (`retireApprovals`). */

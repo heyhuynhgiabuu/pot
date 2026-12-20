@@ -213,8 +213,8 @@ export function createSandboxEnv(options: CreateSandboxEnvOptions): SandboxEnv {
 		},
 		close: async () => {
 			closed = true;
-			// Ends the launcher's stdin and SIGTERMs it; the launcher then closes the VM.
-			connection.close();
+			// Ends the launcher's stdin and SIGTERMs it; the launcher then closes the VM (`Connection.close` returns Promise<void> in pi-env 1.10.0, dist/connection.d.ts:124).
+			await connection.close().catch(() => {});
 			try {
 				await waitForLauncherExit(disk);
 			} finally {
@@ -235,10 +235,31 @@ export function createLauncherTransport(options: {
 	turns: ReturnType<typeof bootTurns>;
 	isClosed: () => boolean;
 	command: (bootId: string) => readonly string[];
-}): (token: string, events: TransportEvents) => Promise<Transport> {
-	return async (token, events) => {
-		const release = await options.queue.acquire();
-		if (options.isClosed()) {
+}): (token: string, events: TransportEvents, signal?: AbortSignal) => Promise<Transport> {
+	return async (token, events, signal) => {
+		if (options.isClosed() || signal?.aborted) {
+			throw new Error("sandbox closed");
+		}
+		const acquired = options.queue.acquire();
+		let onAbort: (() => void) | undefined;
+		const aborted = new Promise<never>((_resolve, reject) => {
+			onAbort = () => reject(new Error("sandbox closed"));
+			signal?.addEventListener("abort", onAbort, { once: true });
+		});
+		let release: () => void;
+		try {
+			release = await Promise.race([acquired, aborted]);
+		} catch (error) {
+			// Release the boot-queue turn immediately if it arrives after close/abort.
+			void acquired.then(
+				(later) => later(),
+				() => {},
+			);
+			throw error;
+		} finally {
+			if (onAbort) signal?.removeEventListener("abort", onAbort);
+		}
+		if (options.isClosed() || signal?.aborted) {
 			release();
 			throw new Error("sandbox closed");
 		}

@@ -545,6 +545,11 @@ test("recovery admits every missed retry: a sibling queues behind the first, nev
 					expiresAt: f.timers.now + CONNECTOR_GRANT_TTL_MS,
 				});
 		}
+		// Queue faux responses BEFORE committing the allow so the parked `write` wake never outraces `setResponses`.
+		f.bot().faux.setResponses([
+			fauxAssistantMessage("Finished the job with evidence."),
+			fauxAssistantMessage("Finished the job with evidence."),
+		]);
 		await f.bot().harness.commit(async (tx) => {
 			for (const cardId of [first.id, second.approval.id]) {
 				const doc = await tx.doc(ApprovalDoc, childId, cardId, cardId);
@@ -555,39 +560,20 @@ test("recovery admits every missed retry: a sibling queues behind the first, nev
 			}
 			return undefined;
 		}, ctx);
-		// The first retry's turn retries the gated `write` (grant in place), then finishes; the queued
-		// sibling retry just reports done — no new gated call.
-		f.bot().faux.setResponses([
-			(context) =>
-				context.messages.at(-1)?.role === "toolResult"
-					? fauxAssistantMessage("Finished the job with evidence.")
-					: fauxAssistantMessage(
-							[
-								fauxToolCall("write", {
-									path: "approval-required.txt",
-									content: "written after approval",
-								}),
-							],
-							{ stopReason: "toolUse" },
-						),
-			fauxAssistantMessage("Finished the job with evidence."),
-			fauxAssistantMessage("Finished the job with evidence."),
-		]);
-		// Two check-in wakes: the first misses the retries, the second re-submits them — the first
-		// admission makes the child busy, so the sibling queues instead of rejecting.
+		// Two check-in wakes: the first misses the retry for `second`, the second re-submits it.
 		await f.timers.advance(10 * 60_000 + 1);
 		await f.timers.advance(10 * 60_000 + 1);
 		await f.wait(async () => (await f.bot().jobs.ops.read(f.bot().root.id, id))?.endedAt !== 0);
 		const job = await f.bot().jobs.ops.read(f.bot().root.id, id);
 		assert.equal(job?.status, "done");
-		// Both retries were admitted: each carries its own retry entry on the child.
+		// Non-parked `second` got its retry entry; parked `first` resumed in-place with no synthetic retry.
 		const child = await f.bot().harness.conversation(childId, ctx);
 		const entries = (await child?.entries({}, 200, undefined, ctx))?.items ?? [];
 		const retries = entries
 			.filter((entry) => entry.kind === APPROVAL_RETRY_ENTRY_KIND)
 			.map((entry) => (entry.data as { id?: string }).id)
 			.sort();
-		assert.deepEqual(retries, [first.id, second.approval.id].sort());
+		assert.deepEqual(retries, [second.approval.id]);
 	});
 });
 
@@ -657,6 +643,7 @@ test("a restart between sibling retry admissions still admits the missing retry"
 			.filter((entry) => entry.kind === APPROVAL_RETRY_ENTRY_KIND)
 			.map((entry) => (entry.data as { id?: string }).id)
 			.sort();
-		assert.deepEqual(retries, [first.id, second.approval.id].sort());
+		// Parked `first` resumed in-place (no synthetic retry); non-parked `second` got its recovered retry.
+		assert.deepEqual(retries, [second.approval.id]);
 	});
 });

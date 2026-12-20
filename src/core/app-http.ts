@@ -16,8 +16,7 @@
 import { lookup } from "node:dns/promises";
 import type {
 	Extension,
-	HookApi,
-	ToolHookCall,
+	ToolHooks,
 	ToolNamespace,
 	ToolRegistration,
 } from "@earendil-works/pi-durable";
@@ -525,7 +524,7 @@ export type BuildDeclarativeAppExtensionOptions = {
 	connector: ConnectorRecord;
 	pack: LoadedAppPack & { manifest: HttpDeclarativeAppPackManifest };
 	appPacks: AppPackStore;
-	gateHook: (call: ToolHookCall, api: HookApi) => Promise<{ block: string } | undefined>;
+	gateHook: ToolHooks["beforeTool"];
 	getAuth: () => Promise<ConnectorSecret>;
 	getRedactionSecrets: () => Promise<readonly ConnectorSecret[]>;
 	fetch?: WebFetchFn;

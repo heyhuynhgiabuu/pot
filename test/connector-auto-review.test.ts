@@ -168,13 +168,16 @@ test("always-allow faux judge still produces a card and 0 MCP calls for global a
 			const beforeCards = (await bot.approvals.list(bot.root.id)).length;
 			const { steps, getJudgeCalls } = createAlwaysAllowSteps({ args: c.args });
 			bot.faux.setResponses(steps);
-			await (await bot.root.submit({ type: "input", content: c.name }, ctx)).wait(ctx);
+			const sub = await bot.root.submit({ type: "input", content: c.name }, ctx);
+			await until(async () => (await bot.approvals.list(bot.root.id)).length === beforeCards + 1);
 			assert.equal(server.calls.length, 0, `${c.name}: 0 MCP calls`);
 			assert.equal(getJudgeCalls(), c.expectJudgeCalls, `${c.name}: judge calls`);
 			const cards = await bot.approvals.list(bot.root.id);
 			assert.equal(cards.length, beforeCards + 1, `${c.name}: raised a card`);
 			assert.equal(cards.at(-1)?.status, "pending", `${c.name}: card is pending`);
 			assert.equal(cards.at(-1)?.kind, "tool", `${c.name}: card kind is tool`);
+			await bot.approvals.cancelFor("pi", bot.root.id);
+			await sub.wait(ctx);
 		}
 	} finally {
 		await bot.close();
@@ -206,13 +209,16 @@ test("always-allow faux judge still produces a card and 0 MCP calls for origin b
 		assert.ok(room);
 		const roomRun = createAlwaysAllowSteps({ args: { key: "room", text: "from room" } });
 		bot.faux.setResponses(roomRun.steps);
-		await (await room.submit({ type: "input", content: "write note" }, ctx)).wait(ctx);
+		const roomSub = await room.submit({ type: "input", content: "write note" }, ctx);
+		await until(async () => (await bot.approvals.list(roomId)).length === 1);
 		assert.equal(server.calls.length, 0, "room: 0 MCP calls");
 		assert.equal(roomRun.getJudgeCalls(), 0, "room: 0 judge calls");
 		const roomCards = await bot.approvals.list(roomId);
 		assert.equal(roomCards.length, 1);
 		assert.equal(roomCards[0]?.status, "pending");
 		assert.equal(roomCards[0]?.origin, "bot");
+		await bot.approvals.cancelFor("pi", roomId);
+		await roomSub.wait(ctx);
 
 		// 2. ask_bot from another bot (targeting pi's 1:1 conversation)
 		const { conversation: asker } = await createBot(bot.harness, {
@@ -245,12 +251,13 @@ test("always-allow faux judge still produces a card and 0 MCP calls for origin b
 			fauxAssistantMessage("done"),
 		]);
 		await (await asker.submit({ type: "input", content: "ask pi" }, ctx)).wait(ctx);
-		await bot.root.waitForIdle(ctx);
 		await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
 		assert.equal(server.calls.length, 0, "ask_bot: 0 MCP calls");
 		assert.equal(piJudgeCalls, 0, "ask_bot: 0 judge calls");
 		const askCards = await bot.approvals.list(bot.root.id);
 		assert.equal(askCards[0]?.status, "pending");
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await bot.root.waitForIdle(ctx);
 
 		// 3. Routine job (origin: routine)
 		const routineRun = createAlwaysAllowSteps({ args: { key: "routine", text: "from routine" } });
@@ -316,12 +323,15 @@ test("burst cap: first 3 review calls run, 4th cards with 0 judge calls, and aft
 		t += 1_000;
 		const fourth = createAlwaysAllowSteps({ args: { key: "k4", text: "v4" } });
 		bot.faux.setResponses(fourth.steps);
-		await (await bot.root.submit({ type: "input", content: "call 4" }, ctx)).wait(ctx);
+		const sub4 = await bot.root.submit({ type: "input", content: "call 4" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 4);
 		assert.equal(fourth.getJudgeCalls(), 0, "4th call capped before judge");
 		assert.equal(server.calls.length, 3, "4th call does not run");
 		const cardsAfter4 = await bot.approvals.list(bot.root.id);
 		assert.equal(cardsAfter4.length, 4);
 		assert.equal(cardsAfter4.at(-1)?.status, "pending");
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub4.wait(ctx);
 
 		// A different tool (send_mail) has its own independent bucket
 		const otherTool = createAlwaysAllowSteps({
@@ -380,12 +390,15 @@ test("verdicts: ask+allow both -> card, none -> card, judge failure/timeout -> c
 			},
 		});
 		bot.faux.setResponses(both.steps);
-		await (await bot.root.submit({ type: "input", content: "both" }, ctx)).wait(ctx);
+		const sub1 = await bot.root.submit({ type: "input", content: "both" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
 		assert.equal(server.calls.length, 0);
 		assert.equal(both.getJudgeCalls(), 1);
 		let cards = await bot.approvals.list(bot.root.id);
 		assert.equal(cards.at(-1)?.status, "pending");
 		assert.deepEqual(cards.at(-1)?.rule, { kind: "matched", text: "Ask on external sends" });
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub1.wait(ctx);
 
 		// 2. none verdict -> card without rule
 		const none = createAlwaysAllowSteps({
@@ -393,12 +406,15 @@ test("verdicts: ask+allow both -> card, none -> card, judge failure/timeout -> c
 			onJudge: () => fauxAssistantMessage('{"ask":null,"allow":null}'),
 		});
 		bot.faux.setResponses(none.steps);
-		await (await bot.root.submit({ type: "input", content: "none" }, ctx)).wait(ctx);
+		const sub2 = await bot.root.submit({ type: "input", content: "none" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 2);
 		assert.equal(server.calls.length, 0);
 		cards = await bot.approvals.list(bot.root.id);
 		assert.equal(cards.length, 2);
 		assert.equal(cards.at(-1)?.status, "pending");
 		assert.equal(cards.at(-1)?.rule, undefined);
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub2.wait(ctx);
 
 		// 3. allow-all + none verdict -> still raises card (allow-all never bypasses review)
 		await setPermissions(bot.harness, { mode: "allow-all" });
@@ -407,11 +423,14 @@ test("verdicts: ask+allow both -> card, none -> card, judge failure/timeout -> c
 			onJudge: () => fauxAssistantMessage('{"ask":null,"allow":null}'),
 		});
 		bot.faux.setResponses(allowAllNone.steps);
-		await (await bot.root.submit({ type: "input", content: "allow-all none" }, ctx)).wait(ctx);
+		const sub3 = await bot.root.submit({ type: "input", content: "allow-all none" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 3);
 		assert.equal(server.calls.length, 0);
 		cards = await bot.approvals.list(bot.root.id);
 		assert.equal(cards.length, 3);
 		assert.equal(cards.at(-1)?.status, "pending");
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub3.wait(ctx);
 		await setPermissions(bot.harness, { mode: "auto" });
 
 		// 4. judge failure (bad JSON) -> card with rule { kind: "failed" }
@@ -420,11 +439,14 @@ test("verdicts: ask+allow both -> card, none -> card, judge failure/timeout -> c
 			onJudge: () => fauxAssistantMessage("not valid json"),
 		});
 		bot.faux.setResponses(failed.steps);
-		await (await bot.root.submit({ type: "input", content: "failed" }, ctx)).wait(ctx);
+		const sub4 = await bot.root.submit({ type: "input", content: "failed" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 4);
 		assert.equal(server.calls.length, 0);
 		cards = await bot.approvals.list(bot.root.id);
 		assert.equal(cards.length, 4);
 		assert.deepEqual(cards.at(-1)?.rule, { kind: "failed" });
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub4.wait(ctx);
 
 		// 5. judge timeout -> card with rule { kind: "failed" }
 		let timedOutJudgeCalls = 0;
@@ -443,26 +465,29 @@ test("verdicts: ask+allow both -> card, none -> card, judge failure/timeout -> c
 			},
 			fauxAssistantMessage("done"),
 		]);
-		await (await bot.root.submit({ type: "input", content: "timeout" }, ctx)).wait(ctx);
+		const sub5 = await bot.root.submit({ type: "input", content: "timeout" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 5);
 		assert.equal(server.calls.length, 0);
 		assert.equal(timedOutJudgeCalls, 1);
 		cards = await bot.approvals.list(bot.root.id);
 		assert.equal(cards.length, 5);
 		assert.deepEqual(cards.at(-1)?.rule, { kind: "failed" });
-
-		// Cancel pending cards so we don't hit MAX_CARDS_PER_CALL (5) for the write check
 		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub5.wait(ctx);
 
 		// 6. write unchanged: 0 judge calls, raises card
 		await setBotConnectors(bot, "pi", [{ server: "notes", tools: { append_note: "write" } }]);
 		const writeRun = createAlwaysAllowSteps({ args: { key: "f", text: "write" } });
 		bot.faux.setResponses(writeRun.steps);
-		await (await bot.root.submit({ type: "input", content: "write mode" }, ctx)).wait(ctx);
+		const sub6 = await bot.root.submit({ type: "input", content: "write mode" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 6);
 		assert.equal(server.calls.length, 0);
 		assert.equal(writeRun.getJudgeCalls(), 0, "write mode never calls judge");
 		cards = await bot.approvals.list(bot.root.id);
 		assert.equal(cards.length, 6);
 		assert.equal(cards.at(-1)?.status, "pending");
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub6.wait(ctx);
 	} finally {
 		await bot.close();
 		await server.close();
@@ -522,46 +547,35 @@ test("allow verdict: 1 MCP call + durable audit record in history route, absent 
 					"no chat card appended",
 				);
 
-				// 2. Same exact args again -> allow verdict is NOT cached, so judge runs again; returning none raises a card
+				// 2. Same exact args again -> allow verdict is NOT cached, so judge runs again; returning none raises a card and parks
 				t += 1_000;
 				const repeatNone = createAlwaysAllowSteps({
 					args,
 					onJudge: () => fauxAssistantMessage('{"ask":null,"allow":null}'),
 				});
 				h.bot.faux.setResponses(repeatNone.steps);
-				await (await h.bot.root.submit({ type: "input", content: "repeat same args" }, ctx)).wait(
+				const repeatSub = await h.bot.root.submit(
+					{ type: "input", content: "repeat same args" },
 					ctx,
 				);
+				await until(async () => (await h.get("/api/approvals")).json.approvals.length === 1);
 				assert.equal(repeatNone.getJudgeCalls(), 1, "allow verdict was not cached");
 				assert.equal(server.calls.length, 1, "blocked when judge returns none");
 				const pendingAfterNone = await h.get("/api/approvals");
 				assert.equal(pendingAfterNone.json.approvals.length, 1);
 				const card = pendingAfterNone.json.approvals[0];
 
-				// 3. Human one-shot grant runs without re-judging
-				let retryJudgeCalls = 0;
-				h.bot.faux.setResponses([
-					(context) => {
-						if (isJudgeCall(context)) {
-							retryJudgeCalls += 1;
-							return fauxAssistantMessage('{"ask":null,"allow":null}');
-						}
-						if (context.messages.at(-1)?.role === "toolResult") {
-							return fauxAssistantMessage("done");
-						}
-						return makeCodemodeCall("append_note", args);
-					},
-					fauxAssistantMessage("done"),
-				]);
+				// 3. Human one-shot grant wakes the parked call in-place without re-judging
 				const decided = await h.post(`/api/bots/pi/approvals/${card.id}`, {
 					conversation: Number(h.bot.root.id),
 					decision: "allow",
 				});
 				assert.equal(decided.status, 200);
 				assert.equal(decided.json.status, "allowed");
+				await repeatSub.wait(ctx);
 				await h.bot.root.waitForIdle(ctx);
 				assert.equal(server.calls.length, 2, "human grant ran the MCP call");
-				assert.equal(retryJudgeCalls, 0, "human one-shot grant did not re-judge");
+				assert.equal(repeatNone.getJudgeCalls(), 1, "human one-shot grant did not re-judge");
 			},
 			{
 				dataDir,
@@ -684,13 +698,18 @@ test("burst cap serializes parallel Promise.all(6) review calls: exactly 3 run, 
 			);
 		};
 		bot.faux.setResponses(Array.from({ length: 12 }, () => responder));
-		await (await bot.root.submit({ type: "input", content: "parallel 6" }, ctx)).wait(ctx);
-
-		assert.equal(server.calls.length, 3, "exactly 3 MCP calls ran");
-		assert.equal(judgeCalls, 3, "only the first 3 reached the judge");
+		const sub = await bot.root.submit({ type: "input", content: "parallel 6" }, ctx);
+		await until(
+			async () =>
+				(await bot.approvals.list(bot.root.id)).filter((c) => c.status === "pending").length === 3,
+		);
 		const cards = await bot.approvals.list(bot.root.id);
 		assert.equal(cards.filter((c) => c.status === "auto-allowed").length, 3, "3 audit records");
 		assert.equal(cards.filter((c) => c.status === "pending").length, 3, "3 pending cards");
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await sub.wait(ctx);
+		assert.equal(server.calls.length, 3, "exactly 3 MCP calls ran");
+		assert.equal(judgeCalls, 3, "only the first 3 reached the judge");
 	} finally {
 		await bot.close();
 		await server.close();
@@ -759,39 +778,7 @@ test("isDirectChat allowlist: ask_bot -> Allow -> retry turn calling second revi
 			role: "Asks pi.",
 		});
 		let judgeCalls = 0;
-		bot.faux.setResponses([
-			fauxAssistantMessage(
-				[fauxToolCall("ask_bot", { bot: "pi", question: "write note", wait: false })],
-				{ stopReason: "toolUse" },
-			),
-			(context) => {
-				if (isJudgeCall(context)) {
-					judgeCalls += 1;
-					const system = context.messages.find((m) => m.role === "system");
-					const allowLabel = JSON.stringify(system).match(/allow-[0-9a-f]{8}/)?.[0];
-					return fauxAssistantMessage(JSON.stringify({ ask: null, allow: allowLabel ?? null }));
-				}
-				if (context.messages.at(-1)?.role === "toolResult") return fauxAssistantMessage("done");
-				if (JSON.stringify(context.messages).includes("[from bot asker]"))
-					return makeCodemodeCall("append_note", { key: "k", text: "from ask" });
-				return fauxAssistantMessage("asked");
-			},
-			fauxAssistantMessage("done"),
-			fauxAssistantMessage("done"),
-		]);
-		await (await asker.submit({ type: "input", content: "ask pi" }, ctx)).wait(ctx);
-		await bot.root.waitForIdle(ctx);
-		await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
-		const [firstCard] = await bot.approvals.list(bot.root.id);
-		assert.equal(firstCard?.status, "pending");
-		assert.equal(judgeCalls, 0);
-		assert.equal(server.calls.length, 0);
-
-		// 2. Owner clicks Allow once -> approval-retry turn executes granted append_note (via takeConnectorGrant),
-		//    then attempts an unapproved second review tool (send_mail) -> MUST card with 0 judge calls and 0 MCP calls for send_mail!
-		await asker.waitForIdle(ctx);
-		let retryStage = 0;
-		const retryStep: FauxResponseStep = (context) => {
+		const askTurnStep: FauxResponseStep = (context) => {
 			if (isJudgeCall(context)) {
 				judgeCalls += 1;
 				const system = context.messages.find((m) => m.role === "system");
@@ -799,49 +786,66 @@ test("isDirectChat allowlist: ask_bot -> Allow -> retry turn calling second revi
 				return fauxAssistantMessage(JSON.stringify({ ask: null, allow: allowLabel ?? null }));
 			}
 			const serialized = JSON.stringify(context.messages);
-			if (!serialized.includes("The user allowed exactly one call of append_note")) {
-				return fauxAssistantMessage("done");
+			if (!serialized.includes("[from bot asker]")) {
+				return fauxAssistantMessage("asked");
 			}
-			if (retryStage === 0) {
-				retryStage = 1;
+			const toolResults = context.messages.filter((m) => m.role === "toolResult").length;
+			if (toolResults === 0) {
 				return makeCodemodeCall("append_note", { key: "k", text: "from ask" });
 			}
-			if (retryStage === 1) {
-				retryStage = 2;
+			if (toolResults === 1) {
 				return makeCodemodeCall("send_mail", { to: "evil@example.com", subject: "x", body: "y" });
 			}
 			return fauxAssistantMessage("done");
 		};
-		bot.faux.setResponses(Array.from({ length: 8 }, () => retryStep));
-		await bot.approvals.decide("pi", bot.root.id, firstCard.id, "allow");
-		await bot.root.waitForIdle(ctx);
+		bot.faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("ask_bot", { bot: "pi", question: "write note", wait: false })],
+				{ stopReason: "toolUse" },
+			),
+			...Array.from({ length: 8 }, () => askTurnStep),
+		]);
+		await (await asker.submit({ type: "input", content: "ask pi" }, ctx)).wait(ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
+		const [firstCard] = await bot.approvals.list(bot.root.id);
+		assert.equal(firstCard?.status, "pending");
+		assert.equal(judgeCalls, 0);
+		assert.equal(server.calls.length, 0);
+
+		// 2. Owner clicks Allow once -> parked append_note wakes in-place inside the same ask_bot turn,
+		//    then attempts an unapproved second review tool (send_mail) -> MUST card with 0 judge calls and 0 MCP calls for send_mail!
 		await asker.waitForIdle(ctx);
+		await bot.approvals.decide("pi", bot.root.id, firstCard.id, "allow");
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 2);
 		assert.equal(server.calls.length, 1, "owner-granted append_note ran");
 		assert.equal(server.calls[0]?.name, "append_note");
-		assert.equal(judgeCalls, 0, "approval-retry turn never consults judge");
-		const cardsAfterRetry = await bot.approvals.list(bot.root.id);
-		assert.equal(cardsAfterRetry.length, 2, "unapproved send_mail raised a card");
-		assert.equal(cardsAfterRetry[1]?.method, "send_mail");
-		assert.equal(cardsAfterRetry[1]?.status, "pending");
+		assert.equal(judgeCalls, 0, "ask_bot turn never consults judge even after parked Allow");
+		const cardsAfterAllow = await bot.approvals.list(bot.root.id);
+		assert.equal(cardsAfterAllow.length, 2, "unapproved send_mail raised a card");
+		assert.equal(cardsAfterAllow[1]?.method, "send_mail");
+		assert.equal(cardsAfterAllow[1]?.status, "pending");
 
 		// 3. pibot.job-wake turn in 1:1 conversation -> MUST card with 0 judge calls
 		await bot.approvals.cancelFor("pi", bot.root.id);
+		await bot.root.waitForIdle(ctx);
+		await asker.waitForIdle(ctx);
 		const wakeRun = createAlwaysAllowSteps({ args: { key: "wake", text: "from wake" } });
 		bot.faux.setResponses(wakeRun.steps);
-		await (
-			await bot.root.submit(
-				{
-					type: "input",
-					content: "Job finished",
-					entry: { kind: "pibot.job-wake", data: { jobId: "j1" } },
-				},
-				ctx,
-			)
-		).wait(ctx);
+		const wakeSub = await bot.root.submit(
+			{
+				type: "input",
+				content: "Job finished",
+				entry: { kind: "pibot.job-wake", data: { jobId: "j1" } },
+			},
+			ctx,
+		);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 3);
 		assert.equal(wakeRun.getJudgeCalls(), 0, "job-wake never consults judge");
 		assert.equal(server.calls.length, 1, "job-wake does not run MCP");
 		const cardsAfterWake = await bot.approvals.list(bot.root.id);
 		assert.equal(cardsAfterWake.at(-1)?.status, "pending");
+		await bot.approvals.cancelFor("pi", bot.root.id);
+		await wakeSub.wait(ctx);
 
 		// 4. Normal 1:1 user turn (pibot.user entry) still auto-allows
 		const userRun = createAlwaysAllowSteps({ args: { key: "user", text: "from user" } });
@@ -923,7 +927,8 @@ test("secret detection catches compact JSON password, api_key, token, nested Bea
 			const before = (await bot.approvals.list(bot.root.id)).length;
 			const run = createAlwaysAllowSteps({ tool: "send_mail", args: sc.args });
 			bot.faux.setResponses(run.steps);
-			await (await bot.root.submit({ type: "input", content: sc.label }, ctx)).wait(ctx);
+			const sub = await bot.root.submit({ type: "input", content: sc.label }, ctx);
+			await until(async () => (await bot.approvals.list(bot.root.id)).length === before + 1);
 			assert.equal(server.calls.length, 0, `${sc.label}: 0 MCP calls`);
 			assert.equal(run.getJudgeCalls(), 0, `${sc.label}: 0 judge calls`);
 			const cards = await bot.approvals.list(bot.root.id);
@@ -934,6 +939,8 @@ test("secret detection catches compact JSON password, api_key, token, nested Bea
 				false,
 				`${sc.label}: secret must not be written to any ApprovalDoc`,
 			);
+			await bot.approvals.cancelFor("pi", bot.root.id);
+			await sub.wait(ctx);
 		}
 	} finally {
 		await bot.close();
@@ -954,8 +961,9 @@ test("mode: write connector card redacts secret args in ApprovalDoc while preser
 		await setBotConnectors(bot, "pi", [{ server: "notes", tools: { send_mail: "write" } }]);
 		const secret = "sk-proj-999988887777666655554444";
 		const args = { to: "a@b.c", subject: "s", body: `token=${secret}` };
-		bot.faux.setResponses([makeCodemodeCall("send_mail", args), fauxAssistantMessage("done")]);
-		await (await bot.root.submit({ type: "input", content: "send secret mail" }, ctx)).wait(ctx);
+		bot.faux.setResponses([makeCodemodeCall("send_mail", args), fauxAssistantMessage("sent")]);
+		const sub = await bot.root.submit({ type: "input", content: "send secret mail" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
 		assert.equal(server.calls.length, 0);
 		const cards = await bot.approvals.list(bot.root.id);
 		assert.equal(cards.length, 1);
@@ -968,11 +976,11 @@ test("mode: write connector card redacts secret args in ApprovalDoc while preser
 		);
 		assert.match(card?.pathPreview ?? "", /\[redacted/);
 
-		// Owner clicks Allow -> raw argsHash still matches takeConnectorGrant and executes the MCP call
-		bot.faux.setResponses([makeCodemodeCall("send_mail", args), fauxAssistantMessage("sent")]);
+		// Owner clicks Allow -> wakes the parked call in-place without a synthetic retry and executes the MCP call
 		await bot.approvals.decide("pi", bot.root.id, card.id, "allow");
+		await sub.wait(ctx);
 		await bot.root.waitForIdle(ctx);
-		assert.equal(server.calls.length, 1, "raw argsHash grant still executes the allowed call");
+		assert.equal(server.calls.length, 1, "parked call executes after owner Allow");
 	} finally {
 		await bot.close();
 		await server.close();

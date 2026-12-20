@@ -152,6 +152,17 @@ test("the saved line counts what asks first", () => {
 const temp = () => mkdtempSync(path.join(os.tmpdir(), "autonomy-"));
 const say = async (conversation: Conversation) =>
 	(await conversation.submit({ type: "input", content: "do it" }, ctx)).wait(ctx);
+const waitForCard = async (
+	list: () => Promise<readonly { status: string }[]>,
+	timeoutMs = 5_000,
+) => {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if ((await list()).some((c) => c.status === "pending")) return;
+		await new Promise((r) => setTimeout(r, 15));
+	}
+	throw new Error("timed out waiting for pending approval card");
+};
 
 for (const tool of ["bash", "write"] as const)
 	for (const stop of [1, 2, 3] as const)
@@ -169,11 +180,19 @@ for (const tool of ["bash", "write"] as const)
 			});
 			try {
 				await setPermissions(bot1.harness, savePatch(stop));
-				await say(bot1.root);
 				const saved = (await readPermissions(bot1.harness)) as PermissionsInfo;
 				const preview = previewLists(saved, [bot()], stop);
-				const cards = await bot1.approvals.list(bot1.root.id);
 				const runs = preview.runsOnItsOwn.includes("Commands and file changes");
+				if (runs) {
+					await say(bot1.root);
+				} else {
+					const sub = await bot1.root.submit({ type: "input", content: "do it" }, ctx);
+					await waitForCard(() => bot1.approvals.list(bot1.root.id));
+					assert.equal(existsSync(target), false, `file at stop ${stop}`);
+					await bot1.approvals.cancelFor("pi", bot1.root.id);
+					await sub.wait(ctx);
+				}
+				const cards = await bot1.approvals.list(bot1.root.id);
 				assert.equal(cards.length, runs ? 0 : 1, `cards at stop ${stop}`);
 				if (tool === "write") assert.equal(existsSync(target), runs, `file at stop ${stop}`);
 			} finally {
@@ -279,7 +298,15 @@ for (const stop of [1, 2, 3] as const)
 					provenance: { source: "file", importedAt: now(), verified: false },
 				});
 				await setPermissions(bot1.harness, savePatch(stop));
-				await say(conversation);
+				if (own === "never") {
+					await say(conversation);
+				} else {
+					const sub = await conversation.submit({ type: "input", content: "do it" }, ctx);
+					await waitForCard(() => bot1.approvals.list(conversation.id));
+					assert.equal(existsSync(target), false);
+					await bot1.approvals.cancelFor("helper", conversation.id);
+					await sub.wait(ctx);
+				}
 				const saved = (await readPermissions(bot1.harness)) as PermissionsInfo;
 				const lists = previewLists(saved, [bot({ name: "Helper", computer: own })], stop);
 				const general = "Commands and file changes";

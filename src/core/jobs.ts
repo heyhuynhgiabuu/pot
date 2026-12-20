@@ -61,6 +61,7 @@ import {
 	listJobs,
 	readJob,
 } from "./job-store.ts";
+import { detectTaintSources } from "./memory.ts";
 import {
 	readReviewNomination,
 	runReview,
@@ -111,6 +112,7 @@ type Start = {
 	routineNotify?: Job["routineNotify"];
 	startBy?: number;
 	deadlineMs?: number;
+	parentTaintSources?: readonly string[];
 };
 
 /** Error notes that mark a failed routine job as skipped rather than failed. */
@@ -403,6 +405,7 @@ export function createJobs(options: JobsOptions) {
 				// Cards that were allowed but whose `approve:<id>` retry input is not yet admitted (decide submits it after
 				// the decision commit, so the drain can land first): the job waits for it, bounded by the deadline.
 				let awaitingRetry: string[] | undefined;
+				let hasParkedAllowedSibling = false;
 				// A missed retry lookup: `decide` submits right after its commit, so the second miss means the submission is
 				// never coming and the job re-submits it itself.
 				let retryMissed = false;
@@ -425,8 +428,18 @@ export function createJobs(options: JobsOptions) {
 					const before = await listApprovals(harness, childId);
 					for (const card of before)
 						if (card.status === "denied" || card.status === "expired") refusedIds.add(card.id);
+					hasParkedAllowedSibling = before.some(
+						(card) =>
+							card.status === "allowed" &&
+							(card.parkedSignals?.length ?? 0) > 0 &&
+							card.grantWritten,
+					);
 					const allowedIds = before
-						.filter((card) => card.status === "allowed")
+						.filter(
+							(card) =>
+								card.status === "allowed" &&
+								!((card.parkedSignals?.length ?? 0) > 0 && card.grantWritten),
+						)
 						.map((card) => card.id);
 					const retry = await harness.commit(async (tx) => {
 						let latest = waitingId;
@@ -532,8 +545,21 @@ export function createJobs(options: JobsOptions) {
 								denied = denialNote(cards, ids);
 								break;
 							}
-							awaitingRetry = allowed.map((card) => card.id);
-							retryMissed = false;
+							const retryNeeded = allowed.filter(
+								(card) => !((card.parkedSignals?.length ?? 0) > 0 && card.grantWritten),
+							);
+							if (retryNeeded.length > 0) {
+								awaitingRetry = retryNeeded.map((card) => card.id);
+								hasParkedAllowedSibling = allowed.length > retryNeeded.length;
+								retryMissed = false;
+							} else {
+								await runtime.commit(async (tx) => {
+									const stored = await tx.doc(JobDoc, parentOf(running.input), job.id, job.id);
+									stored.status = "running";
+									return { status: "running", checkpoint: state };
+								}, context);
+								wakeAt = Math.min(now() + checkInMs, deadline);
+							}
 						}
 						if (awaitingRetry !== undefined) {
 							// Join the retry turn `decide` submitted; the job shows `running` again only once it exists.
@@ -586,7 +612,8 @@ export function createJobs(options: JobsOptions) {
 												(await child.admit(tx, {
 													type: "input",
 													content: approvalRetryText(card),
-													whenBusy: nextId === undefined ? "reject" : undefined,
+													whenBusy:
+														nextId === undefined && !hasParkedAllowedSibling ? "reject" : undefined,
 													requestId: `approve:${id}`,
 													entry: {
 														kind: APPROVAL_RETRY_ENTRY_KIND,
@@ -949,6 +976,9 @@ export function createJobs(options: JobsOptions) {
 			...(input.routineReview ? { routineReview: true } : {}),
 			...(input.routineNotify === undefined ? {} : { routineNotify: input.routineNotify }),
 			...(input.startBy === undefined ? {} : { startBy: input.startBy }),
+			...(input.parentTaintSources && input.parentTaintSources.length > 0
+				? { parentTaintSources: [...new Set(input.parentTaintSources)] }
+				: {}),
 		});
 		job.task = Number(
 			await tx.createTask(
@@ -978,6 +1008,7 @@ export function createJobs(options: JobsOptions) {
 		id: string,
 		message: string,
 		request: string,
+		parentTaintSources?: readonly string[],
 	): Promise<void> {
 		if (!message.trim() || message.length > 16000)
 			throw new JobFollowUpError("Write a follow-up of up to 16000 characters.");
@@ -1002,6 +1033,11 @@ export function createJobs(options: JobsOptions) {
 			stored.pendingFollowUps[step] = message;
 			stored.step = step;
 			stored.followUps.push(request);
+			if (parentTaintSources && parentTaintSources.length > 0) {
+				stored.parentTaintSources = [
+					...new Set([...(stored.parentTaintSources ?? []), ...parentTaintSources]),
+				];
+			}
 		}, ctx);
 	}
 	const tools = [
@@ -1079,7 +1115,30 @@ export function createJobs(options: JobsOptions) {
 					...text(body),
 					structuredOutput,
 				});
+				const readParentTaint = async (): Promise<string[]> => {
+					const conv = await harness.conversation(api.conversationId, context);
+					if (!conv) return [];
+					return detectTaintSources(
+						{
+							conversationId: api.conversationId,
+							snapshot: api.snapshot.bind(api),
+							entry: async (id, c) => {
+								const page = await conv.entries(
+									{ maxEntryId: id, order: "descending" },
+									1,
+									undefined,
+									c,
+								);
+								return page.items[0]?.id === id ? page.items[0] : undefined;
+							},
+							entries: (q, limit, cursor, c) => conv.entries(q, limit, cursor, c),
+						},
+						context,
+						harness,
+					);
+				};
 				if (args.action === "start") {
+					const parentTaintSources = await readParentTaint();
 					const id = await api.commit(
 						(tx) =>
 							start(
@@ -1089,6 +1148,7 @@ export function createJobs(options: JobsOptions) {
 									title: args.title ?? "",
 									prompt: args.input ?? "",
 									quiet: args.notify === "silent",
+									parentTaintSources,
 								},
 								`tool:${api.taskId}`,
 							),
@@ -1099,7 +1159,14 @@ export function createJobs(options: JobsOptions) {
 				if (args.action === "follow_up") {
 					const id = (args.id ?? "").trim();
 					if (!id) throw new JobFollowUpError("follow_up needs the job id.");
-					await followUp(api.conversationId, id, args.input ?? "", `job-follow:${api.taskId}`);
+					const parentTaintSources = await readParentTaint();
+					await followUp(
+						api.conversationId,
+						id,
+						args.input ?? "",
+						`job-follow:${api.taskId}`,
+						parentTaintSources,
+					);
 					return ok("Follow-up sent.", { action: "follow_up", id, message: "Follow-up sent." });
 				}
 				if (args.action === "cancel") {
