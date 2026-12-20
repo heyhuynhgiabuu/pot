@@ -60,7 +60,7 @@ jobs:
   # P7: the real artifact — a fresh clone installed with its own scripts/install.sh, served, signed into, asked its
   # version, and stopped with SIGTERM (scripts/install-test.ts). No VM and no krun: the install test sets
   # PI_BOT_SANDBOX=off, which is also what skips the ~330 MB guest-image download, so a plain runner can do it.
-  install-test:
+  install-test-matrix:
     name: install-test (node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -82,6 +82,23 @@ jobs:
       # beforehand: no `npm ci` here, which would make a broken install.sh look fine.
       - run: node --version
       - run: npm run test:install
+
+  # Required status check context (`Protect main` ruleset): passes only when both Node 24 and Node 26 install tests succeed.
+  install-test:
+    name: install-test
+    needs: [install-test-matrix]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify install-test matrix succeeded
+        env:
+          MATRIX_RESULT: ${{ needs.install-test-matrix.result }}
+        run: |
+          if [ "$MATRIX_RESULT" != "success" ]; then
+            echo "install-test-matrix concluded: $MATRIX_RESULT" >&2
+            exit 1
+          fi
 
   browser-checks:
     runs-on: ubuntu-latest
