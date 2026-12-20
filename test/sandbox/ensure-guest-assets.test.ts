@@ -82,3 +82,21 @@ test("an incomplete GONDOLIN_GUEST_DIR fails without claiming a download", async
 	);
 	assert.deepEqual(lines, []);
 });
+
+test("an invalid POT_VM_IMAGE_DIR fails closed without downloading stock assets", async () => {
+	const lines: string[] = [];
+	await assert.rejects(
+		ensureGuestAssetsCli(
+			{
+				potVmImageDir: "/tmp/invalid-pot-image",
+				hasCustomImage: async () => undefined,
+				hasGuestAssets: () => true,
+				ensureGuestAssets: async () => assert.fail("must not try to download"),
+				getAssetDirectory: () => "/tmp/gondolin",
+			},
+			(line) => lines.push(line),
+		),
+		/POT_VM_IMAGE_DIR \(\/tmp\/invalid-pot-image\) does not hold a valid guest image/,
+	);
+	assert.deepEqual(lines, []);
+});
