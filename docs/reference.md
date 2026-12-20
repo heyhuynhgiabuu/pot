@@ -419,11 +419,17 @@ SIGINT/SIGTERM end every stream, close the harness and VMs, and exit 0.
 - **Sign in:** on start the server prints `Sign in (one-time link, valid 10 minutes): http://127.0.0.1:8787/signin?token=…`.
   Opening it (once) sets an HttpOnly, SameSite=Lax, HMAC-signed `pibot_session` cookie (30 days, sliding renewal past
   half lifetime while keeping the same nonce). Missed or used the link? Run `pot login` (or `npm run login`, with
-  optional `--qr` / `--token-only`) for a fresh link without restarting; when Tailscale Serve is on, `pot login` prints
-  the `https://<device>.ts.net/signin?token=…` link too. `data/state/owner.key` (0600, random) signs the cookies;
+  optional `--qr` / `--token-only` / `--url <https-origin>`) for a fresh link without restarting; when
+  `PI_BOT_EXTERNAL_URL` is configured (auto-added to `allowedHosts`, kept separate from `PI_BOT_PUBLIC_URL` so it never
+  starts port `8788`) or Tailscale Serve is on, `pot login` prints that `https:` sign-in link too.
+  `data/state/owner.key` (0600, random) signs the cookies;
   delete it and restart to sign every browser out. A cookie only works while its record is in `data/state/sessions.json`
-  (0600; SHA-256 of each cookie's random part, never the cookie; at most 50, oldest dropped); a missing or unreadable
+  (0600; SHA-256 of each cookie's random part, never the cookie, plus optional plain-language device label and throttled
+  `lastSeenAt`; at most 50, oldest dropped); a missing or unreadable
   file signs everyone out. Cookies from before this file existed (format v1) are refused: sign in once again.
+  `GET /api/sessions` lists active devices (`{sessions:[{id,label,createdAt,lastSeenAt,expiresAt,current}]}`);
+  `DELETE /api/sessions/:id` revokes a single device session (clearing the cookie with `signedOut: true` when revoking
+  the caller's own session); `POST /api/sessions/revoke-all` signs out everywhere.
 - **Requests:** every `/api` call needs the cookie (401 otherwise). Non-GET requests also need an `Origin` equal to
   `Host` and `Content-Type: application/json` (403 / 415), bodies are limited to 64 KB (413), bad JSON is 400
   (the one exception is the avatar upload below: an image body, 512 KiB).

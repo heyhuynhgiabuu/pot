@@ -215,6 +215,7 @@ test("bootstrap.sh clones from local repo, installs executable pot shim, support
 			"scripts/login-cli.ts",
 			"scripts/service-cli.ts",
 			"src/core/service-files.ts",
+			"src/web/config.ts",
 			"src/web/signin-store.ts",
 		]) {
 			mkdirSync(path.dirname(path.join(seed, rel)), { recursive: true });
@@ -229,6 +230,7 @@ test("bootstrap.sh clones from local repo, installs executable pot shim, support
 				"scripts/login-cli.ts",
 				"scripts/service-cli.ts",
 				"src/core/service-files.ts",
+				"src/web/config.ts",
 				"src/web/signin-store.ts",
 			]);
 			assert.equal(staged.code, 0, staged.stderr);

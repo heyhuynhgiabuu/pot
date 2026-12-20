@@ -18,10 +18,12 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { startWebServer } from "../../src/web/app.ts";
 import { Auth, loadOwnerKey, SESSION_COOKIE } from "../../src/web/auth.ts";
+import { externalBaseUrl, loadWebConfig } from "../../src/web/config.ts";
 import { SessionStore } from "../../src/web/session-store.ts";
 import {
 	clearRunningServer,
 	MAX_DISK_SIGNIN_TOKENS,
+	parseHttpsOrigin,
 	readRunningServer,
 	SigninTokenStore,
 	writeRunningServer,
@@ -282,8 +284,135 @@ test("scripts/login-cli.ts mints working POST & GET sign-in tokens without serve
 		assert.match(run4.stdout, /http:\/\/127\.0\.0\.1:\d+\/signin\?token=[A-Za-z0-9_-]{43}/);
 		assert.match(run4.stdout, /https:\/\/my-mac\.ts\.net\/signin\?token=[A-Za-z0-9_-]{43}/);
 		assert.match(run4.stdout, /[█▀▄]/, "--qr prints Unicode half-block QR");
+
+		// 5. Explicit `--url https://pot.example.com --qr` overrides `secureUrl` and prints `Remote sign-in`.
+		const run5 = spawnSync(
+			process.execPath,
+			[path.join(REPO_ROOT, "scripts/login-cli.ts"), "--url", "https://pot.example.com", "--qr"],
+			{ env: { ...process.env, PI_BOT_DATA: dataDir }, encoding: "utf8" },
+		);
+		assert.equal(run5.status, 0, run5.stderr);
+		assert.match(run5.stdout, /Remote sign-in/);
+		assert.match(run5.stdout, /https:\/\/pot\.example\.com\/signin\?token=[A-Za-z0-9_-]{43}/);
+		assert.match(run5.stdout, /[█▀▄]/);
+
+		// 6. Invalid `--url` values exit 1 BEFORE minting any token file.
+		const signinDir = path.join(stateDir, "signin");
+		const beforeTokens = existsSync(signinDir) ? readdirSync(signinDir).length : 0;
+		for (const badArgs of [
+			["--url", "http://pot.example.com"],
+			["--url", "https://pot.example.com/signin?token=leak"],
+			["--url", "https://pot.example.com/sub"],
+			["--url"],
+			["--url", "--qr"],
+			["--url="],
+		]) {
+			const bad = spawnSync(
+				process.execPath,
+				[path.join(REPO_ROOT, "scripts/login-cli.ts"), ...badArgs],
+				{ env: { ...process.env, PI_BOT_DATA: dataDir }, encoding: "utf8" },
+			);
+			assert.equal(bad.status, 1, `expected exit 1 for ${JSON.stringify(badArgs)}`);
+		}
+		const afterTokens = existsSync(signinDir) ? readdirSync(signinDir).length : 0;
+		assert.equal(afterTokens, beforeTokens, "invalid --url must not mint any token");
 	} finally {
 		clearRunningServer(stateDir, process.pid);
+		await web.close();
+		await bot.close();
+		rmSync(dataDir, { recursive: true, force: true });
+	}
+});
+
+test("parseHttpsOrigin, externalBaseUrl, loadWebConfig, and service-cli validate PI_BOT_EXTERNAL_URL strictly without touching port 8788", () => {
+	assert.equal(parseHttpsOrigin("https://pot.example.com"), "https://pot.example.com");
+	assert.equal(parseHttpsOrigin("https://pot.example.com/"), "https://pot.example.com");
+	assert.equal(parseHttpsOrigin("https://[::1]:8443"), "https://[::1]:8443");
+	assert.equal(parseHttpsOrigin("https://POT.EXAMPLE.COM:443/"), "https://pot.example.com");
+	assert.equal(parseHttpsOrigin("http://pot.example.com"), undefined);
+	assert.equal(parseHttpsOrigin("https://pot.example.com/foo/../"), undefined);
+	assert.equal(parseHttpsOrigin("https://pot.example.com\\foo"), undefined);
+	assert.equal(parseHttpsOrigin("https://pot.example.com//"), undefined);
+	assert.equal(parseHttpsOrigin("https:pot.example.com"), undefined);
+	assert.equal(parseHttpsOrigin("https://pot.example.com?"), undefined);
+	assert.equal(parseHttpsOrigin("https://user:pass@pot.example.com"), undefined);
+	assert.equal(parseHttpsOrigin("https://@evil.com"), undefined);
+	assert.equal(parseHttpsOrigin("https://:@evil.com"), undefined);
+	assert.equal(parseHttpsOrigin("https://a.com\r\nb.com"), undefined);
+	assert.equal(parseHttpsOrigin("https://example.com\u0000"), undefined);
+	assert.equal(parseHttpsOrigin("https://a.com:0"), undefined);
+
+	assert.equal(externalBaseUrl({}), undefined);
+	assert.equal(externalBaseUrl({ PI_BOT_EXTERNAL_URL: "  " }), undefined);
+	assert.equal(
+		externalBaseUrl({ PI_BOT_EXTERNAL_URL: "https://pot.example.com/" }),
+		"https://pot.example.com",
+	);
+	assert.throws(() => externalBaseUrl({ PI_BOT_EXTERNAL_URL: "http://pot.example.com" }));
+	assert.throws(() => externalBaseUrl({ PI_BOT_EXTERNAL_URL: "https://pot.example.com/app" }));
+
+	const cfg = loadWebConfig({ PI_BOT_EXTERNAL_URL: "https://[::1]:8443" });
+	assert.equal(cfg.externalUrl, "https://[::1]:8443");
+	assert.equal(cfg.publicUrl, undefined);
+
+	assert.deepEqual(loadWebConfig({ PI_BOT_EXTERNAL_URL: "https://[fd00::1]:8443" }).allowedHosts, [
+		"fd00::1",
+	]);
+	assert.deepEqual(
+		loadWebConfig({
+			PI_BOT_EXTERNAL_URL: "https://pot.example.com",
+			PI_BOT_ALLOWED_HOSTS: "POT.EXAMPLE.COM, other.local",
+		}).allowedHosts,
+		["pot.example.com", "other.local"],
+	);
+
+	const cleanCfg = loadWebConfig({});
+	assert.equal("externalUrl" in cleanCfg, false);
+
+	const dryOk = spawnSync(
+		process.execPath,
+		[path.join(REPO_ROOT, "scripts/service-cli.ts"), "install", "--dry-run"],
+		{
+			env: { ...process.env, PI_BOT_EXTERNAL_URL: "https://pot.example.com" },
+			encoding: "utf8",
+		},
+	);
+	assert.equal(dryOk.status, 0, dryOk.stderr);
+	assert.match(dryOk.stdout, /PI_BOT_EXTERNAL_URL/);
+
+	const dryBad = spawnSync(
+		process.execPath,
+		[path.join(REPO_ROOT, "scripts/service-cli.ts"), "install", "--dry-run"],
+		{
+			env: { ...process.env, PI_BOT_EXTERNAL_URL: "http://pot.example.com" },
+			encoding: "utf8",
+		},
+	);
+	assert.equal(dryBad.status, 1);
+	assert.match(dryBad.stderr, /PI_BOT_EXTERNAL_URL/);
+});
+
+test("startWebServer accepts PI_BOT_EXTERNAL_URL host with Secure cookie without starting port 8788", async () => {
+	const dataDir = tempDir();
+	const cfg = loadWebConfig({ PI_BOT_EXTERNAL_URL: "https://pot.example.com" });
+	assert.equal(cfg.publicUrl, undefined);
+	const bot = await openFauxBot(dataDir);
+	const auth = new Auth(loadOwnerKey(bot.stateDir), new SessionStore(bot.stateDir));
+	const web = await startWebServer({
+		bot,
+		auth,
+		host: "127.0.0.1",
+		port: 0,
+		allowedHosts: cfg.allowedHosts,
+	});
+	try {
+		const token = auth.issueSigninToken();
+		const res = await httpRequest(`${web.url}/signin?token=${token}`, "GET", {
+			Host: "pot.example.com",
+		});
+		assert.equal(res.status, 200);
+		assert.match(res.headers["set-cookie"]?.[0] ?? "", /;\s*Secure\b/i);
+	} finally {
 		await web.close();
 		await bot.close();
 		rmSync(dataDir, { recursive: true, force: true });

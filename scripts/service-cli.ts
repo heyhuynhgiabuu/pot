@@ -18,7 +18,7 @@ import {
 	serviceLogPath,
 	serviceMatchesRepo,
 } from "../src/core/service-files.ts";
-import { publicBaseUrl } from "../src/web/config.ts";
+import { externalBaseUrl, publicBaseUrl } from "../src/web/config.ts";
 
 const FORWARDED_NON_SECRET_ENV = [
 	"PI_BOT_ALLOW_REMOTE",
@@ -85,6 +85,15 @@ function installAndStartService(isDryRun: boolean): never {
 			process.exit(1);
 		}
 		extraEnv.PI_BOT_PUBLIC_URL = cleanPublic;
+	}
+	if (process.env.PI_BOT_EXTERNAL_URL?.trim()) {
+		try {
+			const cleanExternal = externalBaseUrl(process.env);
+			if (cleanExternal) extraEnv.PI_BOT_EXTERNAL_URL = cleanExternal;
+		} catch (error) {
+			console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+			process.exit(1);
+		}
 	}
 	const validatedEnv: readonly [string, (raw: string) => string | undefined][] = [
 		["PI_BOT_PUSH_SUBJECT", (raw) => parsePushSubject(raw)],

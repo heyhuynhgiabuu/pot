@@ -27,7 +27,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 export type RunningServerInfo = {
 	url: string;
 	pid: number;
-	/** Optional active Tailscale Serve `https:` origin (never carries a token or path). */
+	/** Optional active `https:` origin (Tailscale Serve or `PI_BOT_EXTERNAL_URL`; never carries a token or path). */
 	secureUrl?: string;
 };
 
@@ -62,14 +62,24 @@ function isPidAlive(pid: number): boolean {
 	}
 }
 
-function parseHttpsOrigin(value: unknown): string | undefined {
+/** Validate and return a canonical `https:` origin (no userinfo, path, query, hash, control chars, or port 0). */
+export function parseHttpsOrigin(value: unknown): string | undefined {
 	if (typeof value !== "string") return undefined;
+	const trimmed = value.trim();
+	if (!trimmed || !/^https:\/\//i.test(trimmed) || /[\\?#]/.test(trimmed)) return undefined;
+	for (let i = 0; i < trimmed.length; i++) {
+		const code = trimmed.charCodeAt(i);
+		if (code <= 0x1f || code === 0x7f || code === 0x40) return undefined;
+	}
+	const slash = trimmed.indexOf("/", "https://".length);
+	if (slash !== -1 && slash !== trimmed.length - 1) return undefined;
 	try {
-		const parsed = new URL(value);
+		const parsed = new URL(trimmed);
 		if (
 			parsed.protocol !== "https:" ||
 			parsed.username !== "" ||
 			parsed.password !== "" ||
+			parsed.port === "0" ||
 			parsed.pathname !== "/" ||
 			parsed.search !== "" ||
 			parsed.hash !== ""
@@ -113,7 +123,7 @@ function parseServerFile(raw: string): RunningServerInfo | undefined {
 	return validSecureUrl ? { url, pid, secureUrl: validSecureUrl } : { url, pid };
 }
 
-/** Record the running server's URL, PID, and optional `https:` Tailscale origin at `<stateDir>/server.json` (0600). */
+/** Record the running server's URL, PID, and optional `https:` remote origin at `<stateDir>/server.json` (0600). */
 export function writeRunningServer(stateDir: string, info: RunningServerInfo): void {
 	mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 	chmodSync(stateDir, 0o700);
