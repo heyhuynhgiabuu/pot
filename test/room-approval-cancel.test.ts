@@ -11,6 +11,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { DenialBreakerDoc } from "../src/core/approval-breaker.ts";
 import { ApprovalDoc } from "../src/core/approval-store.ts";
 import { APPROVAL_DECISION_ENTRY_KIND, APPROVAL_TTL_MS } from "../src/core/approvals.ts";
 import { createBot } from "../src/core/bots.ts";
@@ -379,5 +380,27 @@ test("deleting the room cancels its members' cards and grants; the web route see
 			decision: "allow",
 		});
 		assert.partialDeepStrictEqual(routed.json, { status: "cancelled" });
+	});
+});
+
+test("a user message resets orphaned room denial breaker state even when revoke is empty", async () => {
+	await withRoom(async (env, room) => {
+		await say(env, room, "@scout hi");
+		await until(idle(env, room));
+		const scout = await conversationOf(env, room, "scout");
+		assert.ok(scout);
+		// Seed breaker directly with no ApprovalDoc entries so `cancelIn` returns `revoke: []`.
+		await env.bot.harness.commit(async (tx) => {
+			const doc = await tx.doc(DenialBreakerDoc, scout);
+			doc.scopes = { "web:example.com": 3 };
+		}, BACKGROUND_CONTEXT);
+		const before = await env.bot.harness.snapshot(DenialBreakerDoc, scout, BACKGROUND_CONTEXT);
+		assert.equal(before?.scopes["web:example.com"], 3);
+
+		await say(env, room, "@scout try again");
+		await until(idle(env, room));
+		const after = await env.bot.harness.snapshot(DenialBreakerDoc, scout, BACKGROUND_CONTEXT);
+		assert.deepEqual(after?.scopes, {});
+		assert.equal(after?.runFirst, undefined);
 	});
 });

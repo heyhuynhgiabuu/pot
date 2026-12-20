@@ -1049,7 +1049,11 @@ function createFireTask(
 				if (routine.weeklyReview) {
 					const openHarness = getHarness();
 					if (openHarness) {
-						await runMemoryDreaming(openHarness, conversationId, { now }).catch(() => {});
+						await runMemoryDreaming(openHarness, conversationId, { now }).catch((error) => {
+							process.stderr.write(
+								`pi-bot memory: dreaming pass failed for conversation ${String(conversationId)}: ${error instanceof Error ? error.message : String(error)}\n`,
+							);
+						});
 					}
 				}
 				if (weekly?.targets.length === 0)

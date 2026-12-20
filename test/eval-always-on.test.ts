@@ -11,6 +11,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -28,6 +29,8 @@ import {
 	type ConversationId,
 	defineExtension,
 	defineTool,
+	type EntryId,
+	LiveDoc,
 	type TaskId,
 	ToolResultEntry,
 } from "@earendil-works/pi-durable";
@@ -38,8 +41,9 @@ import {
 	recordApprovalDenial,
 } from "../src/core/approval-breaker.ts";
 import { APPROVAL_RETRY_ENTRY_KIND, ApprovalDoc, addApproval } from "../src/core/approval-store.ts";
+import { MAX_CARDS_PER_CALL } from "../src/core/approvals.ts";
 import { createBackup } from "../src/core/backup.ts";
-import { createBot, setBotConnectors } from "../src/core/bots.ts";
+import { createBot, listBots, setBotConnectors } from "../src/core/bots.ts";
 import { createBrowser } from "../src/core/browser.ts";
 import type { BrowserEngine } from "../src/core/browser-cdp.ts";
 import { compactTaskApiCatalog } from "../src/core/connectors.ts";
@@ -77,6 +81,7 @@ import {
 	clearActiveRun,
 	createEgressGate,
 	readActiveRun,
+	readBlocked,
 	readGrants,
 	setActiveRun,
 	takeBlocked,
@@ -1858,16 +1863,42 @@ test("Eval 2D-2: concurrent grants.json lock, dead-PID stale lock recovery, and 
 		assert.equal(readActiveRun(egressDir), undefined);
 		const resOverlap = gate(new Request("https://api.example.com/overlap", { method: "POST" }));
 		assert.equal(resOverlap?.status, 403);
+		const ambiguousFile = path.join(egressDir, "blocked.ambiguous.jsonl");
+		assert.equal(existsSync(ambiguousFile), true);
+		const beforeScopedStat = statSync(ambiguousFile);
 		assert.equal(takeBlocked(egressDir, { runId: "run-overlap-B" }).attempts.length, 0);
+		const afterScopedStat = statSync(ambiguousFile);
+		assert.equal(afterScopedStat.ino, beforeScopedStat.ino);
+		assert.equal(afterScopedStat.mtimeMs, beforeScopedStat.mtimeMs);
+		assert.equal(
+			readBlocked(egressDir).some((a) => a.path === "/overlap"),
+			true,
+		);
 		clearActiveRun(egressDir, "run-overlap-B");
 		assert.equal(readActiveRun(egressDir)?.runId, "run-overlap-A");
 		clearActiveRun(egressDir, "run-overlap-A");
+		const unattributedRestore = takeBlocked(egressDir);
+		assert.equal(
+			unattributedRestore.attempts.some((a) => a.path === "/overlap"),
+			true,
+		);
+		unattributedRestore.restore();
+		assert.equal(existsSync(ambiguousFile), true);
 		const unattributed = takeBlocked(egressDir);
 		assert.equal(
 			unattributed.attempts.some((a) => a.path === "/overlap"),
 			true,
 		);
 		unattributed.done();
+		// Aged blocked.ambiguous.jsonl must be swept by scoped takeBlocked after 1 hour.
+		writeFileSync(
+			ambiguousFile,
+			`${JSON.stringify({ method: "POST", host: "api.example.com", path: "/old-overlap", at: 1_800_000_000_012, runId: "" })}\n`,
+			{ mode: 0o600 },
+		);
+		utimesSync(ambiguousFile, twoHoursAgo, twoHoursAgo);
+		takeBlocked(egressDir, { runId: "run-overlap-sweep" }).done();
+		assert.equal(existsSync(ambiguousFile), false);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -2163,6 +2194,116 @@ test("Eval 2D-3: round-1 regressions (expired sibling ReadAfterWrite, crashed ca
 		await runMemoryDreaming(bot.harness, bot.root.id, { now: clock.now });
 		const dreamed = await bot.harness.snapshot(BotMemoryDoc, bot.root.id, ctx);
 		assert.equal(dreamed?.notes[0]?.text, "Dirty whitespace note");
+	} finally {
+		await bot.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("Eval 2D-4: parallel raiseMemory serialization, expired parked denial isolation, and renderMemory pointer boundaries", async () => {
+	const dir = tempDir("pibot-eval-2d4-");
+	const clock = { now: 1_800_000_000_000 };
+	const bot = await openFauxBot(dir, { now: () => clock.now });
+	try {
+		const [rootRecord] = await listBots(bot.harness);
+		assert.ok(rootRecord);
+
+		// 1. Concurrent raiseMemory calls must serialize and enforce MAX_CARDS_PER_CALL strictly.
+		const parallelOutcomes = await Promise.all(
+			Array.from({ length: MAX_CARDS_PER_CALL + 2 }, (_, i) =>
+				bot.approvals.raiseMemory({
+					bot: rootRecord,
+					conversationId: bot.root.id,
+					task: 100 + i,
+					callId: `mem-call-${i}`,
+					quarantineId: `q${i + 1}`,
+					action: "add",
+					summary: `Save note ${i}`,
+					body: `Text ${i}`,
+				}),
+			),
+		);
+		const raisedCount = parallelOutcomes.filter((o) => o.kind === "raised").length;
+		const cappedCount = parallelOutcomes.filter((o) => o.kind === "capped").length;
+		assert.equal(raisedCount, MAX_CARDS_PER_CALL);
+		assert.equal(cappedCount, 2);
+
+		// 2. Denying an already-expired parked computer card during a newer live run must neither bump nor wipe live parked counts.
+		const expiredCardId = await bot.harness.commit(async (tx) => {
+			const added = await addApproval(tx, bot.root.id, {
+				bot: rootRecord.slug,
+				origin: "chat",
+				kind: "computer",
+				host: "computer",
+				method: "bash",
+				pathPreview: "echo old",
+				argsHash: "old-hash",
+				expiresAt: clock.now + 1000,
+				at: clock.now,
+				task: 5,
+				callId: "old-call",
+			});
+			return added.approval.id;
+		}, ctx);
+		clock.now += 5000;
+		await bot.approvals.expireDue(rootRecord.slug, bot.root.id);
+		const expiredBefore = await bot.approvals.get(bot.root.id, expiredCardId);
+		assert.equal(expiredBefore?.status, "expired");
+
+		await bot.harness.commit(async (tx) => {
+			const live = await tx.doc(LiveDoc, bot.root.id);
+			live.run = { taskId: 999 as TaskId, inputs: [], turns: 0, first: 77 as EntryId };
+			const breaker = await tx.doc(DenialBreakerDoc, bot.root.id);
+			breaker.runFirst = 77;
+			breaker.scopes = { "computer:bash": 2, computer: 2 };
+		}, ctx);
+		const decidedExpired = await bot.approvals.decide(
+			rootRecord.slug,
+			bot.root.id,
+			expiredCardId,
+			"deny",
+		);
+		assert.equal(decidedExpired?.status, "denied");
+		const breakerAfter = await bot.harness.snapshot(DenialBreakerDoc, bot.root.id, ctx);
+		assert.equal(breakerAfter?.runFirst, 77);
+		assert.equal(breakerAfter?.scopes["computer:bash"], 2);
+		assert.equal(breakerAfter?.scopes.computer, 2);
+
+		// 3. renderMemory fallback boundary: 193-byte multi-byte pointer line (120-byte text) exceeds remainingBudget while 70-byte fallback fits.
+		const at = 1_800_000_000_000;
+		const fallbackNotes: MemoryNote[] = [
+			...Array.from({ length: 7 }, (_, i) => ({
+				id: `b${i + 1}`,
+				text: "a".repeat(130),
+				at: at + i + 1,
+			})),
+			{ id: "b8", text: "a".repeat(100), at: at + 8 },
+			{ id: "b9", text: "ệ".repeat(40), at },
+		];
+		const userNote: MemoryNote[] = [{ id: "u1", text: "u", at }];
+		const renderedFallback = renderMemory(fallbackNotes, userNote) ?? "";
+		assert.ok(Buffer.byteLength(renderedFallback, "utf8") <= MAX_INDEX_SECTION_BYTES);
+		assert.ok(
+			renderedFallback.includes(
+				'More indexed notes: 1 archived (call memory action "read" to inspect).',
+			),
+		);
+
+		// 4. renderMemory exact-equality boundary: bytes(pointerLine) === remainingBudget === 123 must be retained.
+		const exactNotes: MemoryNote[] = [
+			...Array.from({ length: 7 }, (_, i) => ({
+				id: `b${i + 1}`,
+				text: "a".repeat(130),
+				at: at + i + 1,
+			})),
+			{ id: "b8", text: "a".repeat(122), at: at + 8 },
+			{ id: "b9", text: "z".repeat(49), at },
+		];
+		const expectedPointer = `More indexed notes (call memory action "read" with optional query): [b9] ${"z".repeat(47)}…`;
+		const renderedExact = renderMemory(exactNotes, userNote) ?? "";
+		assert.equal(Buffer.byteLength(expectedPointer, "utf8"), 123);
+		assert.ok(Buffer.byteLength(renderedExact, "utf8") <= MAX_INDEX_SECTION_BYTES);
+		assert.ok(renderedExact.includes(expectedPointer));
 	} finally {
 		await bot.close();
 		rmSync(dir, { recursive: true, force: true });

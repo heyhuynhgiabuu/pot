@@ -1329,21 +1329,25 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 	 *    task counts even after a decision, so a rerun after a crash does not ask twice.
 	 *  - Cap: at most `MAX_CARDS_PER_CALL` PENDING tool cards per conversation; past that the model is told to wait.
 	 */
-	// Serialize `raiseTool` per conversation so concurrent `Promise.all` calls in codemode cannot race on dedupe or MAX_CARDS_PER_CALL.
-	const toolRaiseTails = new Map<number, Promise<unknown>>();
+	// Serialize per-conversation raisers so concurrent calls cannot race on dedupe or MAX_CARDS_PER_CALL.
+	function createPerConversationSerializer() {
+		const tails = new Map<number, Promise<unknown>>();
+		return function serialize<T>(conversationId: ConversationId, fn: () => Promise<T>): Promise<T> {
+			const key = Number(conversationId);
+			const prev = tails.get(key) ?? Promise.resolve();
+			const run = prev.then(fn, fn);
+			const tail = run.catch(() => undefined);
+			tails.set(key, tail);
+			void tail.finally(() => {
+				if (tails.get(key) === tail) tails.delete(key);
+			});
+			return run;
+		};
+	}
+	const serializeToolRaise = createPerConversationSerializer();
+	const serializeMemoryRaise = createPerConversationSerializer();
 	function raiseTool(request: ToolApprovalRequest): Promise<ToolApprovalOutcome> {
-		const key = Number(request.conversationId);
-		const prev = toolRaiseTails.get(key) ?? Promise.resolve();
-		const run = prev.then(
-			() => raiseToolNow(request),
-			() => raiseToolNow(request),
-		);
-		const tail = run.catch(() => undefined);
-		toolRaiseTails.set(key, tail);
-		void tail.finally(() => {
-			if (toolRaiseTails.get(key) === tail) toolRaiseTails.delete(key);
-		});
-		return run;
+		return serializeToolRaise(request.conversationId, () => raiseToolNow(request));
 	}
 
 	async function raiseToolNow(request: ToolApprovalRequest): Promise<ToolApprovalOutcome> {
@@ -1671,7 +1675,11 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		return { kind: "raised", approval };
 	}
 
-	async function raiseMemory(request: MemoryApprovalRequest): Promise<MemoryApprovalOutcome> {
+	function raiseMemory(request: MemoryApprovalRequest): Promise<MemoryApprovalOutcome> {
+		return serializeMemoryRaise(request.conversationId, () => raiseMemoryNow(request));
+	}
+
+	async function raiseMemoryNow(request: MemoryApprovalRequest): Promise<MemoryApprovalOutcome> {
 		await expireDue(request.bot.slug, request.conversationId);
 		const existing = await listApprovals(open(), request.conversationId);
 		const existingSame = existing.find(
@@ -2324,9 +2332,15 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			}
 			if (nextStatus === "allowed") await recordApprovalAllow(tx, conversationId, doc);
 			else {
-				const live = await tx.doc(LiveDoc, conversationId);
-				const runFirst = live.run?.first !== undefined ? Number(live.run.first) : undefined;
-				await recordApprovalDenial(tx, conversationId, doc, runFirst);
+				// Skip dead parked cards so denying an old expired card during a newer run never bumps or clears the active run's parked counts.
+				const isParkedKind = doc.kind === "computer" || doc.kind === "tool";
+				const activeParkedDenial =
+					wasPending || (expired.includes(id) && (parked.length === 0 || deliveredCount > 0));
+				if (!isParkedKind || activeParkedDenial) {
+					const live = await tx.doc(LiveDoc, conversationId);
+					const runFirst = live.run?.first !== undefined ? Number(live.run.first) : undefined;
+					await recordApprovalDenial(tx, conversationId, doc, runFirst);
+				}
 			}
 			const moved = { ...doc };
 			// Display only, in THIS commit: an open stream hears of the decision exactly when the decision exists, and only

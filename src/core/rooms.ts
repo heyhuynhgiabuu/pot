@@ -75,7 +75,7 @@ import {
 	LiveDoc,
 	ToolTask,
 } from "@earendil-works/pi-durable";
-import { resetDenialBreaker } from "./approval-breaker.ts";
+import { DenialBreakerDoc, resetDenialBreaker } from "./approval-breaker.ts";
 import type { ApprovalOrigin } from "./approval-store.ts";
 import type { Approvals, RoomRetryDraft, RoomRetryHandler } from "./approvals.ts";
 import {
@@ -1107,13 +1107,17 @@ export function createRooms(options: RoomsOptions = {}): Rooms {
 		convs: Readonly<Record<string, number>> | undefined,
 		slugs: readonly string[],
 		origin?: ApprovalOrigin,
+		resetBreakerSlugs?: ReadonlySet<string>,
 	): Promise<{ slug: string; conversation: ConversationId; revoke: string[] }[]> {
 		const out: { slug: string; conversation: ConversationId; revoke: string[] }[] = [];
 		for (const slug of new Set(slugs)) {
 			const conversation = convs?.[slug];
 			if (conversation === undefined || !approvals) continue;
 			const { revoke } = await approvals.cancelIn(tx, asConversation(conversation), origin);
-			if (revoke.length > 0) await resetDenialBreaker(tx, asConversation(conversation));
+			// `cancelIn` returns all historical card ids in `revoke`; `resetBreakerSlugs` also clears orphaned breaker state when no approval index exists.
+			if (revoke.length > 0 || resetBreakerSlugs?.has(slug)) {
+				await resetDenialBreaker(tx, asConversation(conversation));
+			}
 			out.push({ slug, conversation: asConversation(conversation), revoke });
 		}
 		return out;
@@ -1140,6 +1144,16 @@ export function createRooms(options: RoomsOptions = {}): Rooms {
 			return bot ? [{ slug, name: displayName(bot) }] : [];
 		});
 		const to = parseMentions(stripRoomQuote(text), members);
+		// Snapshot before commit so `cancelCards` clears orphaned breaker state without minting empty docs in `tx`.
+		const resetBreakerSlugs = new Set<string>();
+		for (const slug of room.members) {
+			const conv = room.convs?.[slug];
+			if (conv === undefined) continue;
+			const breaker = await h.snapshot(DenialBreakerDoc, asConversation(conv), ctx);
+			if (breaker && (Object.keys(breaker.scopes).length > 0 || breaker.runFirst !== undefined)) {
+				resetBreakerSlugs.add(slug);
+			}
+		}
 		const posted = await h.commit(async (tx) => {
 			const doc = await tx.doc(RoomDoc, roomId, roomId);
 			if (!exists(doc)) throw new RoomError("not_found", `no group chat ${JSON.stringify(roomId)}`);
@@ -1170,7 +1184,7 @@ export function createRooms(options: RoomsOptions = {}): Rooms {
 				doc.requests.splice(0, doc.requests.length - REQUESTS_KEPT);
 			// The message cancels the pending cards of the bots it addresses, in this commit (a replay returned above):
 			// the other members' cards stay. The floor turns it opens address nobody.
-			const revoked = await cancelCards(tx, doc.convs, answerers);
+			const revoked = await cancelCards(tx, doc.convs, answerers, undefined, resetBreakerSlugs);
 			await tx.createTask(
 				chain,
 				{ room: roomId, log: doc.logConversation, trigger: Number(entry.id), queue: answerers },

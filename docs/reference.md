@@ -155,33 +155,27 @@ orphan that nothing points at.
 
 ## Tools
 
-A bot has exactly seventeen tools: `read`, `write`, `edit`, `bash` (sandboxed coding tools, run in the bot's VM), `memory`, `ask_bot`, `search_chat`
-(P1-9), `routine`
-(M3a), `stage_template` (M6), `propose_bot` (P1-3), `start_job`, `follow_up_job` and `read_job`, plus the server-side `skill` (M5),
-`web_search` and `web_fetch` (P0-6) and `vault_login` (D1) below. A tool exists only when the bot must cross its sandbox to reach state pi-bot owns
-(memory, other bots, schedules, the bot's staged template).
+A bot has at most fifteen tools: four sandboxed coding tools (`read`, `write`, `edit`, `bash` — inside the bot's VM; `write`, `edit`, and `bash` are hidden when Computer is *Never*), eight core server tools (`memory`, `search_chat`, `routine`, `job`, `skill`, `web_search`, `web_fetch` with conditional `login` when Vault has saved logins, and `browser`), and three context-gated server tools (`ask_bot` when the install has >= 2 bots; `propose_bot` in the lead bot's 1:1 owner chat; `propose_app` in 1:1 owner chat). A tool exists only when the bot must cross its sandbox to reach state pi-bot owns (memory, other bots, schedules, jobs, proposed bots/apps, its own transcript). Template sharing is a UI-initiated server flow (`POST /api/bots/:slug/share/stage`), not a chat tool.
 
-- `memory { action, scope?, text?, until?, id? }` — `add` saves a note (`scope` `bot` = this bot only, `user` = shared
-  by all bots; one line, max 500 characters, 50 per scope; returns the id `b<N>`/`u<N>`); `remove` deletes by id. The
-  notes with their ids are in the bot's `memory` prompt section, so there is no list tool. (Replaces `remember`,
-  `forget`, `memory_list`; stored notes are unchanged.) `until` (optional, `YYYY-MM-DD` in the owner's time zone, a
-  real day after today) marks a fact that stops being true: it renders as `, until <day>` in the note's line and a
+- `memory { action, scope?, text?, until?, id?, query? }` — `add` saves a note (`scope` `bot` = this bot only, `user` = shared
+  by all bots; one line, max 500 characters, 50 per scope; returns the id `b<N>`/`u<N>`); `update` edits an existing note;
+  `remove` deletes by id; `read` searches/retrieves archived notes on demand (`query` optional). The `memory` prompt section
+  renders a deterministic compact curated index (`MAX_INDEX_INLINE_NOTES=8`, `MAX_INDEX_LIST_BYTES=1_200`,
+  `MAX_INDEX_SECTION_BYTES=3_200`) with compact pointers for older/oversized notes retrievable via `action: "read"`, opening
+  each list with a stored-count line (`Your notes (this bot only): 12 of 50, 1.9 of 4 KB.`) so the prompt cache holds.
+  `until` (optional, `YYYY-MM-DD` in the owner's time zone, a real day after today) marks a fact that stops being true: a
   durable background task (`pibot.memory-sweep`) deletes the note at the owner's next local midnight after that day,
-  rescheduling itself for the next-earliest `until`; the task and the note commit together, so a restart sweeps
-  exactly once. The section also opens each list with a stored-count line (`Your notes (this bot only): 12 of 50,
-  1.9 of 4 KB.`), which renders from stored data only, so the prompt cache holds. The tool text says to use `until`
-  only for a time-bound fact ("this week I am in Da Nang"), never for a lasting preference.
+  rescheduling itself for the next-earliest `until`. After a 1:1 turn ingests untrusted external input (e.g. web search/fetch,
+  browser, MCP/app results, `read`/`bash`/`search_chat`/`codemode`, `ask_bot`/`job`/`pibot.job-result`, room messages, or `native-search`), `MemoryTaintDoc` sticks until a plain reset and inherits into
+  model-authored `user` jobs (`parentTaintSources`); writes during a tainted turn are quarantined as `MemoryQuarantineDoc`
+  behind a `kind: "memory"` approval card (`Allow once` / `Deny`). The `weeklyReview` routine runs a deterministic,
+  lossless Memory Dreaming pass (`runMemoryDreaming` in `src/core/memory.ts`) that deduplicates and normalizes stored notes.
 - The `memory` tool text carries the writing rules (ground every note in what the user said or a confirmed fact; one fact in one place; never one-off requests, secrets, file contents or other bots' output), and `ask_bot` refuses a question handed on 3 hops deep or repeated to the same bot in one request.
 - `ask_bot` — see "Team". (Was `team_ask`; `team_list` and `subagent` are gone.)
-- `routine { action, id?, name?, prompt?, schedule? }` — see "Routines".
-- `start_job { title, prompt, quiet? }`, `follow_up_job { id, message }`, `read_job { id? }` — isolated background work with display-only progress and passive results the bot can read on its next turn. Jobs last up to 60 minutes; one runs per bot and three run across the default four-VM installation. Follow-ups wait for the previous step to succeed; a failure discards later follow-ups. Stop everything cancels jobs, the monthly spend limit applies, and active jobs prevent deletion, website-policy or responsibility changes, and primary-bot handovers. These tools are not offered in rooms or job children. Commands are serialized per bot, including approval-log collection. Routine/delegated jobs cannot change memory; user jobs may change only their bot's notes. Job approvals are not supported yet: a job that needs approval fails with an explanation and stops its child.
+- `routine { action, id?, name?, prompt?, trigger?, ... }` — see "Routines".
+- `job { action: "start" | "follow_up" | "read" | "cancel", ... }` — isolated background work with display-only progress and passive results the bot can read on its next turn. Jobs last up to 60 minutes; one runs per bot and three run across the default four-VM installation. Follow-ups wait for the previous step to succeed; a failure discards later follow-ups. Stop everything cancels jobs, the monthly spend limit applies, and active jobs prevent deletion, website-policy or responsibility changes, and primary-bot handovers. Job slot wakeups are signal-driven via `pi-durable` (`JobSlotFreedSignal`). Routine/delegated jobs cannot change memory; user jobs may change only their bot's notes (quarantined if `parentTaintSources` is set). Job approval cards mirror into the parent chat (`approval-ref`) and park cleanly until answered (routine jobs auto-deny when expired).
 - `propose_bot { name, role }` — only the lead bot can use it, only in the user's own chat while answering a message the user typed (a routine run, job, room or teammate message is refused). It raises a card showing the name and the full role; the bot is made (no websites of its own, Computer asks first, no apps) only when the user presses "Make bot". A reply instead withdraws the card.
-- `stage_template { name, description, instructions, keepMemoryIds }` — see "Share". It only *stages* a draft (name ≤ 120,
-  description ≤ 300, instructions ≤ 4000 characters; the file ≤ 64 KiB); the user reviews it and presses Publish, and the
-  tool has no way to publish, update or delete. `keepMemoryIds` names the bot's own notes (`b1`, `b2`…) and the server
-  copies their text as stored, so the model supplies ids only — never memory text. Unknown, duplicate and `u…` (user
-  fact) ids are refused, as is a draft over a cap. Not offered in a group chat (it needs the bot's own 1:1 conversation)
-  and blocked in a routine run.
+- `propose_app` — context-gated to 1:1 owner chat (`src/core/app-designer.ts`); performs a read-only dry-run and raises an `Approval.kind: "app"` card before installing or updating an App Pack.
 
 Besides these, a bot is offered server-side tools that never run in its VM: `skill`, `search_chat`, `web_search`, `web_fetch` (with conditional `login` when Vault has saved logins), and `browser`.
 
@@ -190,14 +184,7 @@ Besides these, a bot is offered server-side tools that never run in its VM: `ski
   matching is enough (case, accents and width do not matter); at most 10 results, best match first, each as
   `[date time] who: snippet`. Read-only; the result is framed as untrusted reference data, not instructions.
 
-- `vault_login { action: "list" | "fill", url?, item? }` — signs in to a website with a login the owner saved in
-  Settings › Vault. `list` shows ids, websites and the owner's hints (never a username or password). `fill` makes the
-  server fetch the https sign-in page, find its form, fill the username and password, and submit it; the model gets
-  only `filled` or an error, and afterwards `web_fetch` sends that site's session cookies back (server memory only; gone
-  after a restart). The page, every redirect and the form's address must share the registrable domain of one of the
-  login's websites. The first use of a login by a bot needs the owner's Allow on a card; the answer is remembered for
-  that bot and login until the login is changed or removed. A page that draws its form with script returns a hint to use
-  `browser(action: "open")` + `browser(action: "fill_login")`.
+- `web_fetch` (conditional `login` when Vault has saved logins) — fetches HTTPS pages through DNS-pinned SSRF checks and URL-provenance approval gates; when `login` is specified, fills the saved Vault sign-in form server-side so credentials never reach the model or any VM (session cookies stay in server memory only; gone after a restart). The page, every redirect and the form's address must share the registrable domain of one of the login's websites. The first use of a login by a bot needs the owner's Allow on a card; the answer is remembered for that bot and login until the login is changed or removed. A page that draws its form with script returns a hint to use `browser(action: "open")` + `browser(action: "fill_login")`.
 
 - `browser { action: "open" | "snapshot" | "screenshot" | "act" | "fill_login" | "upload" | "handoff" | "tabs" | "viewport" | "close", … }` — server-side headless Chrome over Raw CDP (`--remote-debugging-pipe`, zero TCP debug port) routed through an in-process DNS-pinned SSRF CONNECT proxy (`src/core/browser-proxy.ts`, `src/core/browser-cdp.ts`, `src/core/browser.ts`). Enforces the same URL-provenance approval gate as `web_fetch`, generation-scoped `@e1` accessibility snapshots, mutating-action approval cards (`method: "ACT"`), workspace-contained `upload` (`method: "UPLOAD"`), server-side Vault `fill_login`, per-bot `0600` cookie persistence under `data/state/browser-sessions/<slug>.json` (with **Clear browser data** in Bot Settings), and durable human `handoff` (`BrowserHandoffDoc`). The lazy **Live Browser Side Pane** (`web/src/BrowserPane.tsx`) streams JPEG frames via `GET /api/bots/:slug/browser/stream` + `GET /api/bots/:slug/browser/frame/:seq`, adapts Chrome's viewport via `POST /api/bots/:slug/browser/viewport`, and relays human input via `POST /api/bots/:slug/browser/input` strictly while **Take control** or an active `handoff` is on. Bundled workflow guidance ships in `skills/site-playbooks/SKILL.md`.
 
@@ -537,6 +524,12 @@ SIGINT/SIGTERM end every stream, close the harness and VMs, and exit 0.
     Reconnect with `Last-Event-ID` (or `?lastEventId=`) to get only newer entries; `gap: true` means more happened than
     the stream window (500 entries) holds: refetch through `…/messages`. At most 64 streams; each closes its
     `conversation.watch()` when the client leaves.
+  - **Runtime durability & media (`#33`–`#36`):**
+    - Images use `createNodePiImages` + `createFitImagesExtension` (`@earendil-works/pi-durable/images/*`) to resize tool images before commit and drop idle buffers.
+    - MCP connectors guard direct declarations with `isMcpInputSchemaDeclarable` (routing undeclarable schemas to codemode), expose `ToolNamespace.pending` during reconnects so unrelated tools run immediately, and use compact codemode API catalogs.
+    - Custom AI providers in Settings › AI accounts support OpenAI- and Anthropic-compatible endpoints, model discovery, and per-model `contextWindow` / `maxTokens` overrides.
+    - Notification cooldowns, dedupe keys, pending notifies, and `seen` markers live in `data/state/notify.sqlite` (`0600`); Web Push deliveries enqueue into `data/state/push-outbox.sqlite` (`0600`) with exponential backoff retry and dead-letter handling (`PI_BOT_PUSH_SUBJECT` forwarded by `pot service install`).
+    - Focus-gated seen reporting: `web/src/useSeen.ts` and `web/sw.js` require both visibility and focus (`document.hasFocus()` / `client.focused !== false`) so unfocused desktop windows do not swallow phone push or clear badges.
   - Entry DTOs: `user`, `ask` (`from` = asking bot), `ask-reply` (`from`, `text`, `askId?`), `ask-cancelled` (`from`,
     `outcome`), `stopped`, `assistant` (`text`, `toolCalls`, `error?`), `tool` (result shortened to 500 chars), `reset`.
     `live`: `{busy, partial?, tools, failure?, retry?}`. All text is model/tool/bot output: clients must escape it.
@@ -734,21 +727,30 @@ boots lazily on the first tool call (~0.6 s warm). Properties:
 - The guest gets a fixed environment (including the CA-bundle variables, so Python `requests` in a venv trusts the sandbox's certificate and its sends reach the approval gate); host env vars (secrets, `PI_BOT_*`) never reach it.
 - The guest cannot see host files (`~/.pi/agent/auth.json`, `data/state/model-auth.json`, `/Users`, …) — only `/workspace`.
 - HTTP(S) egress is restricted to the allowlist (per bot, see below); internal/LAN ranges are blocked.
-- **Sending is asked first (M3b).** Any request that is not GET or HEAD to an allowed host is refused by the launcher's
+- **Sending is asked first (M3b) & durable approvals.** Any request that is not GET or HEAD to an allowed host is refused by the launcher's
   request policy with a plain 403 ("sending data to <host> needs the user's approval…"), logged to
-  `data/state/egress/<bot>/blocked.jsonl` (0700/0600), and turned into one approval per distinct
-  method/host/path in the bot's chat (`src/core/approvals.ts`, `pibot.approval`). `Allow once` writes a one-shot grant to
-  `data/state/egress/<bot>/grants.json` for exactly that method, host and path-and-query (30 minutes, consumed by the
-  first matching request; another path on the same host asks again) and retries; `Deny` writes nothing. At most 5
-  cards per command; further blocked sends are one "N more" note. A new message in a 1:1 chat cancels that chat's
+  `data/state/egress/<bot>/` (`0700`/`0600`): uniquely active bash runs stamped via `active-run.json` (`active-run.json.lock`,
+  dead-PID pruning) write to `blocked.<runId>.jsonl`, legacy unattributed attempts go to `blocked.jsonl`, and overlapping
+  concurrent runs (`runId: ""`) write to `blocked.ambiguous.jsonl` so scoped `takeBlocked(dir, { runId })` never steals or
+  rewrites ambiguous lines (overlapping ambiguous sends return 403 and stay uncarded, fail-safe against cross-run hijack,
+  until `takeBlocked` sweeps orphaned per-run, ambiguous, and stale `.taken-*` files older than 1 hour).
+  Each attributed refused attempt becomes one approval card per distinct method/host/path in the bot's chat (`src/core/approvals.ts`, `pibot.approval`).
+  `Allow once` writes a one-shot grant to `data/state/egress/<bot>/grants.json` (serialized cross-process via `grants.lock`,
+  atomic temp rename + `flushDir`) for exactly that method, host and path-and-query (30 minutes, consumed by the first matching request;
+  another path on the same host asks again); `Deny` writes nothing. Computer (`bash`/`write`/`edit`) and MCP connector approval gates
+  use native `pi-durable@1.10.0` parked calls (`beforeTool` returning `{ sleep: { signals: [...] } }` keyed by `ApprovalDecisionSignal`)
+  so pending calls hold zero active invocation, survive restarts, and wake in-place via `tx.signal(...)` (before `appendDecision`).
+  A durable denial circuit breaker (`src/core/approval-breaker.ts`, `DenialBreakerDoc`, threshold `3`) stops repeated retries per
+  scope across computer, egress, connectors, memory, `web_fetch`, Vault logins, and all `browser` approval gates; parked scopes
+  reset when `runFirst` changes or on idle denial, while non-parked scopes persist until the next user message or explicit Allow.
+  At most 5 cards per command; further blocked sends are one "N more" note. A new message in a 1:1 chat cancels that chat's
   pending cards and revokes the unused grants of all its cards, allowed ones too. A grant belongs to the chat that raised its card (card ids restart in every chat), so a cancel, expiry, denial or Allow in one chat never touches the bot's grant in another; a grant file written before that is matched by card id alone and lapses within its 30 minutes. In a group chat a message does this only
   for the bots it addresses (its mentions, else the default bot; a mention inside the quoted part of a reply does not address a bot), deleting the group chat cancels every member's cards, and Stop in a group chat cancels the cards raised in turns you did not address (one bot handing to another, or a bot speaking up) (a card from your own message stays)
   (`docs/group-chat-design.md` §19). Reads pass. A GET query string can still carry data, and so can a WebSocket upgrade (it is
-  a GET): the allowlist stays the control for both. Lines the launcher logs are per bot, so a background process or a
-  concurrent run of the same bot is attributed to the next bash call. The gate lives in the launcher, so `PI_BOT_SANDBOX=off`
+  a GET): the allowlist stays the control for both. The gate lives in the launcher, so `PI_BOT_SANDBOX=off`
   (tools on this computer) has no gate at all. `docs/m3b-spike.md` has the measurements. A crash inside the Allow's side
   effects is repaired at startup (`recoverAllowedCards`, `src/core/approvals.ts`): a card left `allowed` without
-  `grantWritten` gets its grant written and its retry submitted; a card that is flagged but whose `approve:<id>` retry
+  `grantWritten` gets its grant written and its retry submitted (or re-signaled if parked); a card that is flagged but whose `approve:<id>` retry
   never landed gets only the retry, never a second grant (its one-shot grant may already have been spent by the gate).
   Either way the work resumes instead of the card sitting `allowed` with no button. For the one-shot kinds the flagged
   repair is bounded to the grant's own 30-minute window, so an old history wakes nothing; a login card is not bounded,
