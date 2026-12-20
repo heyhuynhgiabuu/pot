@@ -22,7 +22,7 @@ import type { Reply } from "./helpers.ts";
 import { withServer } from "./helpers.ts";
 
 const STRICT_CSP =
-	"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+	"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 const ALLOWED_PATHS = [
 	"/",

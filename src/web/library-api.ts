@@ -9,9 +9,10 @@ import { sniffFile } from "../core/file-sniff.ts";
 import type { BotHarness } from "../core/harness.ts";
 import {
 	checkRelativeBaggage,
+	LIBRARY_MAX_FILE_BYTES,
 	LibraryError,
 	listLibrary,
-	statLibraryFile,
+	openLibraryFile,
 } from "../core/library.ts";
 import { RUNS_MOUNT } from "../sandbox/run-folders.ts";
 import type { ApiResult } from "./api.ts";
@@ -109,16 +110,53 @@ function matches(header: string | undefined, etag: string): boolean {
 		.some((part) => part === "*" || part === etag);
 }
 
+/** Parsed outcome of a single HTTP `Range: bytes=...` request header. */
+export type ByteRangeResult =
+	{ kind: "none" } | { kind: "range"; start: number; end: number } | { kind: "unsatisfiable" };
+
 /**
- * `GET /api/bots/:slug/library/file?path=<relative path>` (HEAD: no body): the raw bytes of one workspace file. 400 for
- * a missing, empty, absolute path, one with `..`, NUL or a backslash; 404 for an unknown bot, a missing file, a symlink,
- * or anything that resolves outside the workspace; 413 over 20 MiB. Writes its own response.
+ * Parse a single HTTP byte-range header against `size`. Returns `none` for absent, multi-range, or malformed headers
+ * (serve full `200`), `unsatisfiable` for `416`, or inclusive `{ start, end }` for `206`.
+ */
+export function parseByteRange(header: string | undefined, size: number): ByteRangeResult {
+	if (header === undefined) return { kind: "none" };
+	const trimmed = header.trim();
+	if (trimmed === "" || trimmed.includes(",")) return { kind: "none" };
+	const match = /^bytes=(\d*)-(\d*)$/.exec(trimmed);
+	if (!match) return { kind: "none" };
+	const [, rawStart, rawEnd] = match;
+	if (rawStart === "" && rawEnd === "") return { kind: "none" };
+	if (size <= 0) return { kind: "unsatisfiable" };
+	if (rawStart === "") {
+		const suffix = Number(rawEnd);
+		if (!Number.isSafeInteger(suffix)) return { kind: "none" };
+		if (suffix === 0) return { kind: "unsatisfiable" };
+		const start = Math.max(0, size - suffix);
+		return { kind: "range", start, end: size - 1 };
+	}
+	const start = Number(rawStart);
+	if (!Number.isSafeInteger(start)) return { kind: "none" };
+	if (start >= size) return { kind: "unsatisfiable" };
+	if (rawEnd === "") {
+		return { kind: "range", start, end: size - 1 };
+	}
+	const end = Number(rawEnd);
+	if (!Number.isSafeInteger(end)) return { kind: "none" };
+	if (end < start) return { kind: "unsatisfiable" };
+	return { kind: "range", start, end: Math.min(end, size - 1) };
+}
+
+/**
+ * `GET /api/bots/:slug/library/file?path=<relative path>` (HEAD: no body): streams one workspace file from a single
+ * verified descriptor with HTTP `Range` (`206 Partial Content`) support. 400 for a missing, empty, absolute path, one
+ * with `..`, NUL or a backslash; 404 for an unknown bot, a missing file, a symlink, or anything that resolves outside
+ * the workspace; 413 over 20 MiB. Writes its own response.
  *
- * The type comes from the BYTES, never the name: PNG/JPEG/GIF/WebP/PDF are served `inline` with their real type, UTF-8
- * text without NUL as `text/plain; charset=utf-8` inline, everything else as `application/octet-stream` attachment.
- * A name ending `.html`/`.htm`/`.svg`/`.xhtml` is always an attachment (octet-stream), and nothing over 5 MiB is
- * inline. Every response carries the sandbox CSP, `nosniff` and CORP same-origin (the latter two from
- * `setSecurityHeaders`), `Cache-Control: no-store`, and an ETag from size + mtime (`If-None-Match` → 304).
+ * The type comes from the BYTES, never the name: PNG/JPEG/GIF/WebP/PDF (<= 5 MiB) and safe video/audio (<= 20 MiB) are
+ * served `inline` with their real type, UTF-8 text without NUL (<= 5 MiB) as `text/plain; charset=utf-8` inline,
+ * everything else as `application/octet-stream` attachment. A name ending `.html`/`.htm`/`.svg`/`.xhtml` is always an
+ * attachment (octet-stream). Every response carries the sandbox CSP, `nosniff`, CORP same-origin, `Accept-Ranges: bytes`,
+ * `Cache-Control: no-store`, and an ETag from size + mtime (`If-None-Match` → 304, `If-Range` gated).
  */
 export async function libraryFileApi(
 	bot: BotHarness,
@@ -128,48 +166,88 @@ export async function libraryFileApi(
 	url: URL,
 ): Promise<undefined> {
 	const { record } = await resolveBot(bot, slug); // 404 first
-	let stat: Awaited<ReturnType<typeof statLibraryFile>>;
+	let handle: Awaited<ReturnType<typeof openLibraryFile>>;
 	try {
-		stat = await statLibraryFile(
+		handle = await openLibraryFile(
 			bot.libraryRootsFor(record.slug),
 			url.searchParams.get("path") ?? "",
 		);
 	} catch (error) {
 		throw libraryHttpError(error);
 	}
-	const etag = `"${stat.size.toString(16)}-${stat.mtimeMs.toString(16)}"`;
-	const common = {
-		"Content-Security-Policy": "default-src 'none'; sandbox",
-		"Cross-Origin-Resource-Policy": "same-origin",
-		"Cache-Control": "no-store",
-		ETag: etag,
-	};
-	if (matches(req.headers["if-none-match"], etag)) {
-		res.writeHead(304, common);
-		res.end();
-		return undefined;
-	}
-	let read: Awaited<ReturnType<typeof stat.open>>;
+	let handedOff = false;
 	try {
-		read = await stat.open();
-	} catch (error) {
-		throw libraryHttpError(error);
+		const etag = `"${handle.size.toString(16)}-${handle.mtimeMs.toString(16)}"`;
+		const common = {
+			"Content-Security-Policy": "default-src 'none'; sandbox",
+			"Cross-Origin-Resource-Policy": "same-origin",
+			"Cache-Control": "no-store",
+			"Accept-Ranges": "bytes",
+			ETag: etag,
+		};
+		if (matches(req.headers["if-none-match"], etag)) {
+			res.writeHead(304, common);
+			res.end();
+			return undefined;
+		}
+		const prefix = await handle.readPrefix(64 * 1024);
+		const name = url.searchParams.get("path")?.split("/").filter(Boolean).pop() || "file";
+		const sniffed = sniffFile(prefix, { prefix: prefix.length < handle.size });
+		const alwaysAttachment = ALWAYS_ATTACHMENT.test(name);
+		const isPlayableMedia = sniffed.kind === "video" || sniffed.kind === "audio";
+		const inline =
+			!alwaysAttachment &&
+			(isPlayableMedia
+				? handle.size <= LIBRARY_MAX_FILE_BYTES
+				: sniffed.kind !== "binary" && handle.size <= LIBRARY_INLINE_MAX_BYTES);
+		const type = alwaysAttachment ? "application/octet-stream" : sniffed.type;
+		const ifRange = req.headers["if-range"];
+		const rangeAllowed = typeof ifRange !== "string" || ifRange.trim() === etag;
+		const parsedRange = rangeAllowed
+			? parseByteRange(req.headers.range, handle.size)
+			: ({ kind: "none" } as const);
+		if (parsedRange.kind === "unsatisfiable") {
+			res.writeHead(416, {
+				...common,
+				"Content-Range": `bytes */${handle.size}`,
+				"Content-Length": 0,
+			});
+			res.end();
+			return undefined;
+		}
+		const start = parsedRange.kind === "range" ? parsedRange.start : 0;
+		const end = parsedRange.kind === "range" ? parsedRange.end : handle.size - 1;
+		const contentLength = handle.size === 0 ? 0 : end - start + 1;
+		const status = parsedRange.kind === "range" ? 206 : 200;
+		res.writeHead(status, {
+			...common,
+			"Content-Type": type,
+			"Content-Disposition": contentDisposition(inline ? "inline" : "attachment", name),
+			"Content-Length": contentLength,
+			...(parsedRange.kind === "range"
+				? { "Content-Range": `bytes ${start}-${end}/${handle.size}` }
+				: {}),
+		});
+		if (req.method === "HEAD" || contentLength === 0) {
+			res.end();
+			return undefined;
+		}
+		const stream = handle.createRangeStream(start, end);
+		handedOff = true;
+		const cleanup = (): void => {
+			if (!stream.destroyed) stream.destroy();
+			void handle.close();
+		};
+		res.once("close", cleanup);
+		stream.once("error", () => {
+			cleanup();
+			if (!res.destroyed) res.destroy();
+		});
+		stream.pipe(res);
+		return undefined;
+	} finally {
+		if (!handedOff) await handle.close();
 	}
-	const name = url.searchParams.get("path")?.split("/").filter(Boolean).pop() || "file";
-	const sniffed = sniffFile(read.bytes);
-	const inline =
-		sniffed.kind !== "binary" &&
-		!ALWAYS_ATTACHMENT.test(name) &&
-		read.size <= LIBRARY_INLINE_MAX_BYTES;
-	const type = ALWAYS_ATTACHMENT.test(name) ? "application/octet-stream" : sniffed.type;
-	res.writeHead(200, {
-		...common,
-		"Content-Type": type,
-		"Content-Disposition": contentDisposition(inline ? "inline" : "attachment", name),
-		"Content-Length": read.bytes.length,
-	});
-	res.end(req.method === "HEAD" ? undefined : read.bytes);
-	return undefined;
 }
 
 function isMissingFsError(error: unknown): boolean {

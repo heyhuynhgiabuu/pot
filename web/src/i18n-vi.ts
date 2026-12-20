@@ -1675,4 +1675,6 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Untitled model": "Mô hình chưa có mã",
 	"Default (128K · 8K)": "Mặc định (128K · 8K)",
 	"{ctx} context · {out} output": "{ctx} ngữ cảnh · {out} đầu ra",
+	"Couldn't play this media file.": "Không phát được tệp media này.",
+	"Download {name}": "Tải xuống {name}",
 };

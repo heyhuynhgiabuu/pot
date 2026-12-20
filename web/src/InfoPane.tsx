@@ -56,6 +56,7 @@ import {
 	libraryDocKind,
 	libraryFileUrl,
 	loadLibraryFilter,
+	mediaKind,
 	mtimeMs,
 	pinItem,
 	placeFloatCard,
@@ -81,6 +82,10 @@ const [RenameRoomDialog] = lazyScreen(() =>
 
 const [LibraryDocModal] = lazyScreen(() =>
 	import("./LibraryDocModal.tsx").then((m) => m.LibraryDocModal),
+);
+
+const [LibraryMediaModal] = lazyScreen(() =>
+	import("./LibraryMediaModal.tsx").then((m) => m.LibraryMediaModal),
 );
 
 /** What makes the pane a dialog while it overlays the chat (below 1024px). */
@@ -228,6 +233,8 @@ export function InfoTabs(props: { tab: InfoTab; onTab: (tab: InfoTab) => void })
 
 const KIND_ICON: Record<FileKind, IconName> = {
 	image: "image",
+	video: "video",
+	audio: "audio",
 	text: "note",
 	pdf: "file",
 	other: "file",
@@ -352,8 +359,9 @@ export function LibraryPanel(props: {
 				path,
 				files.map((file) => file.path),
 				(one) => {
-					const doc = libraryDocKind(one) ? files.find((file) => file.path === one) : undefined;
-					if (doc) setPreviewFile(doc);
+					const found = files.find((file) => file.path === one);
+					if (found && mediaKind(one)) setMediaFile(found);
+					else if (found && libraryDocKind(one)) setPreviewFile(found);
 					else openLibraryFile(slug, one);
 				},
 			));
@@ -371,6 +379,7 @@ export function LibraryPanel(props: {
 	const { hover, showCard, hideCard } = useLibraryHover();
 	const [menu, setMenu] = useState<LibraryMenu | undefined>();
 	const [previewFile, setPreviewFile] = useState<LibraryFile | undefined>();
+	const [mediaFile, setMediaFile] = useState<LibraryFile | undefined>();
 	const [confirmDelete, setConfirmDelete] = useState<LibraryFile | undefined>();
 	const [deleting, setDeleting] = useState(false);
 	const [deleteError, setDeleteError] = useState<string | undefined>();
@@ -387,6 +396,7 @@ export function LibraryPanel(props: {
 		try {
 			await api.deleteLibraryFile(slug, confirmDelete.path);
 			if (previewFile?.path === confirmDelete.path) setPreviewFile(undefined);
+			if (mediaFile?.path === confirmDelete.path) setMediaFile(undefined);
 			setConfirmDelete(undefined);
 			props.onRefresh?.();
 		} catch (cause) {
@@ -667,6 +677,24 @@ export function LibraryPanel(props: {
 								: undefined
 						}
 						onUnauthorized={props.onUnauthorized}
+					/>
+				) : null}
+				{mediaFile ? (
+					<LibraryMediaModal
+						key={mediaFile.path}
+						slug={slug}
+						file={mediaFile}
+						onClose={() => setMediaFile(undefined)}
+						onAttach={
+							props.onAttachFile && mediaFile.size <= MAX_ATTACHMENT_BYTES
+								? () =>
+										props.onAttachFile?.({
+											path: mediaFile.path,
+											name: fileDisplayName(splitPath(mediaFile.path).name),
+											size: mediaFile.size,
+										})
+								: undefined
+						}
 					/>
 				) : null}
 			</Suspense>

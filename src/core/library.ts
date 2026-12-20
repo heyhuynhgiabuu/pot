@@ -5,6 +5,7 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { RUNS_MOUNT } from "../sandbox/run-folders.ts";
 
 /** Entries returned by `listLibrary`. */
@@ -115,6 +116,159 @@ function checkRelativePath(relative: string): string[] {
 }
 
 export type LibraryRead = { bytes: Buffer; size: number; mtimeMs: number };
+
+/** Single-fd handle over a verified library file so sniffing, ETag, and byte-range streaming never reopen by path. */
+export type LibraryHandle = {
+	size: number;
+	mtimeMs: number;
+	/** Read up to `maxBytes` from offset 0 without mutating any stream position. */
+	readPrefix(maxBytes: number): Promise<Buffer>;
+	/** Stream inclusive byte range `[start, end]` from this descriptor, closing it when done or destroyed. */
+	createRangeStream(start: number, end: number): Readable;
+	/** Close the underlying file descriptor (idempotent). */
+	close(): Promise<void>;
+};
+
+const STREAM_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Open one regular file in the library strictly once with full symlink-refusal and TOCTOU verification:
+ * walks every parent segment with `lstat`, verifies `realpath` containment, opens with `O_RDONLY | O_NOFOLLOW`,
+ * and verifies `(dev, ino)` and `<= LIBRARY_MAX_FILE_BYTES`.
+ */
+export async function openLibraryFile(
+	roots: LibraryRoots,
+	relative: string,
+): Promise<LibraryHandle> {
+	const rawSegments = checkRelativePath(relative);
+	const notFound = () => new LibraryError("not-found", "no such file in the library");
+	const segments = rawSegments.filter(Boolean);
+	const mounted = segments[0] === RUNS_MOUNT;
+	if (mounted) segments.shift();
+	if (segments.length === 0) throw notFound();
+	const resolvedRoot = path.resolve(mounted ? roots.runs : roots.workspace);
+	const lexical = path.resolve(resolvedRoot, ...segments);
+	if (!lexical.startsWith(resolvedRoot + path.sep)) {
+		throw new LibraryError("bad-path", "path leaves the workspace");
+	}
+	let realRoot: string;
+	let realFile: string;
+	let info: Awaited<ReturnType<typeof lstat>>;
+	try {
+		realRoot = await realpath(resolvedRoot);
+		let cursor = realRoot;
+		for (let i = 0; i < segments.length - 1; i++) {
+			cursor = path.join(cursor, segments[i] as string);
+			const dirInfo = await lstat(cursor);
+			if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw notFound();
+		}
+		const target = path.join(realRoot, ...segments);
+		info = await lstat(target);
+		if (!info.isFile() || info.isSymbolicLink()) throw notFound();
+		realFile = await realpath(target);
+	} catch (error) {
+		throw error instanceof LibraryError ? error : notFound();
+	}
+	if (!realFile.startsWith(realRoot + path.sep)) throw notFound();
+	if (info.size > LIBRARY_MAX_FILE_BYTES) {
+		throw new LibraryError("too-large", "that file is too big to open here (over 20 MiB)");
+	}
+	let handle: Awaited<ReturnType<typeof open>>;
+	try {
+		handle = await open(realFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+	} catch {
+		throw notFound();
+	}
+	let opened: Awaited<ReturnType<typeof handle.stat>>;
+	try {
+		opened = await handle.stat();
+		if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) {
+			throw notFound();
+		}
+		if (opened.size > LIBRARY_MAX_FILE_BYTES) {
+			throw new LibraryError("too-large", "that file is too big to open here (over 20 MiB)");
+		}
+	} catch (error) {
+		await handle.close().catch(() => {});
+		throw error;
+	}
+	let closed = false;
+	let closePromise: Promise<void> | undefined;
+	const close = (): Promise<void> => {
+		if (!closePromise) {
+			closed = true;
+			closePromise = handle.close().catch(() => {});
+		}
+		return closePromise;
+	};
+	return {
+		size: opened.size,
+		mtimeMs: Math.floor(opened.mtimeMs),
+		async readPrefix(maxBytes: number): Promise<Buffer> {
+			const target = Math.min(Math.max(0, maxBytes), opened.size);
+			if (target === 0) return Buffer.alloc(0);
+			const buf = Buffer.allocUnsafe(target);
+			let read = 0;
+			while (read < target) {
+				const { bytesRead } = await handle.read(buf, read, target - read, read);
+				if (bytesRead === 0) break;
+				read += bytesRead;
+			}
+			return read === target ? buf : buf.subarray(0, read);
+		},
+		createRangeStream(start: number, end: number): Readable {
+			let pos = Math.max(0, start);
+			const last = Math.min(end, opened.size - 1);
+			let reading = false;
+			return new Readable({
+				read() {
+					if (reading) return;
+					if (pos > last || closed) {
+						void close();
+						this.push(null);
+						return;
+					}
+					reading = true;
+					const want = Math.min(STREAM_CHUNK_BYTES, last - pos + 1);
+					const buf = Buffer.allocUnsafe(want);
+					const at = pos;
+					void handle
+						.read(buf, 0, want, at)
+						.then(({ bytesRead }) => {
+							reading = false;
+							if (this.destroyed || closed) {
+								void close();
+								return;
+							}
+							if (bytesRead === 0) {
+								void close();
+								this.destroy(new Error("file truncated while reading"));
+								return;
+							}
+							pos += bytesRead;
+							this.push(bytesRead === want ? buf : buf.subarray(0, bytesRead));
+							if (pos > last) {
+								void close();
+								this.push(null);
+							}
+						})
+						.catch((error: unknown) => {
+							reading = false;
+							void close();
+							this.destroy(error instanceof Error ? error : new Error(String(error)));
+						});
+				},
+				destroy(error, callback) {
+					void close().then(
+						() => callback(error),
+						() => callback(error),
+					);
+				},
+			});
+		},
+		close,
+	};
+}
 
 /** Size and mtime of a library file after every containment check, before its bytes are read. */
 export type LibraryStat = { size: number; mtimeMs: number; open: () => Promise<LibraryRead> };

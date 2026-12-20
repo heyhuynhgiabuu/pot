@@ -3,11 +3,11 @@
 
 /**
  * CSP of every HTML page. No `unsafe-inline`, no `unsafe-eval`: scripts and styles only from our own origin, no
- * framing, no `<base>`, forms only to ourselves; images from our origin or `data:`; the manifest only from us
- * (M7a; the service worker script is covered by script-src).
+ * framing, no `<base>`, forms only to ourselves; images from our origin or `data:`; audio/video from our origin;
+ * the manifest only from us (M7a; the service worker script is covered by script-src).
  */
 export const HTML_CSP =
-	"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+	"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /** `GET /` without a valid session cookie (status 401). */
 export const SIGN_IN_REQUIRED_HTML = `<!doctype html>

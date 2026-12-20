@@ -42,9 +42,13 @@ export function libraryFileUrl(slug: string, path: string): string {
 	return `/api/bots/${encodeURIComponent(slug)}/library/file?path=${encodeURIComponent(path)}`;
 }
 
-export type FileKind = "image" | "text" | "pdf" | "other";
+export type FileKind = "image" | "video" | "audio" | "text" | "pdf" | "other";
+
+export type MediaKind = "video" | "audio";
 
 const IMAGE = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg"]);
+const VIDEO = new Set(["mp4", "m4v", "mov", "webm", "ogv"]);
+const AUDIO = new Set(["mp3", "m4a", "wav", "flac", "ogg", "oga", "opus"]);
 const TEXT = new Set([
 	"txt",
 	"md",
@@ -70,10 +74,20 @@ const TEXT = new Set([
 	"sql",
 ]);
 
+/** Browser-playable video or audio kind by extension (case-insensitive), or `undefined`. */
+export function mediaKind(path: string): MediaKind | undefined {
+	const ext = extension(path);
+	return VIDEO.has(ext) ? "video" : AUDIO.has(ext) ? "audio" : undefined;
+}
+
 /** What a row's icon shows, from the name's extension only (the server decides what is really served inline). */
 export function fileKind(path: string): FileKind {
 	const ext = extension(path);
-	return ext === "pdf" ? "pdf" : IMAGE.has(ext) ? "image" : TEXT.has(ext) ? "text" : "other";
+	if (ext === "pdf") return "pdf";
+	if (IMAGE.has(ext)) return "image";
+	if (VIDEO.has(ext)) return "video";
+	if (AUDIO.has(ext)) return "audio";
+	return TEXT.has(ext) ? "text" : "other";
 }
 
 /** A path split for a row: the file's name, and the folder it is in ("" at the top, else "a/b"). */
@@ -100,10 +114,12 @@ export function filePreviewable(path: string): boolean {
 	return PREVIEW_IMAGE.has(extension(path));
 }
 
-/** The kind word the hover card shows: Image / Text / PDF / File (svg is File, never Image: it cannot be previewed). */
-export function kindWord(path: string): "Image" | "Text" | "PDF" | "File" {
+/** The kind word the hover card shows: Image / Video / Audio / Text / PDF / File (svg is File, never Image: it cannot be previewed). */
+export function kindWord(path: string): "Image" | "Video" | "Audio" | "Text" | "PDF" | "File" {
 	const kind = fileKind(path);
 	if (kind === "image") return filePreviewable(path) ? "Image" : "File";
+	if (kind === "video") return "Video";
+	if (kind === "audio") return "Audio";
 	if (kind === "text") return "Text";
 	if (kind === "pdf") return "PDF";
 	return "File";
