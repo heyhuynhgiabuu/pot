@@ -126,12 +126,12 @@ export function getPotImageInstallDir(env: NodeJS.ProcessEnv = process.env): str
 	return path.join(getPotImageCacheDir(env), "current");
 }
 
-/** Read `buildId`, `checksums.rootfs`, and `config.arch` from `<imageDir>/manifest.json` when valid. */
-export function readImageManifest(imageDir: string): ImageManifestIdentity {
+function parseImageManifest(imageDir: string): ImageManifestIdentity | undefined {
 	const manifestPath = path.join(imageDir, "manifest.json");
-	if (!existsSync(manifestPath)) return {};
+	if (!existsSync(manifestPath)) return undefined;
 	try {
 		const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as Partial<AssetManifest>;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
 		const buildId =
 			typeof parsed.buildId === "string" && parsed.buildId.length > 0 ? parsed.buildId : undefined;
 		const rootfsSha256 =
@@ -148,8 +148,13 @@ export function readImageManifest(imageDir: string): ImageManifestIdentity {
 			...(arch ? { arch } : {}),
 		};
 	} catch {
-		return {};
+		return undefined;
 	}
+}
+
+/** Read `buildId`, `checksums.rootfs`, and `config.arch` from `<imageDir>/manifest.json` when valid. */
+export function readImageManifest(imageDir: string): ImageManifestIdentity {
+	return parseImageManifest(imageDir) ?? {};
 }
 
 function manifestMatchesArch(identity: ImageManifestIdentity, arch: Architecture): boolean {
@@ -197,8 +202,8 @@ export function hasActiveGuestImageSync(deps: GuestImageDeps = {}): boolean {
 	const envDir = env.GONDOLIN_GUEST_DIR?.trim();
 	if (envDir) {
 		const resolved = path.resolve(envDir);
-		if (!existsSync(path.join(resolved, "manifest.json"))) return false;
-		if (!manifestMatchesArch(readImageManifest(resolved), arch)) return false;
+		const identity = parseImageManifest(resolved);
+		if (!identity || !manifestMatchesArch(identity, arch)) return false;
 		try {
 			const assets = load(resolved);
 			return (
@@ -217,11 +222,12 @@ export function hasActiveGuestImageSync(deps: GuestImageDeps = {}): boolean {
 		? path.resolve(overrideDir)
 		: (deps.cacheDir ?? getPotImageCacheDir(env));
 	for (const candidate of candidateCustomDirs(cacheDir, arch, explicitOverride)) {
-		if (!existsSync(path.join(candidate, "manifest.json"))) {
+		const identity = parseImageManifest(candidate);
+		if (!identity) {
 			if (explicitOverride) return false;
 			continue;
 		}
-		if (!manifestMatchesArch(readImageManifest(candidate), arch)) {
+		if (!manifestMatchesArch(identity, arch)) {
 			if (explicitOverride) return false;
 			continue;
 		}

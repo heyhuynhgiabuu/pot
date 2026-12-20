@@ -200,6 +200,23 @@ test("resolveGuestImage honors GONDOLIN_GUEST_DIR > verified pot-custom > stock 
 		const leftover = path.join(root, `.failed-target.tmp-${process.pid}`);
 		assert.equal(existsSync(leftover), false);
 
+		// 8b. Corrupt manifest.json fails closed in hasActiveGuestImageSync even if asset files exist.
+		const corruptDir = path.join(root, "corrupt-manifest");
+		mkdirSync(corruptDir, { recursive: true });
+		writeFileSync(path.join(corruptDir, "manifest.json"), "{not-json");
+		writeFileSync(path.join(corruptDir, "vmlinuz-virt"), "k");
+		writeFileSync(path.join(corruptDir, "initramfs.cpio.lz4"), "i");
+		writeFileSync(path.join(corruptDir, "rootfs.ext4"), "r");
+		assert.equal(
+			hasActiveGuestImageSync({
+				arch: "aarch64",
+				env: { POT_VM_IMAGE_DIR: corruptDir },
+				loadGuestAssets: (dir) => fakeAssets(dir),
+				hasGuestAssets: () => true,
+			}),
+			false,
+		);
+
 		// 9. Wrong-architecture manifest is rejected on explicit override and skipped in cache.
 		const wrongArchDir = path.join(root, "wrong-arch");
 		writeManifest(wrongArchDir, "x86-build", "eee555", "x86_64");

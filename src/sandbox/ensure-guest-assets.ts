@@ -39,7 +39,7 @@ export async function ensureGuestAssetsCli(
 		out("Skipping guest VM image download (PI_BOT_SANDBOX=off).");
 		return 0;
 	}
-	if (!deps.guestDir) {
+	if (!deps.guestDir?.trim()) {
 		const checkCustom =
 			deps.hasCustomImage ??
 			(async () => {

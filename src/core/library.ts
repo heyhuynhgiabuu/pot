@@ -164,7 +164,8 @@ async function openVerifiedWorkspaceFd(
 	if (!target.startsWith(realRoot + path.sep)) throw notFound();
 	let handle: Awaited<ReturnType<typeof open>>;
 	try {
-		handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+		// O_NONBLOCK prevents opening a workspace FIFO from hanging indefinitely and stalling libuv workers.
+		handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	} catch {
 		throw notFound();
 	}
@@ -332,8 +333,8 @@ export type LibraryStat = { size: number; mtimeMs: number; open: () => Promise<L
  * One file of the library, checked in four layers, each failing closed: (1) the path is relative with no `..`, NUL or
  * backslash (400) and resolves inside `root`; (2) the entry itself is a regular file by `lstat` (a symlink is not
  * followed: 404); (3) its realpath is inside the realpath of `root`, which also catches a parent directory that is a
- * symlink out (404); (4) it is opened by that real path with `O_NOFOLLOW` and the opened handle must be a regular file
- * (a swap after the checks is a 404 too). Over `LIBRARY_MAX_FILE_BYTES` → `too-large`. `open()` reads the bytes, at most
+ * symlink out (404); (4) `open()` opens `target` via `openVerifiedWorkspaceFd` with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`
+ * and verifies the descriptor post-open before reading. Over `LIBRARY_MAX_FILE_BYTES` → `too-large`. `open()` reads the bytes, at most
  * the size seen when it was opened (a file growing meanwhile is cut at the cap). The path's first segment selects the
  * workspace root or the run mount before those checks.
  */
@@ -440,8 +441,7 @@ export async function resolveContainedWorkspaceFile(
 
 /**
  * Copy a workspace-relative regular file into a server-owned staging path (`destFilePath`) with full symlink-refusal
- * and TOCTOU protection: walks every segment with `lstat`, verifies `realpath` containment, opens the leaf with
- * `O_RDONLY | O_NOFOLLOW`, verifies `(dev, ino)` and `<= LIBRARY_MAX_FILE_BYTES`, and writes `destFilePath` with
+ * and post-open FD containment verification via `openVerifiedWorkspaceFd`, writing `destFilePath` with
  * `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW` (mode `0600`).
  */
 export async function stageContainedWorkspaceFile(
@@ -459,18 +459,6 @@ export async function stageContainedWorkspaceFile(
 		realRoot = await realpath(resolvedRoot);
 	} catch (error) {
 		throw error instanceof LibraryError ? error : notFound();
-	}
-
-	// Refuse any symlink along every path segment before opening the leaf.
-	let current = resolvedRoot;
-	for (let i = 0; i < segments.length - 1; i++) {
-		current = path.join(current, segments[i] as string);
-		try {
-			const dirInfo = await lstat(current);
-			if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw notFound();
-		} catch (error) {
-			throw error instanceof LibraryError ? error : notFound();
-		}
 	}
 
 	const lexical = path.resolve(resolvedRoot, ...segments);

@@ -1,13 +1,14 @@
 // HTTP Range (206), single-fd media serving, inline media cap (>5 MiB), and media UI helper tests (Slice 1b).
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import type { IncomingHttpHeaders } from "node:http";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { openLibraryFile } from "../../src/core/library.ts";
-import { parseByteRange } from "../../src/web/library-api.ts";
+import { openLibraryFile, stageContainedWorkspaceFile } from "../../src/core/library.ts";
+import { libraryFileApi, parseByteRange } from "../../src/web/library-api.ts";
 import { HTML_CSP } from "../../src/web/page.ts";
 import { fileKind, filePreviewable, kindWord, mediaKind } from "../../web/src/library.ts";
 import { type Harnessed, withServer } from "./helpers.ts";
@@ -224,5 +225,46 @@ test("libraryFileApi: closes fd cleanly when client disconnects mid-request (no 
 		});
 		const follow = await fetchRaw(h, "HEAD", fileUrl("big.mp4"));
 		assert.equal(follow.status, 200);
+
+		// Pre-destroyed ServerResponse must return immediately without writing headers or stalling.
+		let wroteHead = false;
+		const req = new http.IncomingMessage(null as never);
+		req.method = "GET";
+		req.headers = {};
+		const destroyedRes = {
+			destroyed: true,
+			closed: true,
+			writeHead() {
+				wroteHead = true;
+			},
+			end() {},
+			once() {},
+		} as unknown as http.ServerResponse;
+		const url = new URL(`${h.web.url}${fileUrl("big.mp4")}`);
+		assert.equal(await libraryFileApi(h.bot, "scribe", req, destroyedRes, url), undefined);
+		assert.equal(wroteHead, false);
 	});
+});
+
+test("openLibraryFile and stageContainedWorkspaceFile reject a FIFO immediately without hanging", {
+	timeout: 3000,
+}, async () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pot-lib-fifo-"));
+	try {
+		const workspace = path.join(dir, "workspace");
+		const runs = path.join(dir, "runs");
+		mkdirSync(workspace, { recursive: true });
+		mkdirSync(runs, { recursive: true });
+		const fifo = path.join(workspace, "trap.pipe");
+		execFileSync("mkfifo", [fifo]);
+		await assert.rejects(() => openLibraryFile({ workspace, runs }, "trap.pipe"), {
+			problem: "not-found",
+		});
+		await assert.rejects(
+			() => stageContainedWorkspaceFile(workspace, "trap.pipe", path.join(dir, "staged.bin")),
+			{ problem: "not-found" },
+		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
