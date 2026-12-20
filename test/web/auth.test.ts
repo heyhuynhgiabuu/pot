@@ -848,6 +848,13 @@ test("device sessions: GET /api/sessions, throttled lastSeenAt, and single-devic
 			auth.listSessions(desktopVal).find((s) => s.id === desktopId)?.lastSeenAt,
 			1_030_000,
 		);
+		// verifySession() (used by 15 s SSE heartbeats) must not advance lastSeenAt.
+		now += 15_000;
+		assert.equal(auth.verifySession(desktopVal), true);
+		assert.equal(
+			auth.listSessions(desktopVal).find((s) => s.id === desktopId)?.lastSeenAt,
+			1_030_000,
+		);
 		now += LAST_SEEN_PERSIST_MS;
 		assert.deepEqual(auth.verifyAndRefreshSession(desktopVal), { valid: true });
 		assert.equal(touches, 0);

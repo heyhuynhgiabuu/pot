@@ -185,6 +185,27 @@ void (async () => {
 		const iphoneBtn = document.querySelector('button[aria-label="Sign out Safari on iPhone"]');
 		const macBtn = document.querySelector('button[aria-label="Sign out Pot for macOS"]');
 		note("ariaOk=" + Boolean(iphoneBtn && macBtn));
+		const iphoneDesc = iphoneBtn?.getAttribute("aria-describedby");
+		const macDesc = macBtn?.getAttribute("aria-describedby");
+		const iphoneSub = iphoneDesc ? document.getElementById(iphoneDesc) : null;
+		const macSub = macDesc ? document.getElementById(macDesc) : null;
+		note(
+			"descOk=" +
+				Boolean(
+					iphoneSub?.classList.contains("account-device-sub") &&
+						macSub?.classList.contains("account-device-sub") &&
+						iphoneSub !== macSub &&
+						iphoneBtn?.closest("li")?.contains(iphoneSub) &&
+						macBtn?.closest("li")?.contains(macSub),
+				),
+		);
+		const html = document.body.innerHTML;
+		note(
+			"noIdLeak=" +
+				(!html.includes("a".repeat(64)) &&
+					!html.includes("b".repeat(64)) &&
+					!html.includes("c".repeat(64))),
+		);
 		// 2. Synchronous double-click fires only one DELETE.
 		deleteBehavior = "hold";
 		iphoneBtn.click();
@@ -253,6 +274,8 @@ test("SignedInDevices handles load error/retry, aria-labels, double-click guard,
 		assert.match(report, /loadErr=true/);
 		assert.match(report, /retried=true/);
 		assert.match(report, /ariaOk=true/);
+		assert.match(report, /descOk=true/);
+		assert.match(report, /noIdLeak=true/);
 		assert.match(report, /singleDelete=true/);
 		assert.match(report, /rowRemoved=true/);
 		assert.match(report, /404Removed=true/);

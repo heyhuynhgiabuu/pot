@@ -1,7 +1,7 @@
 // Settings › General › Account (M11): "Sign out everywhere" ends this browser's session and every other phone's or
 // computer's, and (when `onUnauthorized` is supplied) lists signed-in devices so a single lost phone can be revoked
 // without signing out the desktop. The confirm follows DeleteBot.tsx: Modal, focus on Cancel, Esc cancels.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Alert } from "./Alert.tsx";
 import { ApiError, api, type SessionInfo, UnauthorizedError } from "./api.ts";
 import { tr } from "./i18n.ts";
@@ -110,6 +110,7 @@ function SignedInDevices({ onUnauthorized }: { onUnauthorized: () => void }) {
 	unauthorizedRef.current = onUnauthorized;
 	const mountedRef = useRef(true);
 	const revokingRef = useRef(false);
+	const idPrefix = useId();
 
 	useEffect(() => {
 		mountedRef.current = true;
@@ -148,6 +149,7 @@ function SignedInDevices({ onUnauthorized }: { onUnauthorized: () => void }) {
 		void api.revokeSession(id).then(
 			(result) => {
 				if (result.signedOut) {
+					revokingRef.current = false;
 					unauthorizedRef.current();
 					return;
 				}
@@ -158,6 +160,7 @@ function SignedInDevices({ onUnauthorized }: { onUnauthorized: () => void }) {
 			},
 			(error) => {
 				if (error instanceof UnauthorizedError) {
+					revokingRef.current = false;
 					unauthorizedRef.current();
 					return;
 				}
@@ -193,31 +196,39 @@ function SignedInDevices({ onUnauthorized }: { onUnauthorized: () => void }) {
 				<p className="hint">{tr("No active devices found.")}</p>
 			) : sessions ? (
 				<ul className="account-device-list">
-					{sessions.map((session) => (
-						<li key={session.id} className="account-device-row">
-							<div className="account-device-meta">
-								<span className="account-device-name">{deviceLabel(session.label)}</span>
-								<span className="account-device-sub" title={fullDate(session.lastSeenAt)}>
-									{tr("Last active: {when}", { when: whenWords(session.lastSeenAt, now) })}
-								</span>
-							</div>
-							<div className="setting-control">
-								{session.current ? (
-									<span className="session-current-badge">{tr("This device")}</span>
-								) : (
-									<button
-										type="button"
-										className="ghost small"
-										aria-label={tr("Sign out {device}", { device: deviceLabel(session.label) })}
-										disabled={revokingId !== undefined}
-										onClick={() => revoke(session.id)}
+					{sessions.map((session, index) => {
+						const subId = `${idPrefix}-sub-${index}`;
+						return (
+							<li key={session.id} className="account-device-row">
+								<div className="account-device-meta">
+									<span className="account-device-name">{deviceLabel(session.label)}</span>
+									<span
+										id={subId}
+										className="account-device-sub"
+										title={fullDate(session.lastSeenAt)}
 									>
-										{tr("Sign out")}
-									</button>
-								)}
-							</div>
-						</li>
-					))}
+										{tr("Last active: {when}", { when: whenWords(session.lastSeenAt, now) })}
+									</span>
+								</div>
+								<div className="setting-control">
+									{session.current ? (
+										<span className="session-current-badge">{tr("This device")}</span>
+									) : (
+										<button
+											type="button"
+											className="ghost small"
+											aria-label={tr("Sign out {device}", { device: deviceLabel(session.label) })}
+											aria-describedby={subId}
+											disabled={revokingId !== undefined}
+											onClick={() => revoke(session.id)}
+										>
+											{tr("Sign out")}
+										</button>
+									)}
+								</div>
+							</li>
+						);
+					})}
 				</ul>
 			) : null}
 		</div>
