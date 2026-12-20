@@ -12,6 +12,10 @@ public enum MainMenu {
 		let appMenu = NSMenu()
 		appMenu.addItem(withTitle: "About Pot", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
 		appMenu.addItem(.separator())
+		let connectItem = NSMenuItem(title: "Connect to Server…", action: #selector(PotAppDelegate.connectToServer(_:)), keyEquivalent: ",")
+		connectItem.target = delegate
+		appMenu.addItem(connectItem)
+		appMenu.addItem(.separator())
 		let startItem = NSMenuItem(title: "Start Pot", action: #selector(PotAppDelegate.startPot(_:)), keyEquivalent: "")
 		startItem.target = delegate
 		appMenu.addItem(startItem)

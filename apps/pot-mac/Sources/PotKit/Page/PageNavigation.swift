@@ -5,14 +5,52 @@ import Foundation
 import PotCore
 import WebKit
 
+/// Pure decision returned for a `WKNavigationResponse` (unit-tested headlessly in `PotKitTests`).
+public enum NavigationResponseDecision: Sendable, Equatable {
+	case allow
+	case download
+	case cancelAndNotifySignedOut
+	case allowAndNotifySignedOut
+}
+
 @MainActor
 public final class PageNavigation: NSObject, WKNavigationDelegate {
 	public var allowedOrigin: String?
+	public var autoSignInEnabled: Bool = true
 	public weak var downloadDelegate: (any WKDownloadDelegate)?
 	public var onSignedOut: (() -> Void)?
 	public var onFinished: (() -> Void)?
 	public var onFailed: ((String) -> Void)?
 	public var onCrashed: (() -> Void)?
+
+	/// Evaluate how to handle a navigation response without touching WebKit objects.
+	nonisolated public static func responsePolicy(
+		canShowMIMEType: Bool,
+		statusCode: Int?,
+		url: URL?,
+		isMainFrame: Bool,
+		allowedOrigin: String?,
+		autoSignInEnabled: Bool
+	) -> NavigationResponseDecision {
+		if !canShowMIMEType {
+			return .download
+		}
+		if statusCode == 401,
+			isMainFrame,
+			let url,
+			let allowedOrigin,
+			PotServerInfo.canonicalOrigin(of: url) == allowedOrigin
+		{
+			let isRoot = url.path == "/" || url.path.isEmpty
+			if autoSignInEnabled && isRoot {
+				return .cancelAndNotifySignedOut
+			}
+			if !autoSignInEnabled && (isRoot || url.path == "/signin") {
+				return .allowAndNotifySignedOut
+			}
+		}
+		return .allow
+	}
 
 	private func isSameOrigin(_ url: URL) -> Bool {
 		guard let allowedOrigin else { return false }
@@ -56,22 +94,27 @@ public final class PageNavigation: NSObject, WKNavigationDelegate {
 		decidePolicyFor navigationResponse: WKNavigationResponse,
 		decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
 	) {
-		if navigationResponse.canShowMIMEType == false {
+		let http = navigationResponse.response as? HTTPURLResponse
+		let decision = Self.responsePolicy(
+			canShowMIMEType: navigationResponse.canShowMIMEType,
+			statusCode: http?.statusCode,
+			url: http?.url,
+			isMainFrame: navigationResponse.isForMainFrame,
+			allowedOrigin: allowedOrigin,
+			autoSignInEnabled: autoSignInEnabled
+		)
+		switch decision {
+		case .allow:
+			decisionHandler(.allow)
+		case .download:
 			decisionHandler(.download)
-			return
-		}
-		if let http = navigationResponse.response as? HTTPURLResponse,
-			navigationResponse.isForMainFrame,
-			http.statusCode == 401,
-			let url = http.url,
-			isSameOrigin(url),
-			url.path == "/"
-		{
+		case .cancelAndNotifySignedOut:
 			decisionHandler(.cancel)
 			onSignedOut?()
-			return
+		case .allowAndNotifySignedOut:
+			decisionHandler(.allow)
+			onSignedOut?()
 		}
-		decisionHandler(.allow)
 	}
 
 	public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
