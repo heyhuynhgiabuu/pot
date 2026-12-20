@@ -8,6 +8,8 @@ owner's words.
 
 ## Now
 
+**Hardening & `v0.1.3` (`#33`–`#36` + polish PR):** upgraded to `pi-images` (`createNodePiImages` + `createFitImagesExtension`), MCP `isMcpInputSchemaDeclarable` + `ToolNamespace.pending` + compact codemode catalogs (`#33`), custom AI providers with model discovery and context/output limit overrides (`#34`), SQLite-backed `notify.sqlite` / `push-outbox.sqlite` with retry backoff and signal-driven job/voice wakeups (`#35`), sticky 1:1 memory taint quarantine + compact index + lossless dreaming, native `pi-durable` parked approvals (`beforeTool` `sleep` + `ApprovalDecisionSignal`), file-locked atomic egress (`grants.lock`, `active-run.json`, `blocked.<runId>.jsonl` / `blocked.ambiguous.jsonl`), durable denial circuit breaker, and focus-gated `useSeen`/`sw.js` (`#36`).
+
 **Phase A+ (`#211`–`#215`)**, clipboard image/video paste & inline image previews (`ace63f4`, `65bed51`), and
 **Reliability, Lightbox & Starter Presets (`#216`–`#218`)** are shipped on `main` (silent routine fix, Markdown
 `JobCard`, Quiet Hours, Memory CRUD & Skills UI, group chat rename/members, `.md`/`.csv`/`.tsv` Library viewer & file
@@ -228,6 +230,7 @@ endpoint. Today: at most 15 tools (4 coding + 8 core server + 3 context-gated; `
   reusing `model-auth.json`, browser fallback), never auto-submit, `Auto`/`Tiếng Việt`/`English` language selector,
   lazy UI chunk ("ok nghe hợp lý đó, triển khai đi").
 
+- 2026-12-20 — **Ship `#31`–`#36` & cut `v0.1.3`**: macOS Swift 6 shell (`apps/pot-mac`), Node 24/26 CVE floor (`>=24.24.0 <25 || >=26.15.1`), `pi-images` + MCP `1.10.0` guardrails, custom AI providers with per-model limits, SQLite notify/push outbox with signal wakeups, 1:1 memory taint quarantine + compact index + dreaming, parked approvals + locked atomic egress + `blocked.ambiguous.jsonl` + denial circuit breaker, focus-gated `useSeen`/`sw.js`, and docs sync (`docs/reference.md`, `README.md`).
 - 2026-12-20 — Enforce CVE-patched Node LTS floor (`>=24.24.0 <25 || >=26.15.1`, blocking pre-2026-12-09 24.x, 25.x, and Node 26.0–26.15.0 affected by CVE-2026-143945) in `engines.node`, `scripts/bootstrap.sh`, `scripts/install.sh`, `scripts/update.sh`, and CI matrix (`node: ['24', '26']`); keep `@types/node` on 24.
 - 2026-12-05 — Browser Automation & Live Handoff (`docs/browser-design.md`, D1–D4): zero-dep Raw CDP
   (`--remote-debugging-pipe`) behind `BrowserEngine`, 1 new server tool `browser` (max 14 → 15 tools), reuse installed
