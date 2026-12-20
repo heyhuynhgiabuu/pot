@@ -1,30 +1,23 @@
 // The M3b egress approval channel between the sandbox launcher and pi-bot (docs/m3-design.md "M3b — approvals").
 //
 // Problem: the HTTP(S) policy runs in the launcher process (the VM owner), not in pi-bot's process, so the two cannot
-// call each other. The channel is two small files in a 0700 per-bot directory:
+// call each other. The channel lives in a 0700 per-bot directory:
 //
-//   - `blocked.jsonl` (0600): the launcher appends one line per refused send attempt `{at, method, host, path}`.
-//     pi-bot takes the lines after every bash command that ran in the sandbox (`takeBlocked`: a rename, so a line
-//     appended meanwhile stays for the next take and nothing is lost), so each attempt becomes one approval card; a POST
-//     that a client retries 4 times is 4 lines and one card. Lines are per BOT, not per command: a background process
-//     or a concurrent run of the same bot (a room conversation) is attributed to whichever bash call takes them next.
-//   - `grants.json` (0600): the launcher re-reads it for every request. An entry `{id, host, method, path, expiresAt}`
-//     lets exactly one matching non-GET/HEAD request through (same host, same method, same path-and-query preview as
-//     the card showed), then it is removed (one-shot, 30 minutes), so a second identical request is refused again and
-//     asks once more. A grant is consumed by the first request that matches, before gondolin's own later checks (see
-//     `createEgressGate`).
+//   - `active-run.json` (0600, guarded by `active-run.json.lock`): tracks active bash runs (with PID pruning) so the
+//     launcher stamps `runId` only when a single run is active, and stamps `runId: ""` when runs overlap.
+//   - `blocked.<runId>.jsonl` / `blocked.jsonl` / `blocked.ambiguous.jsonl` (0600): the launcher appends one line per
+//     refused send attempt `{at, method, host, path, runId?}`. Uniquely attributed runs go to `blocked.<runId>.jsonl`;
+//     legacy unattributed writes (`runId === undefined`) go to `blocked.jsonl`; overlapping ambiguous writes (`runId === ""`)
+//     go to `blocked.ambiguous.jsonl` so scoped `takeBlocked(dir, { runId })` never rewrites them. Scoped `takeBlocked`
+//     also sweeps orphaned per-run, ambiguous, and stale `.taken-*` files older than 1 hour.
+//   - `grants.json` (0600, guarded by `grants.lock` + atomic temp rename + `flushDir`): the launcher re-reads it for
+//     every request. An entry `{id, host, method, path, expiresAt}` lets exactly one matching non-GET/HEAD request through
+//     (same host, same method, same path-and-query preview as the card showed), then it is removed (one-shot, 30 minutes).
+//     A grant is consumed by the first request that matches, before gondolin's own later checks (see `createEgressGate`).
 //
 // What is gated: sending data out — any request whose method is not GET or HEAD to a host on the bot's allowlist.
 // Reads pass. A host that is not allowlisted is not approvable: the allowlist refuses it as before and the launcher
 // writes no line (a card would promise a send the allowlist still forbids).
-//
-// Both files are written read-modify-write with `renameSync`, so a reader never sees a half-written file, and a write
-// happens only when something changed. The launcher is one process per VM disk (`acquireDiskLock`), and its file
-// operations here are synchronous, so a grant is consumed by exactly one request even when several are in flight. The
-// remaining window is between processes: pi-bot (adding or removing a grant) and the launcher (consuming one) each
-// read-modify-write the same file without a lock, so a change made by one inside the other's read→rename gap is lost.
-// A lost add means the request is refused and asks again; a lost removal means a revoked or consumed grant may survive
-// until its TTL. docs/m3-design.md "M3b, built so far" records it.
 
 import { randomBytes } from "node:crypto";
 import {
@@ -145,6 +138,7 @@ export function ensureEgressDir(dir: string): string {
 }
 
 const blockedPath = (dir: string) => path.join(dir, "blocked.jsonl");
+const blockedAmbiguousPath = (dir: string) => path.join(dir, "blocked.ambiguous.jsonl");
 const grantsPath = (dir: string) => path.join(dir, "grants.json");
 const grantsLockPath = (dir: string) => path.join(dir, "grants.lock");
 const activeRunPath = (dir: string) => path.join(dir, "active-run.json");
@@ -361,7 +355,12 @@ export function clearActiveRun(dir: string, runId: string): void {
 export function logBlocked(dir: string, attempt: BlockedAttempt): void {
 	try {
 		ensureEgressDir(dir);
-		const file = attempt.runId ? blockedPathForRun(dir, attempt.runId) : blockedPath(dir);
+		const file =
+			attempt.runId === ""
+				? blockedAmbiguousPath(dir)
+				: attempt.runId
+					? blockedPathForRun(dir, attempt.runId)
+					: blockedPath(dir);
 		// A guest stuck in a retry loop could append forever; keep the newest MAX_BLOCKED_LINES lines.
 		if (existsSync(file) && statSync(file).size > 64 * 1024) {
 			const kept = parseBlocked(readFileSync(file, "utf8")).slice(-MAX_BLOCKED_LINES);
@@ -423,11 +422,15 @@ export function readBlocked(dir: string, runId?: string): BlockedAttempt[] {
 		}
 		return out;
 	}
-	try {
-		return parseBlocked(readFileSync(blockedPath(dir), "utf8"));
-	} catch {
-		return [];
+	const out: BlockedAttempt[] = [];
+	for (const file of [blockedPath(dir), blockedAmbiguousPath(dir)]) {
+		try {
+			out.push(...parseBlocked(readFileSync(file, "utf8")));
+		} catch {
+			// file absent
+		}
 	}
+	return out.sort((a, b) => a.at - b.at);
 }
 
 /** The lines `takeBlocked` removed from the log, until the caller settles them. */
@@ -478,22 +481,25 @@ export function takeBlocked(dir: string, scope?: { runId?: string }): TakenBlock
 		claimFile(blockedPath(dir));
 	} else {
 		claimFile(blockedPath(dir));
+		claimFile(blockedAmbiguousPath(dir));
 	}
 	// Best-effort sweep of orphaned per-run blocked/taken files older than 1 hour from crashed bash calls.
-	// Never unlink files just claimed into `taken`, and check both mtime and ctime since `renameSync` preserves mtime.
+	// Never unlink files just claimed into `taken`; `.taken-*` checks both mtime and ctime since `renameSync` preserves old mtime, while un-renamed logs use mtime.
 	try {
 		const claimedPaths = new Set(taken.map((entry) => entry.file));
 		const orphanCutoff = Date.now() - 3_600_000;
 		for (const name of readdirSync(dir)) {
+			const isTaken = name.startsWith("blocked") && name.includes(".taken-");
 			if (
 				name !== "blocked.jsonl" &&
-				((name.startsWith("blocked.") && name.endsWith(".jsonl")) ||
-					(name.startsWith("blocked") && name.includes(".taken-")))
+				((name.startsWith("blocked.") && name.endsWith(".jsonl")) || isTaken)
 			) {
 				const orphanPath = path.join(dir, name);
 				if (claimedPaths.has(orphanPath)) continue;
 				const st = statSync(orphanPath);
-				if (Math.max(st.mtimeMs, st.ctimeMs) < orphanCutoff) {
+				// Only `.taken-*` files are created via `renameSync` (which preserves old mtime); un-renamed logs use mtime.
+				const lastTouchedMs = isTaken ? Math.max(st.mtimeMs, st.ctimeMs) : st.mtimeMs;
+				if (lastTouchedMs < orphanCutoff) {
 					rmSync(orphanPath, { force: true });
 				}
 			}

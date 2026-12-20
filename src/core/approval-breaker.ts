@@ -130,6 +130,7 @@ export async function recordApprovalAllow(
 /** Clear all denial counters (called when the user sends a new message). */
 export async function resetDenialBreaker(tx: Tx, conversationId: ConversationId): Promise<void> {
 	const doc = await tx.doc(DenialBreakerDoc, conversationId);
+	if (Object.keys(doc.scopes).length === 0 && doc.runFirst === undefined) return;
 	doc.scopes = {};
 	delete doc.runFirst;
 }
