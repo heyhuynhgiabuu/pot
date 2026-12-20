@@ -1,4 +1,5 @@
 // NSWindowController composing Pot's WKWebView, WindowState machine, HostBridge, and native cover overlay.
+// Supports both Local (auto-sign-in via callbacks) and Remote HTTPS servers without holding a LocalPotDaemon.
 import AppKit
 import Foundation
 import PotCore
@@ -11,30 +12,35 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 	public var onBadgeChange: ((Int) -> Void)?
 	public var onOpenInNewWindow: ((URL) -> Void)?
 	public var onOpenLog: (() -> Void)?
+	public var onStartDaemon: (() -> Void)?
+	public var onMintSignInURL: ((URL) async throws -> URL)?
+	public var onConnectServer: (() -> Void)?
 
-	private unowned let daemon: LocalPotDaemon
-	private let webView: WKWebView
+	private let container: NSView
+	private var webView: WKWebView
 	private let navigation = PageNavigation()
 	private let uiDelegates = PotWebViewDelegates()
 	private let bridge = HostBridge()
 	private let cover = WindowCoverView(frame: .zero)
-	private var state = WindowState(phase: .connecting)
+	private var state: WindowState
 	private var escapeTimer: Timer?
 	private var showEscapeActions = false
 	private var signInTask: Task<Void, Never>?
 	private var pendingInitialURL: URL?
 
-	public init(daemon: LocalPotDaemon, initialURL: URL? = nil) {
-		self.daemon = daemon
+	public init(
+		target: ServerTarget,
+		initialLocalStatus: LocalPotStatus? = nil,
+		initialURL: URL? = nil,
+		oneTimeSignInURL: URL? = nil,
+		failureMessage: String? = nil,
+		failureMode: WindowMode? = nil
+	) {
+		let initialMode = failureMode ?? target.mode
+		self.state = WindowState(phase: .connecting, mode: initialMode)
 
-		let config = WKWebViewConfiguration()
-		config.websiteDataStore = .default()
-		config.applicationNameForUserAgent = "PotMac/1.0"
-		config.preferences.isElementFullscreenEnabled = true
-		config.mediaTypesRequiringUserActionForPlayback = []
-		let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 760), configuration: config)
-		webView.allowsBackForwardNavigationGestures = true
-		self.webView = webView
+		let initialWebView = Self.makeWebView()
+		self.webView = initialWebView
 
 		let window = NSWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
@@ -47,40 +53,38 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 		window.setFrameAutosaveName("PotMainWindow")
 		window.center()
 
+		let container = NSView(frame: window.contentView?.bounds ?? .zero)
+		container.autoresizingMask = [.width, .height]
+		self.container = container
+
 		super.init(window: window)
 		window.delegate = self
 
-		let container = NSView(frame: window.contentView?.bounds ?? .zero)
-		container.autoresizingMask = [.width, .height]
-		webView.frame = container.bounds
-		webView.autoresizingMask = [.width, .height]
+		initialWebView.frame = container.bounds
+		initialWebView.autoresizingMask = [.width, .height]
 		cover.frame = container.bounds
 		cover.autoresizingMask = [.width, .height]
-		container.addSubview(webView)
+		container.addSubview(initialWebView)
 		container.addSubview(cover)
 		window.contentView = container
 
 		navigation.downloadDelegate = uiDelegates
-		webView.navigationDelegate = navigation
-		webView.uiDelegate = uiDelegates
+		initialWebView.navigationDelegate = navigation
+		initialWebView.uiDelegate = uiDelegates
 
 		wireCallbacks()
-		bridge.attach(to: webView)
+		bridge.attach(to: initialWebView)
 
-		if let initialURL {
-			if case .running(let info) = daemon.status {
-				applyOrigin(from: info.url)
-				let sameOrigin = PotServerInfo.hasSameCanonicalOrigin(initialURL, info.url)
-				let target = sameOrigin ? initialURL : info.url
-				state = WindowState(phase: .loading, serverURL: info.url)
-				syncCover()
-				webView.load(URLRequest(url: target))
-			} else {
-				pendingInitialURL = initialURL
-				syncDaemonStatus(daemon.status)
-			}
+		if let failureMessage {
+			applyFailure(message: failureMessage, mode: initialMode, origin: target.remoteOrigin)
 		} else {
-			syncDaemonStatus(daemon.status)
+			applyTarget(
+				target,
+				localStatus: initialLocalStatus,
+				initialURL: initialURL,
+				oneTimeSignInURL: oneTimeSignInURL,
+				resetView: false
+			)
 		}
 	}
 
@@ -88,13 +92,36 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 		fatalError("init(coder:) has not been implemented")
 	}
 
-	/// Current Pot URL shown in the WebView, if loaded.
+	/// Canonical URL safe for menus and browser handoff (never exposes `/signin?token=...` or query strings).
 	public var currentURL: URL? {
-		webView.url ?? state.serverURL
+		RemoteServer.safeDisplayURL(webViewURL: webView.url, canonicalOrigin: state.serverURL)
 	}
 
-	/// Reflect updates from `LocalPotDaemon`.
+	/// Switch this window cleanly to a new Local/Remote target, wiping history and prior-origin bridge state.
+	public func switchTarget(
+		_ target: ServerTarget,
+		localStatus: LocalPotStatus? = nil,
+		oneTimeSignInURL: URL? = nil,
+		failureMessage: String? = nil,
+		failureMode: WindowMode? = nil
+	) {
+		if let failureMessage {
+			resetWebView()
+			applyFailure(message: failureMessage, mode: failureMode ?? target.mode, origin: target.remoteOrigin)
+			return
+		}
+		applyTarget(
+			target,
+			localStatus: localStatus,
+			initialURL: nil,
+			oneTimeSignInURL: oneTimeSignInURL,
+			resetView: true
+		)
+	}
+
+	/// Reflect updates from `LocalPotDaemon` (ignored while targeting a remote server).
 	public func syncDaemonStatus(_ status: LocalPotStatus) {
+		guard state.mode == .local else { return }
 		switch status {
 		case .running(let info):
 			applyOrigin(from: info.url)
@@ -102,16 +129,14 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 				PotServerInfo.hasSameCanonicalOrigin(pending, info.url)
 			{
 				pendingInitialURL = nil
-				state = WindowState(phase: .loading, serverURL: info.url)
-				syncCover()
-				webView.load(URLRequest(url: pending))
+				applyEffects(state.handle(.connectTarget(mode: .local, origin: info.url, initialURL: pending)))
 			} else {
 				pendingInitialURL = nil
 				applyEffects(state.handle(.serverOnline(info.url)))
 			}
 		case .starting:
 			if state.phase != .ready {
-				state = WindowState(phase: .starting, serverURL: state.serverURL)
+				state = WindowState(phase: .starting, mode: .local, serverURL: state.serverURL)
 				syncCover()
 			}
 		case .stopping:
@@ -154,6 +179,84 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 		signInTask = nil
 		bridge.detach()
 		onClose?(self)
+	}
+
+	private static func makeWebView() -> WKWebView {
+		let config = WKWebViewConfiguration()
+		config.websiteDataStore = .default()
+		config.applicationNameForUserAgent = "PotMac/1.0"
+		config.preferences.isElementFullscreenEnabled = true
+		config.mediaTypesRequiringUserActionForPlayback = []
+		let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 760), configuration: config)
+		webView.allowsBackForwardNavigationGestures = true
+		return webView
+	}
+
+	private func resetWebView() {
+		cancelEscapeTimer()
+		signInTask?.cancel()
+		signInTask = nil
+		clearOrigin()
+		webView.stopLoading()
+		webView.navigationDelegate = nil
+		webView.uiDelegate = nil
+		bridge.detach()
+		webView.removeFromSuperview()
+
+		let replacement = Self.makeWebView()
+		replacement.frame = container.bounds
+		replacement.autoresizingMask = [.width, .height]
+		replacement.navigationDelegate = navigation
+		replacement.uiDelegate = uiDelegates
+		container.addSubview(replacement, positioned: .below, relativeTo: cover)
+		webView = replacement
+		bridge.attach(to: replacement)
+	}
+
+	private func applyFailure(message: String, mode: WindowMode, origin: URL?) {
+		pendingInitialURL = nil
+		navigation.autoSignInEnabled = (mode == .local)
+		clearOrigin()
+		window?.title = "Pot"
+		state = WindowState(phase: .failed(message), mode: mode, serverURL: origin)
+		syncCover()
+	}
+
+	private func applyTarget(
+		_ target: ServerTarget,
+		localStatus: LocalPotStatus?,
+		initialURL: URL?,
+		oneTimeSignInURL: URL?,
+		resetView: Bool
+	) {
+		if resetView {
+			resetWebView()
+		}
+		pendingInitialURL = nil
+		switch target {
+		case .remote(let origin):
+			navigation.autoSignInEnabled = false
+			applyOrigin(from: origin)
+			window?.title = target.displayHost.map { "Pot — \($0)" } ?? "Pot"
+			let loadURL = oneTimeSignInURL ?? initialURL
+			applyEffects(state.handle(.connectTarget(mode: .remote, origin: origin, initialURL: loadURL)))
+		case .local:
+			navigation.autoSignInEnabled = true
+			window?.title = "Pot"
+			state = WindowState(phase: .connecting, mode: .local)
+			if let localStatus {
+				if case .running(let info) = localStatus, let initialURL {
+					applyOrigin(from: info.url)
+					applyEffects(state.handle(.connectTarget(mode: .local, origin: info.url, initialURL: initialURL)))
+				} else {
+					pendingInitialURL = initialURL
+					syncDaemonStatus(localStatus)
+				}
+			} else {
+				pendingInitialURL = initialURL
+				syncCover()
+			}
+		}
 	}
 
 	private func wireCallbacks() {
@@ -204,6 +307,9 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 			guard let self else { return }
 			self.applyEffects(self.state.handle(.showAnyway))
 		}
+		cover.onConnectServer = { [weak self] in
+			self?.onConnectServer?()
+		}
 		cover.onOpenLog = { [weak self] in
 			self?.onOpenLog?()
 		}
@@ -216,11 +322,17 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 		bridge.allowedOrigin = origin
 	}
 
+	private func clearOrigin() {
+		navigation.allowedOrigin = nil
+		uiDelegates.allowedOrigin = nil
+		bridge.allowedOrigin = nil
+	}
+
 	private func applyEffects(_ effects: [WindowEffect]) {
 		for effect in effects {
 			switch effect {
 			case .startDaemon:
-				daemon.start()
+				onStartDaemon?()
 			case .requestSignInLink(let serverURL):
 				requestSignInLink(for: serverURL)
 			case .loadURL(let url):
@@ -235,11 +347,15 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 	}
 
 	private func requestSignInLink(for serverURL: URL) {
+		guard let onMintSignInURL else {
+			applyEffects(state.handle(.signInFailed("Local Pot sign-in is unavailable.")))
+			return
+		}
 		signInTask?.cancel()
 		signInTask = Task { @MainActor [weak self] in
 			guard let self else { return }
 			do {
-				let signInURL = try await self.daemon.mintSignInURL(for: serverURL)
+				let signInURL = try await onMintSignInURL(serverURL)
 				if Task.isCancelled { return }
 				self.applyEffects(self.state.handle(.signInLinkReady(signInURL)))
 			} catch {
@@ -260,8 +376,9 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 		} else {
 			cancelEscapeTimer()
 		}
-		cover.apply(phase: phase, showEscapeActions: showEscapeActions)
-		webView.setAccessibilityHidden(phase != .ready)
+		let canRetry = state.serverURL != nil || state.mode == .local
+		cover.apply(phase: phase, mode: state.mode, showEscapeActions: showEscapeActions, canRetry: canRetry)
+		webView.setAccessibilityHidden(!phase.isShown)
 	}
 
 	private func scheduleEscapeTimer() {
@@ -272,7 +389,8 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 				let phase = self.state.phase
 				guard phase == .loading || phase == .signingIn || phase == .connecting else { return }
 				self.showEscapeActions = true
-				self.cover.apply(phase: phase, showEscapeActions: true)
+				let canRetry = self.state.serverURL != nil || self.state.mode == .local
+				self.cover.apply(phase: phase, mode: self.state.mode, showEscapeActions: true, canRetry: canRetry)
 			}
 		}
 		escapeTimer = timer

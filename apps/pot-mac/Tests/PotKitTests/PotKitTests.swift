@@ -119,4 +119,101 @@ struct PotKitTests {
 		let resolvedMissing = PotWebViewDelegates.sanitizedDestinationURL(in: nonexistent, suggestedFilename: "a.txt")
 		#expect(resolvedMissing?.path == nonexistent.standardizedFileURL.appending(path: "a.txt").path)
 	}
+
+	@Test("PageNavigation.responsePolicy handles downloads, local/remote 401 paths, origin, and subframe guards")
+	func pageNavigationResponsePolicyMatrix() {
+		let localOrigin = "http://127.0.0.1:8787"
+		let remoteOrigin = "https://pot.example.com"
+
+		#expect(
+			PageNavigation.responsePolicy(
+				canShowMIMEType: false,
+				statusCode: 200,
+				url: URL(string: "https://pot.example.com/file.zip")!,
+				isMainFrame: true,
+				allowedOrigin: remoteOrigin,
+				autoSignInEnabled: false
+			) == .download
+		)
+
+		// Local mode: 401 on `/` or empty path cancels and triggers auto-sign-in; `/signin` allows failed page.
+		for root in ["http://127.0.0.1:8787/", "http://127.0.0.1:8787"] {
+			#expect(
+				PageNavigation.responsePolicy(
+					canShowMIMEType: true,
+					statusCode: 401,
+					url: URL(string: root)!,
+					isMainFrame: true,
+					allowedOrigin: localOrigin,
+					autoSignInEnabled: true
+				) == .cancelAndNotifySignedOut
+			)
+		}
+		#expect(
+			PageNavigation.responsePolicy(
+				canShowMIMEType: true,
+				statusCode: 401,
+				url: URL(string: "http://127.0.0.1:8787/signin?token=bad")!,
+				isMainFrame: true,
+				allowedOrigin: localOrigin,
+				autoSignInEnabled: true
+			) == .allow
+		)
+
+		// Remote mode: 401 on `/`, empty path, or `/signin` allows server sign-in HTML and clears cover.
+		for target in ["https://pot.example.com/", "https://pot.example.com", "https://pot.example.com/signin?token=bad"] {
+			#expect(
+				PageNavigation.responsePolicy(
+					canShowMIMEType: true,
+					statusCode: 401,
+					url: URL(string: target)!,
+					isMainFrame: true,
+					allowedOrigin: remoteOrigin,
+					autoSignInEnabled: false
+				) == .allowAndNotifySignedOut
+			)
+		}
+
+		// Non-401, cross-origin, subframe, and nil allowedOrigin always allow without triggering sign-out.
+		#expect(
+			PageNavigation.responsePolicy(
+				canShowMIMEType: true,
+				statusCode: 200,
+				url: URL(string: "https://pot.example.com/")!,
+				isMainFrame: true,
+				allowedOrigin: remoteOrigin,
+				autoSignInEnabled: false
+			) == .allow
+		)
+		#expect(
+			PageNavigation.responsePolicy(
+				canShowMIMEType: true,
+				statusCode: 401,
+				url: URL(string: "https://evil.example/")!,
+				isMainFrame: true,
+				allowedOrigin: remoteOrigin,
+				autoSignInEnabled: false
+			) == .allow
+		)
+		#expect(
+			PageNavigation.responsePolicy(
+				canShowMIMEType: true,
+				statusCode: 401,
+				url: URL(string: "https://pot.example.com/")!,
+				isMainFrame: false,
+				allowedOrigin: remoteOrigin,
+				autoSignInEnabled: false
+			) == .allow
+		)
+		#expect(
+			PageNavigation.responsePolicy(
+				canShowMIMEType: true,
+				statusCode: 401,
+				url: URL(string: "https://pot.example.com/")!,
+				isMainFrame: true,
+				allowedOrigin: nil,
+				autoSignInEnabled: false
+			) == .allow
+		)
+	}
 }

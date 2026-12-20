@@ -24,7 +24,57 @@ public final class MenuBarItem: NSObject, NSMenuDelegate {
 
 	public func menuNeedsUpdate(_ menu: NSMenu) {
 		menu.removeAllItems()
-		let status = delegate.daemon.status
+		if delegate.envFailureMessage != nil {
+			let statusHeader = NSMenuItem(title: "Pot · Configuration Error", action: nil, keyEquivalent: "")
+			statusHeader.isEnabled = false
+			menu.addItem(statusHeader)
+			menu.addItem(.separator())
+
+			let openItem = NSMenuItem(title: "Open Pot", action: #selector(PotAppDelegate.showMainWindow(_:)), keyEquivalent: "")
+			openItem.target = delegate
+			menu.addItem(openItem)
+
+			let connectItem = NSMenuItem(title: "Connect to Server…", action: #selector(PotAppDelegate.connectToServer(_:)), keyEquivalent: ",")
+			connectItem.target = delegate
+			menu.addItem(connectItem)
+
+			menu.addItem(.separator())
+			menu.addItem(withTitle: "Quit Pot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+			return
+		}
+
+		if case .remote = delegate.target {
+			let hostText = delegate.target.displayHost ?? "unknown"
+			let statusHeader = NSMenuItem(title: "Pot · Remote (\(hostText))", action: nil, keyEquivalent: "")
+			statusHeader.isEnabled = false
+			menu.addItem(statusHeader)
+			menu.addItem(.separator())
+
+			let openItem = NSMenuItem(title: "Open Pot", action: #selector(PotAppDelegate.showMainWindow(_:)), keyEquivalent: "")
+			openItem.target = delegate
+			menu.addItem(openItem)
+
+			let newWin = NSMenuItem(title: "New Window", action: #selector(PotAppDelegate.newWindow(_:)), keyEquivalent: "n")
+			newWin.target = delegate
+			menu.addItem(newWin)
+
+			let connectItem = NSMenuItem(title: "Connect to Server…", action: #selector(PotAppDelegate.connectToServer(_:)), keyEquivalent: ",")
+			connectItem.target = delegate
+			menu.addItem(connectItem)
+
+			menu.addItem(.separator())
+
+			let browserItem = NSMenuItem(title: "Open in Browser", action: #selector(PotAppDelegate.openInBrowser(_:)), keyEquivalent: "")
+			browserItem.target = delegate
+			browserItem.isEnabled = true
+			menu.addItem(browserItem)
+
+			menu.addItem(.separator())
+			menu.addItem(withTitle: "Quit Pot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+			return
+		}
+
+		let status = delegate.daemon?.status ?? .stopped
 		let label: String
 		let isRunning: Bool
 		let busyTitle: String?
@@ -63,6 +113,10 @@ public final class MenuBarItem: NSObject, NSMenuDelegate {
 		let newWin = NSMenuItem(title: "New Window", action: #selector(PotAppDelegate.newWindow(_:)), keyEquivalent: "n")
 		newWin.target = delegate
 		menu.addItem(newWin)
+
+		let connectItem = NSMenuItem(title: "Connect to Server…", action: #selector(PotAppDelegate.connectToServer(_:)), keyEquivalent: ",")
+		connectItem.target = delegate
+		menu.addItem(connectItem)
 		menu.addItem(.separator())
 
 		if isRunning {

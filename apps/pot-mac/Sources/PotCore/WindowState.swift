@@ -9,18 +9,20 @@ public enum WindowPhase: Sendable, Equatable {
 	case stopping
 	case connecting
 	case signingIn
+	case awaitingSignIn
 	case loading
 	case ready
 	case failed(String)
 
 	/// True when the WKWebView should be uncovered and interactive.
 	public var isShown: Bool {
-		self == .ready
+		self == .ready || self == .awaitingSignIn
 	}
 }
 
 /// Inputs driving `WindowState`.
 public enum WindowEvent: Sendable, Equatable {
+	case connectTarget(mode: WindowMode, origin: URL?, initialURL: URL? = nil)
 	case serverOnline(URL)
 	case serverOffline
 	case serverStopping
@@ -45,22 +47,46 @@ public enum WindowEffect: Sendable, Equatable {
 	case clearCover
 }
 
-/// Pure state container tracking the window's active server URL, phase, and crash-recovery budget.
+/// Pure state container tracking the window's active mode, canonical origin, phase, and crash-recovery budget.
 public struct WindowState: Sendable, Equatable {
 	public private(set) var phase: WindowPhase
+	public private(set) var mode: WindowMode
+	/// Canonical server origin (never holds a one-time `/signin?token=` URL).
 	public private(set) var serverURL: URL?
 	private var crashRecoveriesUsed: Int = 0
 	private var authRetriesUsed: Int = 0
 
-	public init(phase: WindowPhase = .connecting, serverURL: URL? = nil) {
+	public init(phase: WindowPhase = .connecting, mode: WindowMode = .local, serverURL: URL? = nil) {
 		self.phase = phase
+		self.mode = mode
 		self.serverURL = serverURL
 	}
 
 	/// Advance the state machine by `event` and return the ordered effects to execute.
 	public mutating func handle(_ event: WindowEvent) -> [WindowEffect] {
 		switch event {
+		case .connectTarget(let nextMode, let origin, let initialURL):
+			mode = nextMode
+			authRetriesUsed = 0
+			crashRecoveriesUsed = 0
+			guard let origin else {
+				serverURL = nil
+				phase = nextMode == .remote ? .failed("No remote server configured.") : .connecting
+				return []
+			}
+			serverURL = origin
+			let validInitial = initialURL.flatMap { candidate in
+				PotServerInfo.hasSameCanonicalOrigin(candidate, origin)
+					&& candidate.user == nil
+					&& candidate.password == nil
+					? candidate
+					: nil
+			}
+			phase = .loading
+			return [.loadURL(validInitial ?? origin)]
+
 		case .serverOnline(let url):
+			guard mode == .local else { return [] }
 			if serverURL == url && (phase == .ready || phase == .signingIn || phase == .loading) {
 				return []
 			}
@@ -71,24 +97,36 @@ public struct WindowState: Sendable, Equatable {
 			return [.loadURL(url)]
 
 		case .serverOffline:
+			guard mode == .local else { return [] }
 			serverURL = nil
 			phase = .stopped
 			return []
 
 		case .serverStopping:
+			guard mode == .local else { return [] }
 			serverURL = nil
 			phase = .stopping
 			return []
 
 		case .startRequested:
+			guard mode == .local else { return [] }
 			phase = .starting
 			return [.startDaemon]
 
 		case .startFailed(let message):
+			guard mode == .local else { return [] }
 			phase = .failed(message)
 			return []
 
 		case .pageSignedOut:
+			if mode == .remote {
+				guard serverURL != nil else {
+					phase = .failed("No remote server configured.")
+					return []
+				}
+				phase = .awaitingSignIn
+				return [.clearCover]
+			}
 			if phase == .stopping {
 				return []
 			}
@@ -105,7 +143,8 @@ public struct WindowState: Sendable, Equatable {
 			return [.requestSignInLink(serverURL: serverURL)]
 
 		case .signInLinkReady(let signInURL):
-			guard phase == .signingIn,
+			guard mode == .local,
+				phase == .signingIn,
 				let serverURL,
 				PotServerInfo.hasSameCanonicalOrigin(signInURL, serverURL)
 			else {
@@ -115,7 +154,8 @@ public struct WindowState: Sendable, Equatable {
 			return [.loadURL(signInURL)]
 
 		case .signInFailed(let message):
-			guard phase == .signingIn || phase == .loading else { return [] }
+			let acceptsFailure = phase == .signingIn || phase == .loading || (mode == .remote && phase == .awaitingSignIn)
+			guard acceptsFailure else { return [] }
 			phase = .failed(message)
 			return []
 
@@ -156,8 +196,15 @@ public struct WindowState: Sendable, Equatable {
 				phase = .loading
 				return [.reloadRoot(serverURL: serverURL)]
 			}
-			phase = .starting
-			return [.startDaemon]
+			if mode == .local {
+				phase = .starting
+				return [.startDaemon]
+			}
+			if case .failed = phase {
+				return []
+			}
+			phase = .failed("No remote server configured.")
+			return []
 
 		case .showAnyway:
 			guard serverURL != nil else { return [] }

@@ -8,12 +8,14 @@ public final class WindowCoverView: NSView {
 	public var onRetry: (() -> Void)?
 	public var onShowAnyway: (() -> Void)?
 	public var onOpenLog: (() -> Void)?
+	public var onConnectServer: (() -> Void)?
 
 	private let titleLabel = NSTextField(labelWithString: "Pot")
 	private let messageLabel = NSTextField(wrappingLabelWithString: "Connecting to Pot…")
 	private let spinner = NSProgressIndicator()
 	private let primaryButton = NSButton(title: "", target: nil, action: nil)
 	private let secondaryButton = NSButton(title: "", target: nil, action: nil)
+	private let connectButton = NSButton(title: "Connect to Server…", target: nil, action: nil)
 	private let tertiaryButton = NSButton(title: "Open Server Log", target: nil, action: nil)
 
 	private var currentPhase: WindowPhase = .connecting
@@ -22,7 +24,7 @@ public final class WindowCoverView: NSView {
 		super.init(frame: frameRect)
 		wantsLayer = true
 		setupLayout()
-		apply(phase: .connecting, showEscapeActions: false)
+		apply(phase: .connecting, mode: .local, showEscapeActions: false, canRetry: true)
 	}
 
 	required init?(coder: NSCoder) {
@@ -33,8 +35,14 @@ public final class WindowCoverView: NSView {
 		layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
 	}
 
-	public func apply(phase: WindowPhase, showEscapeActions: Bool) {
+	public func apply(phase: WindowPhase, mode: WindowMode, showEscapeActions: Bool, canRetry: Bool = true) {
 		currentPhase = phase
+		if phase.isShown {
+			spinner.stopAnimation(nil)
+			isHidden = true
+			return
+		}
+		let isRemote = mode == .remote
 		switch phase {
 		case .stopped:
 			messageLabel.stringValue = "Pot is not running on this Mac."
@@ -42,7 +50,8 @@ public final class WindowCoverView: NSView {
 			spinner.isHidden = true
 			configureButton(primaryButton, title: "Start Pot", hidden: false)
 			configureButton(secondaryButton, title: "", hidden: true)
-			tertiaryButton.isHidden = false
+			connectButton.isHidden = false
+			tertiaryButton.isHidden = isRemote
 
 		case .starting:
 			messageLabel.stringValue = "Starting Pot…"
@@ -50,7 +59,8 @@ public final class WindowCoverView: NSView {
 			spinner.startAnimation(nil)
 			configureButton(primaryButton, title: "", hidden: true)
 			configureButton(secondaryButton, title: "", hidden: true)
-			tertiaryButton.isHidden = !showEscapeActions
+			connectButton.isHidden = !showEscapeActions
+			tertiaryButton.isHidden = isRemote || !showEscapeActions
 
 		case .stopping:
 			messageLabel.stringValue = "Stopping Pot…"
@@ -58,33 +68,37 @@ public final class WindowCoverView: NSView {
 			spinner.startAnimation(nil)
 			configureButton(primaryButton, title: "", hidden: true)
 			configureButton(secondaryButton, title: "", hidden: true)
-			tertiaryButton.isHidden = !showEscapeActions
+			connectButton.isHidden = !showEscapeActions
+			tertiaryButton.isHidden = isRemote || !showEscapeActions
 
 		case .connecting:
-			messageLabel.stringValue = "Connecting to Pot…"
+			messageLabel.stringValue = isRemote ? "Connecting to remote Pot…" : "Connecting to Pot…"
 			spinner.isHidden = false
 			spinner.startAnimation(nil)
-			configureButton(primaryButton, title: "Retry", hidden: !showEscapeActions)
+			configureButton(primaryButton, title: "Retry", hidden: !showEscapeActions || !canRetry)
 			configureButton(secondaryButton, title: "", hidden: true)
-			tertiaryButton.isHidden = !showEscapeActions
+			connectButton.isHidden = !showEscapeActions
+			tertiaryButton.isHidden = isRemote || !showEscapeActions
 
 		case .signingIn:
 			messageLabel.stringValue = "Signing in…"
 			spinner.isHidden = false
 			spinner.startAnimation(nil)
-			configureButton(primaryButton, title: "Retry", hidden: !showEscapeActions)
+			configureButton(primaryButton, title: "Retry", hidden: !showEscapeActions || !canRetry)
 			configureButton(secondaryButton, title: "Show Anyway", hidden: !showEscapeActions)
-			tertiaryButton.isHidden = !showEscapeActions
+			connectButton.isHidden = !showEscapeActions
+			tertiaryButton.isHidden = isRemote || !showEscapeActions
 
 		case .loading:
-			messageLabel.stringValue = "Loading Pot…"
+			messageLabel.stringValue = isRemote ? "Connecting to remote Pot…" : "Loading Pot…"
 			spinner.isHidden = false
 			spinner.startAnimation(nil)
-			configureButton(primaryButton, title: "Retry", hidden: !showEscapeActions)
+			configureButton(primaryButton, title: "Retry", hidden: !showEscapeActions || !canRetry)
 			configureButton(secondaryButton, title: "Show Anyway", hidden: !showEscapeActions)
-			tertiaryButton.isHidden = !showEscapeActions
+			connectButton.isHidden = !showEscapeActions
+			tertiaryButton.isHidden = isRemote || !showEscapeActions
 
-		case .ready:
+		case .ready, .awaitingSignIn:
 			spinner.stopAnimation(nil)
 			isHidden = true
 			return
@@ -93,9 +107,10 @@ public final class WindowCoverView: NSView {
 			messageLabel.stringValue = message
 			spinner.stopAnimation(nil)
 			spinner.isHidden = true
-			configureButton(primaryButton, title: "Retry", hidden: false)
+			configureButton(primaryButton, title: "Retry", hidden: !canRetry)
 			configureButton(secondaryButton, title: "Show Anyway", hidden: !showEscapeActions)
-			tertiaryButton.isHidden = false
+			connectButton.isHidden = false
+			tertiaryButton.isHidden = isRemote
 		}
 		isHidden = false
 	}
@@ -125,11 +140,15 @@ public final class WindowCoverView: NSView {
 		secondaryButton.target = self
 		secondaryButton.action = #selector(secondaryClicked)
 
+		connectButton.bezelStyle = .rounded
+		connectButton.target = self
+		connectButton.action = #selector(connectClicked)
+
 		tertiaryButton.bezelStyle = .rounded
 		tertiaryButton.target = self
 		tertiaryButton.action = #selector(openLogClicked)
 
-		let buttons = NSStackView(views: [primaryButton, secondaryButton, tertiaryButton])
+		let buttons = NSStackView(views: [primaryButton, secondaryButton, connectButton, tertiaryButton])
 		buttons.orientation = .horizontal
 		buttons.spacing = 10
 
@@ -158,6 +177,10 @@ public final class WindowCoverView: NSView {
 
 	@objc private func secondaryClicked() {
 		onShowAnyway?()
+	}
+
+	@objc private func connectClicked() {
+		onConnectServer?()
 	}
 
 	@objc private func openLogClicked() {
