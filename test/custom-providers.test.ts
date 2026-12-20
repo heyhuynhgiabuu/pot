@@ -2,7 +2,15 @@
 // atomic 0600 storage, keyless auth + Subscriptions.list skip, DNS-pinned discovery, native-search guard,
 // backup/restore inclusion, and busy-check + reference cleanup on delete/update.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -15,6 +23,7 @@ import { createBackup, restoreBackup } from "../src/core/backup.ts";
 import { setBotModel } from "../src/core/bots.ts";
 import { fileCredentialStore } from "../src/core/credentials.ts";
 import {
+	buildCustomProvider,
 	CustomProviderError,
 	CustomProviderStore,
 	customProvidersPath,
@@ -30,7 +39,13 @@ import { createRooms } from "../src/core/rooms.ts";
 import { getDefaultModel, saveDefaultModel } from "../src/core/routine-store.ts";
 import { Subscriptions } from "../src/core/subscriptions.ts";
 import { USER_ENTRY_KIND } from "../src/core/user-input.ts";
-import { slugifyProviderName } from "../src/shared/custom-providers.ts";
+import {
+	DEFAULT_CUSTOM_CONTEXT_WINDOW,
+	formatCompactTokenCount,
+	formatTokenLimitInput,
+	parseTokenLimitInput,
+	slugifyProviderName,
+} from "../src/shared/custom-providers.ts";
 import { startWebServer } from "../src/web/app.ts";
 import { Auth, loadOwnerKey } from "../src/web/auth.ts";
 import { SessionStore } from "../src/web/session-store.ts";
@@ -492,6 +507,23 @@ test("HTTP custom providers API: CRUD, origin-scoped discover key reuse, busy 40
 		const busyDel = await callApi("DELETE", "/api/settings/models/custom/my-local");
 		assert.equal(busyDel.status, 409);
 
+		// Invalid maxTokens > contextWindow must return 400 on both POST and PUT.
+		const badPost = await callApi("POST", "/api/settings/models/custom", {
+			id: "bad-limits",
+			name: "Bad Limits",
+			api: "openai-completions",
+			baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+			models: [{ id: "m1", contextWindow: 32_768, maxTokens: 65_536 }],
+		});
+		assert.equal(badPost.status, 400);
+		const badPut = await callApi("PUT", "/api/settings/models/custom/my-local", {
+			name: "My Local",
+			api: "openai-completions",
+			baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+			models: [{ id: "m1", maxTokens: DEFAULT_CUSTOM_CONTEXT_WINDOW + 1 }],
+		});
+		assert.equal(badPut.status, 400);
+
 		// End mocked chat stream and abort run, then verify delete clears defaultModel + bot model + provider + key.
 		await callApi("POST", `/api/bots/${bot.initialPrimary.slug}/abort`, {});
 		for (const res of pendingChatResponses) {
@@ -525,5 +557,191 @@ test("HTTP custom providers API: CRUD, origin-scoped discover key reuse, busy 40
 		for (const res of pendingChatResponses) res.destroy();
 		await new Promise<void>((resolve) => mockApi.close(() => resolve()));
 		rmSync(dataDir, { recursive: true, force: true });
+	}
+});
+
+test("parseTokenLimitInput and formatTokenLimitInput handle valid shorthand and reject ambiguous values", () => {
+	assert.deepEqual(parseTokenLimitInput(""), { ok: true, value: undefined });
+	assert.deepEqual(parseTokenLimitInput("   "), { ok: true, value: undefined });
+	assert.deepEqual(parseTokenLimitInput("1"), { ok: true, value: 1 });
+	assert.deepEqual(parseTokenLimitInput("10000000"), { ok: true, value: 10_000_000 });
+	assert.deepEqual(parseTokenLimitInput("1.5 k"), { ok: true, value: 1_500 });
+	assert.deepEqual(parseTokenLimitInput("128000"), { ok: true, value: 128_000 });
+	assert.deepEqual(parseTokenLimitInput("128,000"), { ok: true, value: 128_000 });
+	assert.deepEqual(parseTokenLimitInput("128_000"), { ok: true, value: 128_000 });
+	assert.deepEqual(parseTokenLimitInput("128k"), { ok: true, value: 128_000 });
+	assert.deepEqual(parseTokenLimitInput("256K"), { ok: true, value: 256_000 });
+	assert.deepEqual(parseTokenLimitInput("1.5m"), { ok: true, value: 1_500_000 });
+	assert.deepEqual(parseTokenLimitInput("131072"), { ok: true, value: 131_072 });
+
+	for (const bad of [
+		"0",
+		"-1",
+		"1,5k",
+		"12,34",
+		"1_23",
+		"0.0001k",
+		"10.0000001m",
+		"1e5",
+		"10000001",
+		"128kb",
+		"abc",
+		"1.2.3k",
+	]) {
+		assert.deepEqual(parseTokenLimitInput(bad), { ok: false }, `expected rejection for ${bad}`);
+	}
+	assert.equal(formatTokenLimitInput(131_072), "131072");
+	assert.equal(formatTokenLimitInput(undefined), "");
+	assert.equal(formatCompactTokenCount(512), "512");
+	assert.equal(formatCompactTokenCount(8_192), "8.2K");
+	assert.equal(formatCompactTokenCount(16_000), "16K");
+	assert.equal(formatCompactTokenCount(128_000), "128K");
+	assert.equal(formatCompactTokenCount(200_000), "200K");
+	assert.equal(formatCompactTokenCount(999_499), "999K");
+	assert.equal(formatCompactTokenCount(999_600), "1M");
+	assert.equal(formatCompactTokenCount(1_000_000), "1M");
+	assert.equal(formatCompactTokenCount(1_500_000), "1.5M");
+});
+
+test("validateCustomProviderInput, buildCustomProvider, and legacy store preserve and clamp token limits", async () => {
+	assert.throws(
+		() =>
+			validateCustomProviderInput({
+				name: "Bad",
+				api: "openai-completions",
+				baseUrl: "http://127.0.0.1:11434/v1",
+				models: [{ id: "m1", contextWindow: 32_768, maxTokens: 65_536 }],
+			}),
+		/cannot exceed context window/,
+	);
+	assert.throws(
+		() =>
+			validateCustomProviderInput({
+				name: "Bad Default",
+				api: "openai-completions",
+				baseUrl: "http://127.0.0.1:11434/v1",
+				models: [{ id: "m1", maxTokens: DEFAULT_CUSTOM_CONTEXT_WINDOW + 1 }],
+			}),
+		/cannot exceed context window/,
+	);
+	const equalOk = validateCustomProviderInput({
+		name: "Equal",
+		api: "openai-completions",
+		baseUrl: "http://127.0.0.1:11434/v1",
+		models: [{ id: "m1", contextWindow: 16_384, maxTokens: 16_384 }],
+	});
+	assert.equal(equalOk.config.models[0]?.maxTokens, 16_384);
+
+	const dataDir = tmpDataDir();
+	try {
+		const stateDir = path.join(dataDir, "state");
+		const credentials = fileCredentialStore(path.join(stateDir, "model-auth.json"));
+		const smallProvider = buildCustomProvider(
+			{
+				id: "small",
+				name: "Small",
+				api: "openai-completions",
+				baseUrl: "http://127.0.0.1:11434/v1",
+				models: [
+					{ id: "tiny", contextWindow: 4_096 },
+					{ id: "large", contextWindow: 200_000, maxTokens: 16_384 },
+				],
+			},
+			credentials,
+		);
+		const tinyModel = smallProvider.getModels().find((m) => m.id === "tiny");
+		const largeModel = smallProvider.getModels().find((m) => m.id === "large");
+		assert.equal(tinyModel?.contextWindow, 4_096);
+		assert.equal(tinyModel?.maxTokens, 4_096);
+		assert.equal(largeModel?.contextWindow, 200_000);
+		assert.equal(largeModel?.maxTokens, 16_384);
+
+		// Legacy saved provider with maxTokens > default 128K must survive reads and unrelated writes.
+		mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+		writeFileSync(
+			customProvidersPath(stateDir),
+			JSON.stringify({
+				version: 1,
+				providers: [
+					{
+						id: "legacy",
+						name: "Legacy",
+						api: "openai-completions",
+						baseUrl: "http://127.0.0.1:11434/v1",
+						models: [{ id: "old", maxTokens: 200_000 }],
+					},
+				],
+			}),
+			{ mode: 0o600 },
+		);
+		const store = new CustomProviderStore(stateDir);
+		assert.equal(store.list().length, 1);
+		assert.equal(store.list()[0]?.models[0]?.maxTokens, 200_000);
+
+		await store.upsert({
+			id: "second",
+			name: "Second",
+			api: "openai-completions",
+			baseUrl: "http://127.0.0.1:1234/v1",
+			models: [{ id: "m2" }],
+		});
+		const legacyAfter = store.get("legacy");
+		assert.ok(legacyAfter);
+		assert.equal(legacyAfter.models[0]?.maxTokens, 200_000);
+		const legacyBuilt = buildCustomProvider(legacyAfter, credentials);
+		assert.equal(legacyBuilt.getModels()[0]?.contextWindow, DEFAULT_CUSTOM_CONTEXT_WINDOW);
+		assert.equal(legacyBuilt.getModels()[0]?.maxTokens, DEFAULT_CUSTOM_CONTEXT_WINDOW);
+	} finally {
+		rmSync(dataDir, { recursive: true, force: true });
+	}
+});
+
+test("discoverCustomProviderModels extracts context/output metadata safely and avoids ambiguous max_tokens", async () => {
+	const srv = createServer((req, res) => {
+		if (req.url === "/v1/models") {
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					data: [
+						{ id: "a", max_tokens: 200_000 },
+						{ id: "b", loaded_context_length: 16_384, max_context_length: 131_072 },
+						{ id: "c", context_length: 200_000, max_output_tokens: 16_384 },
+						{ id: "d", context_window: 65_536, max_tokens: 8_192 },
+						{ id: "e", top_provider: { context_length: 131_072, max_completion_tokens: 32_768 } },
+						{ id: "f", context_length: 16_384, max_output_tokens: 65_536 },
+						{ id: "g", max_output_tokens: 200_000 },
+					],
+				}),
+			);
+			return;
+		}
+		res.writeHead(404).end();
+	});
+	await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+	const port = (srv.address() as AddressInfo).port;
+	try {
+		const models = await discoverCustomProviderModels({
+			api: "openai-completions",
+			baseUrl: `http://127.0.0.1:${port}/v1`,
+		});
+		assert.deepEqual(models, [
+			{ id: "a" },
+			{ id: "b", contextWindow: 16_384 },
+			{ id: "c", contextWindow: 200_000, maxTokens: 16_384 },
+			{ id: "d", contextWindow: 65_536, maxTokens: 8_192 },
+			{ id: "e", contextWindow: 131_072, maxTokens: 32_768 },
+			{ id: "f", contextWindow: 16_384 },
+			{ id: "g" },
+		]);
+		// Every discovered entry must pass strict save validation unmodified.
+		const validated = validateCustomProviderInput({
+			name: "Discovered",
+			api: "openai-completions",
+			baseUrl: `http://127.0.0.1:${port}/v1`,
+			models,
+		});
+		assert.equal(validated.config.models.length, 7);
+	} finally {
+		await new Promise<void>((resolve) => srv.close(() => resolve()));
 	}
 });
