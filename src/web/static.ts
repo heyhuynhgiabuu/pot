@@ -51,6 +51,10 @@ export const UI_FILES: ReadonlyMap<string, StaticFile> = new Map([
 		"/appearance.js",
 		{ file: "appearance.js", type: "text/javascript; charset=utf-8", html: false },
 	],
+	[
+		"/voice-worklet.js",
+		{ file: "voice-worklet.js", type: "text/javascript; charset=utf-8", html: false },
+	],
 ]);
 
 /**
@@ -189,6 +193,8 @@ export async function loadChunkFiles(uiDir: string): Promise<ReadonlyMap<string,
 				? "application/json; charset=utf-8"
 				: "text/javascript; charset=utf-8",
 			html: false,
+			// Content-hashed esbuild output: cache aggressively behind the owner session cookie to cut cold-start RTTs.
+			headers: { "Cache-Control": "private, max-age=31536000, immutable" },
 		});
 	}
 	return map;

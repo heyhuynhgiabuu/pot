@@ -232,3 +232,38 @@ test("PI_BOT_PUSH_HOSTS and PI_BOT_PUSH_SUBJECT parsing", () => {
 	assert.throws(() => parsePushSubject("http://x.org"));
 	assert.throws(() => parsePushSubject("me@mine.org"));
 });
+
+test("createPush logs a placeholder VAPID subject warning once on subscribe, silent with a real subject", async () => {
+	const { createECDH, randomBytes } = await import("node:crypto");
+	const { createPush, DEFAULT_PUSH_SUBJECT } = await import("../../src/core/push.ts");
+	const { tempDir } = await import("./helpers.ts");
+	const makeSub = (suffix: string) => {
+		const ecdh = createECDH("prime256v1");
+		ecdh.generateKeys();
+		return {
+			endpoint: `https://web.push.apple.com/sub/${suffix}`,
+			p256dh: ecdh.getPublicKey().toString("base64url"),
+			auth: randomBytes(16).toString("base64url"),
+		};
+	};
+	const warnings: string[] = [];
+	const pushDefault = createPush({
+		stateDir: tempDir(),
+		subject: DEFAULT_PUSH_SUBJECT,
+		log: (line) => warnings.push(line),
+	});
+	assert.equal(warnings.length, 0, "silent with zero subscriptions");
+	pushDefault.subscribe(makeSub("one"));
+	pushDefault.subscribe(makeSub("two"));
+	assert.equal(warnings.length, 1, "warned once");
+	assert.match(warnings[0] ?? "", /PI_BOT_PUSH_SUBJECT/);
+
+	const realWarnings: string[] = [];
+	const pushReal = createPush({
+		stateDir: tempDir(),
+		subject: "mailto:owner@example.org",
+		log: (line) => realWarnings.push(line),
+	});
+	pushReal.subscribe(makeSub("three"));
+	assert.equal(realWarnings.length, 0);
+});

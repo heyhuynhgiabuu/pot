@@ -49,7 +49,7 @@ import type { ModelChoice } from "./models.ts";
 import { pickModel } from "./models.ts";
 import { createNativeSearch } from "./native-search.ts";
 import { createNotifications, type Notifications, roomTarget } from "./notify.ts";
-import { type Notifier, parseNotifyDelayMs } from "./notify-policy.ts";
+import { type Notifier, parseApprovalNotifyDelayMs, parseNotifyDelayMs } from "./notify-policy.ts";
 import { registerPermissionsSync } from "./permissions-store.ts";
 import { createProviderQuota, type ProviderQuota, withQuotaObserver } from "./provider-quota.ts";
 import {
@@ -287,6 +287,8 @@ export async function openBotHarness(options: {
 	notifier?: Notifier;
 	/** Wait before an unseen reply or card notifies; default `PI_BOT_NOTIFY_DELAY_MS`, else 3 minutes. */
 	notifyDelayMs?: number;
+	/** Wait before an unseen approval card notifies; default `PI_BOT_APPROVAL_NOTIFY_DELAY_MS`, else min(delayMs, 15 s). */
+	approvalNotifyDelayMs?: number;
 	/** Injectable timer for the wait (tests: a fake clock); returns a cancel function. */
 	notifySetTimer?: (fn: () => void, ms: number) => () => void;
 	/**
@@ -434,10 +436,18 @@ export async function openBotHarness(options: {
 		subject: parsePushSubject(process.env.PI_BOT_PUSH_SUBJECT),
 		...options.push,
 	});
+	const rawApprovalDelay = process.env.PI_BOT_APPROVAL_NOTIFY_DELAY_MS?.trim();
+	const approvalNotifyDelayMs =
+		options.approvalNotifyDelayMs !== undefined
+			? options.approvalNotifyDelayMs
+			: rawApprovalDelay
+				? parseApprovalNotifyDelayMs(rawApprovalDelay)
+				: undefined;
 	const notifications = createNotifications({
 		stateDir,
 		notifier: push.notifier,
 		delayMs: options.notifyDelayMs ?? parseNotifyDelayMs(process.env.PI_BOT_NOTIFY_DELAY_MS),
+		...(approvalNotifyDelayMs !== undefined ? { approvalDelayMs: approvalNotifyDelayMs } : {}),
 		...(options.now ? { now: options.now } : {}),
 		...(options.notifier ? { notifier: options.notifier } : {}),
 		...(options.notifySetTimer ? { setTimer: options.notifySetTimer } : {}),

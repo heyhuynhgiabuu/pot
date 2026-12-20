@@ -24,6 +24,8 @@ export const noopNotifier: Notifier = { notify: () => {} };
 
 /** Default wait before an unseen entry becomes a notification (3 minutes). */
 export const DEFAULT_NOTIFY_DELAY_MS = 3 * 60_000;
+/** Default wait before an unseen approval card notifies (15 seconds: approvals block bots waiting on the owner). */
+export const DEFAULT_APPROVAL_NOTIFY_DELAY_MS = 15_000;
 /** Minimum gap between repeat `"reply"` pushes for the same target while `seen` has not moved (15 minutes). */
 export const DEFAULT_REPLY_COOLDOWN_MS = 15 * 60_000;
 /** Longest delay the setting accepts (a day): anything above is a typo, not a policy. */
@@ -31,16 +33,25 @@ const MAX_NOTIFY_DELAY_MS = 24 * 60 * 60_000;
 /** Entries remembered as already notified (oldest dropped). */
 const NOTIFIED_KEPT = 500;
 
-/** `PI_BOT_NOTIFY_DELAY_MS`: a whole number of milliseconds from 0 to a day; unset or blank = the default. */
-export function parseNotifyDelayMs(raw: string | undefined): number {
+function parseDelayEnv(raw: string | undefined, fallback: number, name: string): number {
 	const text = raw?.trim();
-	if (!text) return DEFAULT_NOTIFY_DELAY_MS;
+	if (!text) return fallback;
 	const value = Number(text);
 	if (!Number.isInteger(value) || value < 0 || value > MAX_NOTIFY_DELAY_MS)
 		throw new Error(
-			`PI_BOT_NOTIFY_DELAY_MS must be a whole number of milliseconds from 0 to ${MAX_NOTIFY_DELAY_MS}, got ${JSON.stringify(raw)}`,
+			`${name} must be a whole number of milliseconds from 0 to ${MAX_NOTIFY_DELAY_MS}, got ${JSON.stringify(raw)}`,
 		);
 	return value;
+}
+
+/** `PI_BOT_NOTIFY_DELAY_MS`: a whole number of milliseconds from 0 to a day; unset or blank = the default. */
+export function parseNotifyDelayMs(raw: string | undefined): number {
+	return parseDelayEnv(raw, DEFAULT_NOTIFY_DELAY_MS, "PI_BOT_NOTIFY_DELAY_MS");
+}
+
+/** `PI_BOT_APPROVAL_NOTIFY_DELAY_MS`: wait before an unseen approval card notifies (default 15 seconds). */
+export function parseApprovalNotifyDelayMs(raw: string | undefined): number {
+	return parseDelayEnv(raw, DEFAULT_APPROVAL_NOTIFY_DELAY_MS, "PI_BOT_APPROVAL_NOTIFY_DELAY_MS");
 }
 
 /** An entry that may need the owner: the event plus, for a card, a check that it is still waiting for a decision. */
@@ -63,6 +74,8 @@ export type PendingNotifyStore = {
 
 export type NotifyPolicyOptions = {
 	delayMs: number;
+	/** Wait before an unseen approval card notifies (defaults to `delayMs`). */
+	approvalDelayMs?: number;
 	/** Suppress repeat `"reply"` pushes for the same target within this window while `seen` has not moved (0 = off). */
 	replyCooldownMs?: number;
 	notifier: Notifier;
@@ -102,6 +115,7 @@ function defaultSetTimer(fn: () => void, ms: number): () => void {
 export function createNotifyPolicy(options: NotifyPolicyOptions): NotifyPolicy {
 	const setTimer = options.setTimer ?? defaultSetTimer;
 	const now = options.now ?? Date.now;
+	const approvalDelayMs = options.approvalDelayMs ?? options.delayMs;
 	const replyCooldownMs = Math.max(0, options.replyCooldownMs ?? 0);
 	const waiting = new Map<
 		string,
@@ -249,7 +263,8 @@ export function createNotifyPolicy(options: NotifyPolicyOptions): NotifyPolicy {
 			if (before.length > waiting.size) save();
 		},
 		schedule({ stillPending, ...candidate }) {
-			if (arm({ ...candidate, deadline: now() + options.delayMs }, stillPending)) save();
+			const waitMs = candidate.kind === "approval" ? approvalDelayMs : options.delayMs;
+			if (arm({ ...candidate, deadline: now() + waitMs }, stillPending)) save();
 		},
 		refresh() {
 			if (closed) return;

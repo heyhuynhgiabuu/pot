@@ -70,6 +70,7 @@ test("the import page is exactly one allowlisted path: the app's own index, and 
 		"/app.js",
 		"/app.js.map",
 		"/appearance.js",
+		"/voice-worklet.js",
 	]);
 });
 

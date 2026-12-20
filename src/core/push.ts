@@ -172,6 +172,16 @@ export function createPush(options: PushOptions): Push {
 	let subs = loadSubscriptions(file);
 	const inflight = new Set<Promise<void>>();
 	let badgeCountProvider = options.getBadgeCount;
+	let warnedPlaceholderSubject = false;
+
+	const warnIfPlaceholderSubject = (): void => {
+		if (warnedPlaceholderSubject || subject !== DEFAULT_PUSH_SUBJECT) return;
+		warnedPlaceholderSubject = true;
+		log(
+			`pi-bot push: PI_BOT_PUSH_SUBJECT is still the placeholder default (${DEFAULT_PUSH_SUBJECT}); Apple/iPhone push may reject it — set PI_BOT_PUSH_SUBJECT to your real mailto: or https: URL`,
+		);
+	};
+	if (subs.length > 0) warnIfPlaceholderSubject();
 
 	const save = (): void => writePrivate(file, subs);
 
@@ -289,6 +299,7 @@ export function createPush(options: PushOptions): Push {
 			if (existing < 0) subs = [...subs, entry];
 			else subs = subs.map((s, i) => (i === existing ? entry : s));
 			save();
+			warnIfPlaceholderSubject();
 		},
 		unsubscribe(endpoint) {
 			const before = subs.length;

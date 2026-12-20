@@ -1,5 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
+import { readAppearance, subscribeAppearance } from "./appearance.ts";
+import { initHostBridge } from "./host-bridge.ts";
 import { bootLocale } from "./i18n.ts";
 import { bootImport, browserImportNav, browserImportStorage } from "./import-link.ts";
 import {
@@ -61,6 +63,10 @@ if (callbackPresetId(callbackNav.pathname) !== undefined) {
 			.catch(() => undefined)
 			.then(() => {
 				createRoot(root).render(<App />);
+				initHostBridge({
+					readTheme: () => readAppearance().theme,
+					subscribeTheme: subscribeAppearance,
+				});
 				if (!__PI_BOT_DEV__) {
 					registerServiceWorker(navigator, window.isSecureContext, (run) => {
 						if (document.readyState === "complete") run();

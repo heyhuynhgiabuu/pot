@@ -24,7 +24,14 @@ import { withServer } from "./helpers.ts";
 const STRICT_CSP =
 	"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-const ALLOWED_PATHS = ["/", "/app.css", "/app.js", "/app.js.map", "/appearance.js"];
+const ALLOWED_PATHS = [
+	"/",
+	"/app.css",
+	"/app.js",
+	"/app.js.map",
+	"/appearance.js",
+	"/voice-worklet.js",
+];
 
 let uiDir = "";
 before(async () => {
@@ -82,6 +89,7 @@ test("build:ui produces index.html, app.js (+ map), chunks (+ manifest) and app.
 		"offline.html",
 		"sw.js",
 		UI_MANIFEST_FILE,
+		"voice-worklet.js",
 	]);
 	for (const name of readdirSync(uiDir)) {
 		if (name === "chunks") continue;
@@ -146,6 +154,7 @@ test("/ serves index.html with the strict CSP; assets have the right types and c
 				["/app.js", "text/javascript; charset=utf-8"],
 				["/app.css", "text/css; charset=utf-8"],
 				["/app.js.map", "application/json; charset=utf-8"],
+				["/voice-worklet.js", "text/javascript; charset=utf-8"],
 			];
 			for (const [url, type] of expected) {
 				const reply = await h.get(url);
@@ -191,7 +200,7 @@ test("only the allowlisted paths exist; traversal and look-alikes are 404 (also 
 						: "text/javascript; charset=utf-8",
 					url,
 				);
-				assert.equal(reply.headers["cache-control"], "private, no-cache", url);
+				assert.equal(reply.headers["cache-control"], "private, max-age=31536000, immutable", url);
 				assert.equal(reply.text, readFileSync(path.join(uiDir, chunk), "utf8"), url);
 				// Unauthenticated chunk requests are refused with 401.
 				assert.equal((await h.request("GET", url, { cookie: false })).status, 401, `${url} unauth`);

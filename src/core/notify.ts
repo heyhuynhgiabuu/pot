@@ -22,6 +22,7 @@ import { readApproval } from "./approval-store.ts";
 import { botBySlug, botForConversation } from "./bots.ts";
 import {
 	createNotifyPolicy,
+	DEFAULT_APPROVAL_NOTIFY_DELAY_MS,
 	DEFAULT_NOTIFY_DELAY_MS,
 	DEFAULT_REPLY_COOLDOWN_MS,
 	type Notifier,
@@ -46,6 +47,7 @@ export type NotificationsOptions = {
 	/** Where `seen.json` lives (`<dataDir>/state`). */
 	stateDir: string;
 	delayMs?: number;
+	approvalDelayMs?: number;
 	replyCooldownMs?: number;
 	notifier?: Notifier;
 	setTimer?: (fn: () => void, ms: number) => () => void;
@@ -92,8 +94,10 @@ export function createNotifications(options: NotificationsOptions): Notification
 		}
 		return (await botBySlug(harness, target))?.notify === true;
 	};
+	const delayMs = options.delayMs ?? DEFAULT_NOTIFY_DELAY_MS;
 	const policy = createNotifyPolicy({
-		delayMs: options.delayMs ?? DEFAULT_NOTIFY_DELAY_MS,
+		delayMs,
+		approvalDelayMs: options.approvalDelayMs ?? Math.min(delayMs, DEFAULT_APPROVAL_NOTIFY_DELAY_MS),
 		replyCooldownMs: options.replyCooldownMs ?? DEFAULT_REPLY_COOLDOWN_MS,
 		notifier: options.notifier ?? noopNotifier,
 		seen: (target) => seen.get(target),
