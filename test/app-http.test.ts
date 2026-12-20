@@ -455,33 +455,31 @@ test("http-declarative end-to-end: bearer auth, redaction, path traversal, 302 b
 		assert.equal(server.requests.length, 2);
 		assert.match(await lastToolResultText(conversation), /refused a redirect/);
 
-		// 6. Write tool blocked by beforeTool gate -> raises Approval.kind: "tool" card; Allow lets POST through
+		// 6. Write tool parks at beforeTool gate -> raises Approval.kind: "tool" card; Allow wakes in-place without retry
 		const createCallCode = `return await tools.${createTool}({ owner: "octo", repo: "pi-bot", title: "New bug", labels: ["bug", "urgent"] });`;
-		faux.setResponses([
-			fauxAssistantMessage([fauxToolCall("codemode", { code: createCallCode })], {
-				stopReason: "toolUse",
-			}),
-			fauxAssistantMessage("Waiting for approval."),
-		]);
-		await (await conversation.submit({ type: "input", content: "Create an issue" }, ctx)).wait(ctx);
-		assert.equal(
-			server.requests.filter((r) => r.method === "POST").length,
-			0,
-			"POST must not fire before approval",
-		);
-		const cards = await bot.approvals.list(conversation.id);
-		const pending = cards.find((c) => c.status === "pending");
-		assert.ok(pending && pending.kind === "tool");
-
-		// Allow card -> retry fires POST with exact JSON body including labels array
 		faux.setResponses([
 			fauxAssistantMessage([fauxToolCall("codemode", { code: createCallCode })], {
 				stopReason: "toolUse",
 			}),
 			fauxAssistantMessage("Created issue #3."),
 		]);
+		const createSub = await conversation.submit({ type: "input", content: "Create an issue" }, ctx);
+		let pending: Awaited<ReturnType<typeof bot.approvals.list>>[number] | undefined;
+		for (let i = 0; i < 100 && !pending; i += 1) {
+			pending = (await bot.approvals.list(conversation.id)).find((c) => c.status === "pending");
+			if (!pending) await new Promise((r) => setTimeout(r, 10));
+		}
+		assert.ok(pending && pending.kind === "tool");
+		assert.equal(
+			server.requests.filter((r) => r.method === "POST").length,
+			0,
+			"POST must not fire before approval",
+		);
+
+		// Allow card -> parked tool wakes in-place and fires POST with exact JSON body including labels array
 		const decided = await bot.approvals.decide(member.slug, conversation.id, pending.id, "allow");
 		assert.equal(decided?.status, "allowed");
+		await createSub.wait(ctx);
 		await conversation.waitForIdle(ctx);
 		const posts = server.requests.filter((r) => r.method === "POST");
 		assert.equal(posts.length, 1);

@@ -98,7 +98,7 @@ export function requestLine(
 		return `${method} ${pathPreview}`;
 	}
 	if (kind === "login") return `${method} ${pathPreview || host}`.trimEnd();
-	if (kind === "skill" || kind === "bot" || kind === "app") {
+	if (kind === "skill" || kind === "bot" || kind === "app" || kind === "memory") {
 		const target = host ? `${host}: ${method}` : method;
 		return pathPreview ? `${target} — ${pathPreview}` : target;
 	}

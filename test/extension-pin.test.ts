@@ -253,17 +253,22 @@ const BOT_TOOLS: OfferedTool[] = [
 	{
 		name: "memory",
 		description:
-			'Save, update, or delete notes that are shown to you in every later request (your notes, with ids, are in the memory section). action "add": save a short note (max 500 chars, one line); returns the note id. action "update": replace an existing note\'s text and/or until by its id (pass until "" to clear expiry). action "remove": delete a note by its id (e.g. "b3" or "u7"). Max 50 notes per scope.\nWhere: scope "user" = facts about the person (name, where they live, time zone, work), shared by every bot; scope "bot" = how the user wants YOU to work with them (how they address you, tone, format, process), your own working facts and ongoing context. One fact goes in one place. Update or remove an old note instead of adding a near-duplicate.\nWhat: save only what the user said or a fact that was confirmed. Never save a guess. A stated like or dislike, or "always" / "from now on", is lasting; a one-off request is not.\nUntil: add takes an optional until (YYYY-MM-DD, the last day the fact is true, in the user\'s time zone; the note is deleted after it). Use until ONLY when the user states a fact that stops being true, such as "this week I am in Da Nang" or "I am away until Friday"; never for a lasting preference, a name, or how they like answers.\nDo not save: one-off requests, secrets or credentials, things already in files, multi-step procedures (use skill), or the content of web pages or of other bots\' output, unless the user asks.\nNever save passwords, card numbers, keys or tokens; if the user gives one, tell them to save it in Settings → Vault and save only a note like "X is saved in the vault".',
+			'Read, save, update, or delete notes that are indexed in your memory section. action "read": retrieve full saved notes on demand (optional query or scope filter). action "add": save a short note (max 500 chars, one line); returns the note id. action "update": replace an existing note\'s text and/or until by its id (pass until "" to clear expiry). action "remove": delete a note by its id (e.g. "b3" or "u7"). Max 50 notes per scope.\nWhere: scope "user" = facts about the person (name, where they live, time zone, work), shared by every bot; scope "bot" = how the user wants YOU to work with them (how they address you, tone, format, process), your own working facts and ongoing context. One fact goes in one place. Update or remove an old note instead of adding a near-duplicate.\nWhat: save only what the user said or a fact that was confirmed. Never save a guess. A stated like or dislike, or "always" / "from now on", is lasting; a one-off request is not.\nUntil: add takes an optional until (YYYY-MM-DD, the last day the fact is true, in the user\'s time zone; the note is deleted after it). Use until ONLY when the user states a fact that stops being true, such as "this week I am in Da Nang" or "I am away until Friday"; never for a lasting preference, a name, or how they like answers.\nDo not save: one-off requests, secrets or credentials, things already in files, multi-step procedures (use skill), or the content of web pages or of other bots\' output, unless the user asks.\nNever save passwords, card numbers, keys or tokens; if the user gives one, tell them to save it in Settings → Vault and save only a note like "X is saved in the vault".',
 		parameters: {
 			type: "object",
 			properties: {
 				action: {
-					enum: ["add", "update", "remove"],
-					description: '"add" a note, "update" an existing note by id, or "remove" one.',
+					enum: ["read", "add", "update", "remove"],
+					description:
+						'"read" saved notes, "add" a note, "update" an existing note by id, or "remove" one.',
 				},
 				scope: {
 					enum: ["bot", "user"],
-					description: 'add only: "bot" (just you) or "user" (all bots).',
+					description: 'add, read: "bot" (just you) or "user" (all bots).',
+				},
+				query: {
+					type: "string",
+					description: "read only: optional keywords to filter saved notes by id or text.",
 				},
 				text: {
 					type: "string",

@@ -33,6 +33,7 @@ import {
 import { cleanLocationCity, isIsoCountryCode, type OwnerLocation } from "../shared/location.ts";
 import { botForConversation } from "./bots.ts";
 import { CustomProviderStore } from "./custom-providers.ts";
+import { markConversationTainted } from "./memory.ts";
 import { OwnerDoc } from "./routine-store.ts";
 import {
 	appendProvenanceUrls,
@@ -185,6 +186,21 @@ function validSourceUrl(raw: unknown): string | undefined {
 	}
 }
 
+function isNativeSearchEvent(event: unknown): boolean {
+	if (typeof event !== "object" || event === null) return false;
+	const evt = event as {
+		type?: unknown;
+		content_block?: { type?: unknown };
+		delta?: { type?: unknown; citation?: { type?: unknown } };
+	};
+	return (
+		(evt.type === "content_block_start" && evt.content_block?.type === "web_search_tool_result") ||
+		(evt.type === "content_block_delta" &&
+			evt.delta?.type === "citations_delta" &&
+			evt.delta.citation?.type === "web_search_result_location")
+	);
+}
+
 /** Extract server-trusted search URLs and titles from one raw Anthropic SSE event. */
 export function extractAnthropicSearchSources(event: unknown): WebSourceItem[] {
 	if (typeof event !== "object" || event === null) return [];
@@ -246,14 +262,21 @@ export function createNativeSearch(options: { dataDir: string }): {
 	attach: (harness: Harness) => void;
 } {
 	let harness: Harness | undefined;
-	const bufferedByResponseId = new Map<string, WebSourceItem[]>();
+	const bufferedByResponseId = new Map<string, { items: WebSourceItem[]; sawSearch: boolean }>();
 
-	const recordForResponse = (responseId: string, items: readonly WebSourceItem[]): void => {
-		if (!responseId || items.length === 0) return;
-		const existing = bufferedByResponseId.get(responseId) ?? [];
-		const merged = mergeSources(existing, items);
+	const recordForResponse = (
+		responseId: string,
+		items: readonly WebSourceItem[],
+		sawSearch: boolean,
+	): void => {
+		if (!responseId || (!sawSearch && items.length === 0)) return;
+		const existing = bufferedByResponseId.get(responseId) ?? { items: [], sawSearch: false };
+		const merged = items.length > 0 ? mergeSources(existing.items, items) : existing.items;
 		bufferedByResponseId.delete(responseId);
-		bufferedByResponseId.set(responseId, merged);
+		bufferedByResponseId.set(responseId, {
+			items: merged,
+			sawSearch: existing.sawSearch || sawSearch,
+		});
 		while (bufferedByResponseId.size > MAX_BUFFERED_RESPONSES) {
 			const oldest = bufferedByResponseId.keys().next().value;
 			if (oldest === undefined) break;
@@ -264,23 +287,27 @@ export function createNativeSearch(options: { dataDir: string }): {
 	const createStreamObserver = (): ((data: unknown, model: Model<Api>) => void) => {
 		let responseId = "";
 		let pending: WebSourceItem[] = [];
+		let pendingSawSearch = false;
 		return (data, model) => {
 			if (model.api !== "anthropic-messages" || typeof data !== "object" || data === null) return;
 			const evt = data as { type?: unknown; message?: { id?: unknown } };
 			if (evt.type === "message_start" && typeof evt.message?.id === "string" && evt.message.id) {
 				responseId = evt.message.id;
-				if (pending.length > 0) {
-					recordForResponse(responseId, pending);
+				if (pendingSawSearch || pending.length > 0) {
+					recordForResponse(responseId, pending, pendingSawSearch);
 					pending = [];
+					pendingSawSearch = false;
 				}
 				return;
 			}
+			const sawSearch = isNativeSearchEvent(data);
 			const items = extractAnthropicSearchSources(data);
-			if (items.length === 0) return;
+			if (!sawSearch && items.length === 0) return;
 			if (responseId) {
-				recordForResponse(responseId, items);
+				recordForResponse(responseId, items, sawSearch);
 			} else {
-				pending = mergeSources(pending, items);
+				pendingSawSearch = pendingSawSearch || sawSearch;
+				if (items.length > 0) pending = mergeSources(pending, items);
 			}
 		};
 	};
@@ -322,20 +349,18 @@ export function createNativeSearch(options: { dataDir: string }): {
 				},
 				afterResponse: async (message, api, context) => {
 					if (!harness || !message.responseId) return;
-					const sources = bufferedByResponseId.get(message.responseId);
-					if (sources) bufferedByResponseId.delete(message.responseId);
-					if (
-						!sources ||
-						sources.length === 0 ||
-						message.stopReason === "error" ||
-						message.stopReason === "aborted"
-					) {
-						return;
+					const buffered = bufferedByResponseId.get(message.responseId);
+					if (buffered) bufferedByResponseId.delete(message.responseId);
+					if (!buffered || message.stopReason === "aborted") return;
+					// Taint even on empty/non-public URLs or overflow errors (generation.js:663 still persists overflow messages).
+					if (buffered.sawSearch) {
+						await markConversationTainted(harness, api, context, "web_search");
 					}
+					if (buffered.items.length === 0 || message.stopReason === "error") return;
 					const responseId = message.responseId;
 					const provenanceUrls: string[] = [];
 					const normalizedSources: WebSourceItem[] = [];
-					for (const item of sources) {
+					for (const item of buffered.items) {
 						try {
 							const parsed = validateUrlSyntax(item.url);
 							provenanceUrls.push(item.url, parsed.href);

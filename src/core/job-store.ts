@@ -51,6 +51,8 @@ export type Job = {
 	step: number;
 	followUps: string[];
 	pendingFollowUps?: Record<string, string>;
+	/** Parent taint sources snapshotted when the model started or followed up this job. */
+	parentTaintSources?: string[];
 };
 const checkpointWhen = (_value: unknown, _ops: unknown, info: { deltasSinceBase: number }) =>
 	info.deltasSinceBase >= 16;

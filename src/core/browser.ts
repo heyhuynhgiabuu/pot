@@ -14,6 +14,7 @@ import type {
 	BrowserInspectResult,
 	BrowserStatusView,
 } from "../shared/browser.ts";
+import { checkDenialBreaker, denialBreakerBlockText } from "./approval-breaker.ts";
 import type { Approvals } from "./approvals.ts";
 import { botForConversation } from "./bots.ts";
 import {
@@ -480,6 +481,14 @@ export function createBrowser(options: BrowserOptions): Browser {
 						const grantKey = `browser:open:${rawUrl}`;
 						const grant = takeWebGrant(webGrantDir(options.dataDir, bot.slug), grantKey, clock());
 						if (!grant) {
+							const hostLower = parsed.host.toLowerCase();
+							const breaker = await checkDenialBreaker(api, api.conversationId, [
+								`web:${hostLower}:open`,
+								`web:${hostLower}`,
+							]);
+							if (breaker.tripped) {
+								return textResult(denialBreakerBlockText(breaker.label, breaker.count), true);
+							}
 							const outcome = await options.approvals.raiseWeb({
 								bot,
 								conversationId: api.conversationId,
@@ -704,6 +713,14 @@ export function createBrowser(options: BrowserOptions): Browser {
 							const preview = `${actionSummary} — ${active.url}`;
 							const grant = takeWebGrant(webGrantDir(options.dataDir, bot.slug), grantKey, clock());
 							if (!grant) {
+								const hostLower = pageHost.trim().toLowerCase();
+								const breaker = await checkDenialBreaker(api, api.conversationId, [
+									`web:${hostLower}:act`,
+									`web:${hostLower}`,
+								]);
+								if (breaker.tripped) {
+									return textResult(denialBreakerBlockText(breaker.label, breaker.count), true);
+								}
 								const outcome = await options.approvals.raiseWeb({
 									bot,
 									conversationId: api.conversationId,
@@ -782,6 +799,14 @@ export function createBrowser(options: BrowserOptions): Browser {
 										clock(),
 									);
 									if (!grant) {
+										const hostLower = validTarget.host.toLowerCase();
+										const breaker = await checkDenialBreaker(api, api.conversationId, [
+											`web:${hostLower}:open`,
+											`web:${hostLower}`,
+										]);
+										if (breaker.tripped) {
+											return textResult(denialBreakerBlockText(breaker.label, breaker.count), true);
+										}
 										const outcome = await options.approvals.raiseWeb({
 											bot,
 											conversationId: api.conversationId,
@@ -904,6 +929,13 @@ export function createBrowser(options: BrowserOptions): Browser {
 						if (!options.approvals) {
 							return textResult("refused: approval is unavailable in this context", true);
 						}
+						const breaker = await checkDenialBreaker(api, api.conversationId, [
+							`login:${page.hostname.toLowerCase()}`,
+							"login",
+						]);
+						if (breaker.tripped) {
+							return textResult(denialBreakerBlockText(breaker.label, breaker.count), true);
+						}
 						const outcome = await options.approvals.raiseLogin({
 							bot,
 							conversationId: api.conversationId,
@@ -994,6 +1026,14 @@ export function createBrowser(options: BrowserOptions): Browser {
 					const preview = `Upload ${rawPath} — ${active.url}`;
 					const grant = takeWebGrant(webGrantDir(options.dataDir, bot.slug), grantKey, clock());
 					if (!grant) {
+						const hostLower = page.host.toLowerCase();
+						const breaker = await checkDenialBreaker(api, api.conversationId, [
+							`web:${hostLower}:upload`,
+							`web:${hostLower}`,
+						]);
+						if (breaker.tripped) {
+							return textResult(denialBreakerBlockText(breaker.label, breaker.count), true);
+						}
 						const outcome = await options.approvals.raiseWeb({
 							bot,
 							conversationId: api.conversationId,

@@ -111,7 +111,7 @@ export function ApprovalCard(props: {
 									</pre>
 								</>
 							) : null}
-							{shown.kind === "app" ? (
+							{shown.kind === "app" || shown.kind === "memory" ? (
 								<>
 									<p className="approval-plain">{approvalPlain(shown)}</p>
 									<ApprovalAskDetails approval={shown} botName={botName} expiry={expiry} />
@@ -307,6 +307,21 @@ export function ApprovalAskDetails(props: {
 							{approval.body}
 						</pre>
 					</details>
+				) : null}
+			</>
+		);
+	}
+	if (approval.kind === "memory") {
+		return (
+			<>
+				{approval.body ? (
+					/* biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable quarantined memory preview must be keyboard focusable */
+					<pre className="approval-skill-body" tabIndex={0}>
+						{approval.body}
+					</pre>
+				) : null}
+				{expiry ? (
+					<p className="quiet approval-expiry">{tr("Expires {expiry}", { expiry })}</p>
 				) : null}
 			</>
 		);

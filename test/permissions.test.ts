@@ -320,14 +320,20 @@ test("Computer write and edit cards show the full change and refuse overlong cha
 						: { path: target, edits: [{ oldText: "original text", newText: content }] };
 				const before = await bot.approvals.list(bot.root.id);
 				bot.faux.setResponses(responses(name, args));
-				await say(bot.root);
-				assert.equal(readFileSync(target, "utf8"), "original text");
-				assert.deepEqual(readComputerGrants(egressDirFor(dir, "pi")), []);
-				const cards = await bot.approvals.list(bot.root.id);
+				const submission = await bot.root.submit({ type: "input", content: "do it" }, ctx);
 				if (content.length >= COMPUTER_PREVIEW_MAX) {
-					assert.deepEqual(cards, before);
+					await submission.wait(ctx);
+					assert.equal(readFileSync(target, "utf8"), "original text");
+					assert.deepEqual(readComputerGrants(egressDirFor(dir, "pi")), []);
+					assert.deepEqual(await bot.approvals.list(bot.root.id), before);
 					assert.match(await toolText(bot.root), /too long.*It was not run; split/);
 				} else {
+					await until(
+						async () => (await bot.approvals.list(bot.root.id)).length === before.length + 1,
+					);
+					assert.equal(readFileSync(target, "utf8"), "original text");
+					assert.deepEqual(readComputerGrants(egressDirFor(dir, "pi")), []);
+					const cards = await bot.approvals.list(bot.root.id);
 					assert.equal(cards.length, before.length + 1);
 					const card = cards.find((card) => !before.some((previous) => previous.id === card.id));
 					assert.equal(card?.kind, "computer");
@@ -337,6 +343,9 @@ test("Computer write and edit cards show the full change and refuse overlong cha
 						assert.match(card.pathPreview, /oldText.*original text/);
 						assert.match(card.pathPreview, /newText/);
 					} else assert.match(card.pathPreview, /Content:\n/);
+					await bot.approvals.cancelFor("pi", bot.root.id);
+					await submission.wait(ctx);
+					assert.equal(readFileSync(target, "utf8"), "original text");
 				}
 			}
 		}
@@ -350,24 +359,27 @@ test("Computer ask persists over restart, Allow grants one matching retry", asyn
 	const dir = temp();
 	const target = path.join(dir, "allowed");
 	const args = { command: `touch ${target}` };
-	let bot = await openFauxBot(dir, { now, responses: responses("bash", args) });
+	let bot = await openFauxBot(dir, {
+		now,
+		responses: [fauxAssistantMessage([fauxToolCall("bash", args)], { stopReason: "toolUse" })],
+	});
 	try {
 		await setPermissions(bot.harness, { computer: "ask" });
-		await say(bot.root);
+		await bot.root.submit({ type: "input", content: "do it" }, ctx);
+		await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
 		assert.equal(existsSync(target), false);
-		assert.match(await toolText(bot.root), /A card is waiting/);
 		const [card] = await bot.approvals.list(bot.root.id);
 		assert.equal(card?.kind, "computer");
+		assert.equal(card?.status, "pending");
 		assert.ok(card);
 		await bot.close();
-		bot = await openFauxBot(dir, { now, responses: responses("bash", args) });
+		bot = await openFauxBot(dir, { now, responses: [fauxAssistantMessage("done")] });
 		assert.equal((await readPermissions(bot.harness)).computer, "ask");
 		const decided = await bot.approvals.decide("pi", bot.root.id, card.id, "allow");
 		assert.equal(decided?.status, "allowed");
-		// The retry may already be running: wait for its stored submission to settle.
-		const page = await entries(bot.root);
-		assert.equal(page.filter((entry) => entry.kind === APPROVAL_RETRY_ENTRY_KIND).length, 1);
 		await bot.root.waitForIdle(ctx);
+		const page = await entries(bot.root);
+		assert.equal(page.filter((entry) => entry.kind === APPROVAL_RETRY_ENTRY_KIND).length, 0);
 		assert.equal(existsSync(target), true);
 		assert.deepEqual(readComputerGrants(egressDirFor(dir, "pi")), []);
 	} finally {
@@ -511,15 +523,22 @@ test("connector modes and nested Computer calls obey owner permissions", async (
 					code: `return await tools.mcp__notes__${tool}(${JSON.stringify(args)})`,
 				}),
 			);
-			await say(bot.root);
-			assert.equal(server.calls.length - before, expected ? 1 : 0, `${mode}/${owner}`);
-			if (expected) assert.deepEqual(await bot.approvals.list(bot.root.id), []);
-			if (mode !== "off" && !expected)
-				assert.ok(
+			const submission = await bot.root.submit({ type: "input", content: "do it" }, ctx);
+			if (mode !== "off" && !expected) {
+				await until(async () =>
 					(await bot.approvals.list(bot.root.id)).some(
 						(card) => card.kind === "tool" && card.method === tool && card.status === "pending",
 					),
 				);
+				assert.equal(server.calls.length - before, 0, `${mode}/${owner}`);
+				await bot.approvals.cancelFor("pi", bot.root.id);
+				await submission.wait(ctx);
+				assert.equal(server.calls.length - before, 0, `${mode}/${owner}`);
+			} else {
+				await submission.wait(ctx);
+				assert.equal(server.calls.length - before, expected ? 1 : 0, `${mode}/${owner}`);
+				if (expected) assert.deepEqual(await bot.approvals.list(bot.root.id), []);
+			}
 		}
 		await setPermissions(bot.harness, { computer: "never" });
 		const target = path.join(dir, "nested");
@@ -553,18 +572,26 @@ test("Computer per-bot floor: an imported bot asks under every global loosening 
 		});
 		// Even a fully loosened global setting (computer allow + allow-all mode) cannot lift the floor.
 		await setPermissions(bot.harness, { mode: "allow-all", computer: "allow" });
-		await say(conversation);
+		const firstSub = await conversation.submit({ type: "input", content: "do it" }, ctx);
+		await until(async () => (await bot.approvals.list(conversation.id)).length === 1);
 		assert.equal(existsSync(target), false, "the floor cards the call");
 		const cards = await bot.approvals.list(conversation.id);
 		assert.equal(cards.length, 1);
 		assert.equal(cards[0]?.kind, "computer");
+		await bot.approvals.cancelFor("imported-helper", conversation.id);
+		await firstSub.wait(ctx);
+		assert.equal(existsSync(target), false, "the floor cards the call");
 
 		// Loosening the GLOBAL settings again changes nothing for this bot (a fresh call, its own card).
 		await setPermissions(bot.harness, { mode: "auto", computer: "allow" });
 		bot.faux.setResponses(responses("bash", { command: `touch ${target}-b` }));
-		await say(conversation);
+		const secondSub = await conversation.submit({ type: "input", content: "do it" }, ctx);
+		await until(async () => (await bot.approvals.list(conversation.id)).length === 2);
 		assert.equal(existsSync(`${target}-b`), false, "still asking");
 		assert.equal((await bot.approvals.list(conversation.id)).length, 2);
+		await bot.approvals.cancelFor("imported-helper", conversation.id);
+		await secondSub.wait(ctx);
+		assert.equal(existsSync(`${target}-b`), false, "still asking");
 
 		// The owner loosening THAT bot in its settings clears the floor — the call runs.
 		await updateBot(bot.harness, "imported-helper", { computer: "allow" });
@@ -610,6 +637,25 @@ test("Computer per-bot floor holds through a room conversation and a job child",
 		// The floor applies in the bot's room conversation, not just its 1:1.
 		const room = await bot.rooms.create({ members: ["pi", "imported-helper"] });
 		await bot.rooms.post(room.id, "@imported-helper do it", "rc-floor");
+		let roomConversation: ConversationId | undefined;
+		await until(
+			async () => {
+				const id = (await readRoom(bot.harness, room.id))?.convs?.["imported-helper"] as unknown as
+					| ConversationId
+					| undefined;
+				if (id === undefined) return false;
+				roomConversation = id;
+				return (await bot.approvals.list(id)).length === 1;
+			},
+			10_000,
+			"the room turn raises a computer card",
+		);
+		assert.ok(roomConversation !== undefined);
+		assert.equal(existsSync(target), false, "the room turn was carded");
+		const roomCards = await bot.approvals.list(roomConversation);
+		assert.equal(roomCards.length, 1);
+		assert.equal(roomCards[0]?.kind, "computer");
+		await bot.approvals.decide("imported-helper", roomConversation, roomCards[0].id, "deny");
 		await until(
 			async () => {
 				const page = await bot.harness.commit(
@@ -628,14 +674,7 @@ test("Computer per-bot floor holds through a room conversation and a job child",
 			10_000,
 			"the room turn ends",
 		);
-		assert.equal(existsSync(target), false, "the room turn was carded");
-		const roomConversation = (await readRoom(bot.harness, room.id))?.convs?.[
-			"imported-helper"
-		] as unknown as ConversationId;
-		assert.ok(roomConversation !== undefined);
-		const roomCards = await bot.approvals.list(roomConversation);
-		assert.equal(roomCards.length, 1);
-		assert.equal(roomCards[0]?.kind, "computer");
+		assert.equal(existsSync(target), false, "the room turn did not run the command");
 
 		// And in a job child conversation bound to the same bot (jobs.ts `configureBotChild`).
 		const childId = await bot.harness.commit(async (tx) => {
@@ -645,11 +684,15 @@ test("Computer per-bot floor holds through a room conversation and a job child",
 		}, ctx);
 		const child = await bot.harness.conversation(childId, ctx);
 		assert.ok(child);
-		await say(child);
+		const childSub = await child.submit({ type: "input", content: "do it" }, ctx);
+		await until(async () => (await bot.approvals.list(childId)).length === 1);
 		assert.equal(existsSync(target), false, "the job child turn was carded");
-		// A job child's card never lands on its own log (jobs.ts: cards fail the job and are cancelled), so the
-		// evidence is the blocked tool result itself.
-		assert.match(await toolText(child), /Computer access needs your approval/);
+		const [childCard] = await bot.approvals.list(childId);
+		assert.equal(childCard?.kind, "computer");
+		await bot.approvals.decide("imported-helper", childId, childCard.id, "deny");
+		await childSub.wait(ctx);
+		assert.equal(existsSync(target), false);
+		assert.match(await toolText(child), /denied computer access/i);
 	} finally {
 		await bot.close();
 		rmSync(dir, { recursive: true, force: true });
@@ -670,15 +713,22 @@ test("Computer effective modes ask unless allow-all bypasses the ask rule", asyn
 		});
 		try {
 			await setPermissions(bot.harness, { mode, computer });
-			await say(bot.root);
-			assert.equal(existsSync(target), runs);
-			const cards = await bot.approvals.list(bot.root.id);
-			assert.equal(cards.length, runs ? 0 : 1);
-			if (!runs) {
+			if (runs) {
+				await say(bot.root);
+				assert.equal(existsSync(target), true);
+				assert.deepEqual(await bot.approvals.list(bot.root.id), []);
+			} else {
+				const submission = await bot.root.submit({ type: "input", content: "do it" }, ctx);
+				await until(async () => (await bot.approvals.list(bot.root.id)).length === 1);
+				assert.equal(existsSync(target), false);
+				const cards = await bot.approvals.list(bot.root.id);
+				assert.equal(cards.length, 1);
 				assert.equal(cards[0]?.kind, "computer");
 				const card = cards[0];
 				assert.ok(card);
 				await bot.approvals.decide("pi", bot.root.id, card.id, "deny");
+				await submission.wait(ctx);
+				assert.equal(existsSync(target), false);
 				assert.equal((await bot.approvals.get(bot.root.id, card.id))?.status, "denied");
 				assert.deepEqual(readComputerGrants(egressDirFor(dir, "pi")), []);
 				assert.equal(

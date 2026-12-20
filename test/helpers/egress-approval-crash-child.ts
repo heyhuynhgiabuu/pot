@@ -21,7 +21,6 @@ import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { botForConversation, createBot } from "../../src/core/bots.ts";
-import { setPermissions } from "../../src/core/permissions-store.ts";
 import { SkillProposalDoc } from "../../src/core/skills.ts";
 import { egressDirFor } from "../../src/sandbox/egress.ts";
 import { crashAfterCommit, documentChange } from "./crash-at-commit.ts";
@@ -172,9 +171,26 @@ if (mode === "skill") {
 	await worker.waitForIdle(ctx);
 	conversation = Number(worker.id);
 	slug = "worker";
+} else if (mode === "computer") {
+	// Raise a non-parked computer card directly (like `skill` mode above) to exercise the grant-file crash recovery path.
+	const record = await botForConversation(bot.harness, bot.root.id);
+	assert.ok(record, "primary bot record missing");
+	const raised = await bot.approvals.raiseTool({
+		bot: record,
+		conversationId: bot.root.id,
+		task: 1,
+		callId: "call-computer",
+		server: "computer",
+		tool: "bash",
+		argsText: "touch allowed.txt",
+		argsHash: "hash-touch-allowed",
+		kind: "computer",
+	});
+	assert.equal(raised.kind, "raised", "the computer card was not raised");
+	conversation = Number(bot.root.id);
+	slug = "pi";
 } else {
-	if (mode === "computer") await setPermissions(bot.harness, { computer: "ask" });
-	else logAttempt("pi");
+	logAttempt("pi");
 	const said = await bot.root.submit({ type: "input", content: "send it" }, ctx);
 	assert.equal((await said.wait(ctx)).status, "done");
 	conversation = Number(bot.root.id);

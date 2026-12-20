@@ -516,29 +516,29 @@ throw new Error("unknown tool");
 		assert.equal(server.requests.filter((r) => r.method === "GET").length, 3);
 		assert.equal(server.requests[0]?.headers.authorization, `Bearer ${token}`);
 
-		// 2. Write tool blocked by beforeTool gate -> Approval.kind: "tool" -> Allow lets POST through
+		// 2. Write tool parks at beforeTool gate -> Approval.kind: "tool" -> Allow wakes in-place and lets POST through
 		const writeCode = `return await tools.${noteTool}({ orderId: "123", note: "Paid" });`;
-		faux.setResponses([
-			fauxAssistantMessage([fauxToolCall("codemode", { code: writeCode })], {
-				stopReason: "toolUse",
-			}),
-			fauxAssistantMessage("Waiting for approval."),
-		]);
-		await (
-			await conversation.submit({ type: "input", content: "Add note Paid to order 123" }, ctx)
-		).wait(ctx);
-		assert.equal(server.requests.filter((r) => r.method === "POST").length, 0);
-		const pending = (await bot.approvals.list(conversation.id)).find((c) => c.status === "pending");
-		assert.ok(pending && pending.kind === "tool");
-
 		faux.setResponses([
 			fauxAssistantMessage([fauxToolCall("codemode", { code: writeCode })], {
 				stopReason: "toolUse",
 			}),
 			fauxAssistantMessage("Note added."),
 		]);
+		const writeSub = await conversation.submit(
+			{ type: "input", content: "Add note Paid to order 123" },
+			ctx,
+		);
+		let pending: Awaited<ReturnType<typeof bot.approvals.list>>[number] | undefined;
+		for (let i = 0; i < 100 && !pending; i += 1) {
+			pending = (await bot.approvals.list(conversation.id)).find((c) => c.status === "pending");
+			if (!pending) await new Promise((r) => setTimeout(r, 10));
+		}
+		assert.ok(pending && pending.kind === "tool");
+		assert.equal(server.requests.filter((r) => r.method === "POST").length, 0);
+
 		const decided = await bot.approvals.decide(member.slug, conversation.id, pending.id, "allow");
 		assert.equal(decided?.status, "allowed");
+		await writeSub.wait(ctx);
 		await conversation.waitForIdle(ctx);
 		const posts = server.requests.filter((r) => r.method === "POST");
 		assert.equal(posts.length, 1);

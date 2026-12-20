@@ -1453,11 +1453,15 @@ for (const floor of ["ask", "never"] as const)
 			);
 			const [job] = await f.bot().jobs.ops.list(f.bot().root.id);
 			const child = await f.bot().harness.conversation(job.conversation as ConversationId, ctx);
-			assert.ok(
-				(await child?.entries({}, 100, undefined, ctx))?.items.some((entry) =>
-					entry.model?.some((message) => message.role === "toolResult" && message.isError),
-				),
-			);
+			if (floor === "ask") {
+				assert.equal(job.status, "needs-you");
+			} else {
+				assert.ok(
+					(await child?.entries({}, 100, undefined, ctx))?.items.some((entry) =>
+						entry.model?.some((message) => message.role === "toolResult" && message.isError),
+					),
+				);
+			}
 			assert.equal(
 				(await f.bot().approvals.list(job.conversation as ConversationId)).length,
 				floor === "ask" ? 1 : 0,

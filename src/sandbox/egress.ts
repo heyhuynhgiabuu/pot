@@ -26,11 +26,15 @@
 // A lost add means the request is refused and asks again; a lost removal means a revoked or consumed grant may survive
 // until its TTL. docs/m3-design.md "M3b, built so far" records it.
 
+import { randomBytes } from "node:crypto";
 import {
 	appendFileSync,
 	chmodSync,
+	closeSync,
 	existsSync,
+	fsyncSync,
 	mkdirSync,
+	openSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
@@ -54,6 +58,21 @@ export type BlockedAttempt = {
 	host: string;
 	/** Path and query, shortened (see `pathPreview`). */
 	path: string;
+	/** Originating bash tool run id (`t<taskId>-<callId>`) for per-run attribution. */
+	runId?: string;
+	/** Originating durable tool task id. */
+	taskId?: number;
+	/** Originating conversation id. */
+	conversationId?: number;
+};
+
+/** Currently executing bash run metadata written by pi-bot and read by the launcher for per-run attribution. */
+export type ActiveRun = {
+	runId: string;
+	taskId: number;
+	conversationId: number;
+	at: number;
+	pid?: number;
 };
 
 /** One permission to send: exactly one matching request, until `expiresAt`. */
@@ -127,15 +146,225 @@ export function ensureEgressDir(dir: string): string {
 
 const blockedPath = (dir: string) => path.join(dir, "blocked.jsonl");
 const grantsPath = (dir: string) => path.join(dir, "grants.json");
+const grantsLockPath = (dir: string) => path.join(dir, "grants.lock");
+const activeRunPath = (dir: string) => path.join(dir, "active-run.json");
+const LOCK_STALE_MS = 10_000;
+const LOCK_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sanitizeRunId(runId: string): string {
+	return runId.replace(/[^A-Za-z0-9._-]/g, "_");
+}
+
+function blockedPathForRun(dir: string, runId: string): string {
+	return path.join(dir, `blocked.${sanitizeRunId(runId)}.jsonl`);
+}
+
+function isPidAlive(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+/** Flush directory metadata after an atomic rename so the directory entry is durable on crash. */
+export function flushDir(dir: string): void {
+	let fd: number | undefined;
+	try {
+		fd = openSync(dir, "r");
+		fsyncSync(fd);
+	} catch {
+		// Some filesystems disallow fsync on directory fds; ignore benign platform errors.
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				// ignore
+			}
+		}
+	}
+}
+
+/**
+ * Synchronous cross-process exclusive file lock (`O_CREAT | O_EXCL` + `Atomics.wait` backoff + stale-lock recovery).
+ * Serializes `grants.json` read-modify-write between pi-bot and sandbox launcher processes.
+ */
+export function withFileLock<T>(lockPath: string, fn: () => T, timeoutMs = 5_000): T {
+	ensureEgressDir(path.dirname(lockPath));
+	const deadline = Date.now() + timeoutMs;
+	const reclaimLockPath = `${lockPath}.reclaim`;
+	for (;;) {
+		const token = randomBytes(8).toString("hex");
+		try {
+			const fd = openSync(lockPath, "wx", 0o600);
+			try {
+				writeFileSync(
+					fd,
+					`${JSON.stringify({ pid: process.pid, token, at: Date.now() })}\n`,
+					"utf8",
+				);
+				fsyncSync(fd);
+			} finally {
+				closeSync(fd);
+			}
+			try {
+				return fn();
+			} finally {
+				try {
+					const parsed = JSON.parse(readFileSync(lockPath, "utf8")) as { token?: unknown };
+					if (parsed.token === token) rmSync(lockPath, { force: true });
+				} catch {
+					// Lock was already removed or replaced; do not unlink another holder's lock.
+				}
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			// Recover stale lock safely under a dedicated O_EXCL reclaim guard, re-verifying the stale token/mtime
+			// before unlinking so two racing waiters can never delete a fresh live lock acquired by a third holder.
+			let st: ReturnType<typeof statSync>;
+			try {
+				st = statSync(lockPath);
+			} catch {
+				// Lock disappeared between EEXIST and stat: retry immediately.
+				continue;
+			}
+			const age = Date.now() - st.mtimeMs;
+			let deadHolder = false;
+			let observedToken: string | undefined;
+			try {
+				const parsed = JSON.parse(readFileSync(lockPath, "utf8")) as {
+					pid?: unknown;
+					token?: unknown;
+				};
+				if (typeof parsed.token === "string") observedToken = parsed.token;
+				if (typeof parsed.pid === "number" && !isPidAlive(parsed.pid)) deadHolder = true;
+			} catch {
+				// Lock file may still be mid-write; rely on age.
+			}
+			if (deadHolder || age > LOCK_STALE_MS) {
+				try {
+					const rfd = openSync(reclaimLockPath, "wx", 0o600);
+					closeSync(rfd);
+					try {
+						const st2 = statSync(lockPath);
+						let sameLock = st2.mtimeMs === st.mtimeMs && st2.ino === st.ino;
+						if (observedToken !== undefined) {
+							try {
+								const parsed2 = JSON.parse(readFileSync(lockPath, "utf8")) as {
+									token?: unknown;
+								};
+								sameLock = parsed2.token === observedToken;
+							} catch {
+								sameLock = false;
+							}
+						}
+						if (sameLock) rmSync(lockPath, { force: true });
+					} catch {
+						// Lock disappeared before verification.
+					} finally {
+						rmSync(reclaimLockPath, { force: true });
+					}
+				} catch {
+					// Another waiter holds reclaimLockPath; clear it only if orphaned (> 5s old).
+					try {
+						if (Date.now() - statSync(reclaimLockPath).mtimeMs > 5_000) {
+							rmSync(reclaimLockPath, { force: true });
+						}
+					} catch {
+						// ignore
+					}
+					if (Date.now() >= deadline) {
+						throw new Error(`timed out acquiring file lock ${lockPath}`);
+					}
+					Atomics.wait(LOCK_WAIT_BUF, 0, 0, 10);
+				}
+				continue;
+			}
+			if (Date.now() >= deadline) {
+				throw new Error(`timed out acquiring file lock ${lockPath}`);
+			}
+			Atomics.wait(LOCK_WAIT_BUF, 0, 0, 10);
+		}
+	}
+}
+
+function readActiveRuns(dir: string): ActiveRun[] {
+	try {
+		const raw = readFileSync(activeRunPath(dir), "utf8");
+		const parsed = JSON.parse(raw) as Partial<ActiveRun> & { runs?: unknown };
+		const entries = Array.isArray(parsed.runs) ? parsed.runs : [parsed];
+		const out: ActiveRun[] = [];
+		for (const item of entries) {
+			if (typeof item !== "object" || item === null) continue;
+			const candidate = item as Partial<ActiveRun>;
+			if (
+				typeof candidate.runId === "string" &&
+				candidate.runId !== "" &&
+				typeof candidate.taskId === "number" &&
+				typeof candidate.conversationId === "number" &&
+				typeof candidate.at === "number"
+			) {
+				if (typeof candidate.pid === "number" && !isPidAlive(candidate.pid)) continue;
+				out.push({
+					runId: candidate.runId,
+					taskId: candidate.taskId,
+					conversationId: candidate.conversationId,
+					at: candidate.at,
+					...(typeof candidate.pid === "number" ? { pid: candidate.pid } : {}),
+				});
+			}
+		}
+		return out;
+	} catch {
+		return [];
+	}
+}
+
+/** Record an active bash run so the launcher stamps blocked attempts only when uniquely attributable. */
+export function setActiveRun(dir: string, run: ActiveRun): void {
+	try {
+		ensureEgressDir(dir);
+		withFileLock(`${activeRunPath(dir)}.lock`, () => {
+			const runs = readActiveRuns(dir).filter((item) => item.runId !== run.runId);
+			runs.push({ ...run, pid: run.pid ?? process.pid });
+			writeAtomic(activeRunPath(dir), `${JSON.stringify({ runs })}\n`);
+		});
+	} catch {
+		// Best-effort attribution marker; never break tool execution.
+	}
+}
+
+/** Read the uniquely active bash run marker, or undefined when zero or multiple runs overlap. */
+export function readActiveRun(dir: string): ActiveRun | undefined {
+	const runs = readActiveRuns(dir);
+	return runs.length === 1 ? runs[0] : undefined;
+}
+
+/** Remove `runId` from the active bash run marker set. */
+export function clearActiveRun(dir: string, runId: string): void {
+	try {
+		if (!existsSync(activeRunPath(dir))) return;
+		withFileLock(`${activeRunPath(dir)}.lock`, () => {
+			const runs = readActiveRuns(dir).filter((item) => item.runId !== runId);
+			if (runs.length === 0) rmSync(activeRunPath(dir), { force: true });
+			else writeAtomic(activeRunPath(dir), `${JSON.stringify({ runs })}\n`);
+		});
+	} catch {
+		// ignore
+	}
+}
 
 /** Append one refused attempt (the launcher). Never throws at the caller: a full disk must not break a request. */
 export function logBlocked(dir: string, attempt: BlockedAttempt): void {
 	try {
 		ensureEgressDir(dir);
-		const file = blockedPath(dir);
+		const file = attempt.runId ? blockedPathForRun(dir, attempt.runId) : blockedPath(dir);
 		// A guest stuck in a retry loop could append forever; keep the newest MAX_BLOCKED_LINES lines.
 		if (existsSync(file) && statSync(file).size > 64 * 1024) {
-			const kept = readBlocked(dir).slice(-MAX_BLOCKED_LINES);
+			const kept = parseBlocked(readFileSync(file, "utf8")).slice(-MAX_BLOCKED_LINES);
 			writeAtomic(file, kept.map((line) => `${JSON.stringify(line)}\n`).join(""));
 		}
 		appendFileSync(file, `${JSON.stringify(attempt)}\n`, { mode: 0o600 });
@@ -157,7 +386,17 @@ function parseBlocked(raw: string): BlockedAttempt[] {
 				typeof value.path === "string" &&
 				typeof value.at === "number"
 			) {
-				out.push({ at: value.at, method: value.method, host: value.host, path: value.path });
+				out.push({
+					at: value.at,
+					method: value.method,
+					host: value.host,
+					path: value.path,
+					...(typeof value.runId === "string" ? { runId: value.runId } : {}),
+					...(typeof value.taskId === "number" ? { taskId: value.taskId } : {}),
+					...(typeof value.conversationId === "number"
+						? { conversationId: value.conversationId }
+						: {}),
+				});
 			}
 		} catch {
 			// A half-written line (the launcher appends one buffer at a time): skip it.
@@ -166,8 +405,24 @@ function parseBlocked(raw: string): BlockedAttempt[] {
 	return out;
 }
 
-/** Every refused attempt recorded and not yet taken, oldest first (a look; pi-bot uses `takeBlocked`). */
-export function readBlocked(dir: string): BlockedAttempt[] {
+/** Every refused attempt recorded and not yet taken, oldest first (optionally filtered to one `runId`). */
+export function readBlocked(dir: string, runId?: string): BlockedAttempt[] {
+	if (runId !== undefined) {
+		const out: BlockedAttempt[] = [];
+		try {
+			out.push(...parseBlocked(readFileSync(blockedPathForRun(dir, runId), "utf8")));
+		} catch {
+			// no per-run file yet
+		}
+		try {
+			for (const attempt of parseBlocked(readFileSync(blockedPath(dir), "utf8"))) {
+				if (attempt.runId === runId) out.push(attempt);
+			}
+		} catch {
+			// no legacy file
+		}
+		return out;
+	}
 	try {
 		return parseBlocked(readFileSync(blockedPath(dir), "utf8"));
 	} catch {
@@ -188,41 +443,103 @@ let takeCounter = 0;
 
 /**
  * Take the log atomically: it is renamed to a private name and then read, so a line the launcher appends meanwhile
- * lands in a fresh `blocked.jsonl` for the next take, never in a file being deleted. Files a crashed earlier take left
- * behind (`blocked.jsonl.taken-*`, not changed for a minute, by ctime: a rename updates it, mtime would not, so a live take is not stolen) are recovered with it.
+ * lands in a fresh log file for the next take, never in a file being deleted. When `scope.runId` is given, only that
+ * run's `blocked.<runId>.jsonl` (plus matching/unattributed legacy lines) is claimed so concurrent runs never hijack
+ * each other's approvals.
  */
-export function takeBlocked(dir: string): TakenBlocked {
-	const taken: string[] = [];
-	const mine = `${blockedPath(dir)}.taken-${process.pid}-${++takeCounter}`;
-	try {
-		renameSync(blockedPath(dir), mine);
-		taken.push(mine);
-	} catch {
-		// No log: nothing to take.
+export function takeBlocked(dir: string, scope?: { runId?: string }): TakenBlocked {
+	const taken: { file: string; target: string }[] = [];
+	const claimFile = (target: string) => {
+		const base = path.basename(target);
+		const mine = `${target}.taken-${process.pid}-${++takeCounter}`;
+		try {
+			renameSync(target, mine);
+			taken.push({ file: mine, target });
+		} catch {
+			// No log: nothing to take.
+		}
+		try {
+			for (const name of readdirSync(dir)) {
+				if (!name.startsWith(`${base}.taken-`)) continue;
+				const file = path.join(dir, name);
+				if (file === mine || Date.now() - statSync(file).ctimeMs < 60_000) continue;
+				const claimed = `${file}.r${process.pid}-${++takeCounter}`;
+				renameSync(file, claimed);
+				taken.push({ file: claimed, target });
+			}
+		} catch {
+			// A missing directory or a race with another taker: nothing more to recover now.
+		}
+	};
+
+	if (scope?.runId) {
+		claimFile(blockedPathForRun(dir, scope.runId));
+		// Also drain legacy `blocked.jsonl` for unattributed lines (backward compatibility with older callers/tests).
+		claimFile(blockedPath(dir));
+	} else {
+		claimFile(blockedPath(dir));
 	}
+	// Best-effort sweep of orphaned per-run blocked/taken files older than 1 hour from crashed bash calls.
+	// Never unlink files just claimed into `taken`, and check both mtime and ctime since `renameSync` preserves mtime.
 	try {
+		const claimedPaths = new Set(taken.map((entry) => entry.file));
+		const orphanCutoff = Date.now() - 3_600_000;
 		for (const name of readdirSync(dir)) {
-			if (!name.startsWith("blocked.jsonl.taken-")) continue;
-			const file = path.join(dir, name);
-			if (file === mine || Date.now() - statSync(file).ctimeMs < 60_000) continue;
-			const claimed = `${file}.r${process.pid}-${++takeCounter}`;
-			renameSync(file, claimed);
-			taken.push(claimed);
+			if (
+				name !== "blocked.jsonl" &&
+				((name.startsWith("blocked.") && name.endsWith(".jsonl")) ||
+					(name.startsWith("blocked") && name.includes(".taken-")))
+			) {
+				const orphanPath = path.join(dir, name);
+				if (claimedPaths.has(orphanPath)) continue;
+				const st = statSync(orphanPath);
+				if (Math.max(st.mtimeMs, st.ctimeMs) < orphanCutoff) {
+					rmSync(orphanPath, { force: true });
+				}
+			}
 		}
 	} catch {
-		// A missing directory or a race with another taker: nothing more to recover now.
+		// Best-effort cleanup only.
 	}
-	const raw = taken.map((file) => readFileSync(file, "utf8")).join("");
+
+	const kept: BlockedAttempt[] = [];
+	const restoredOther: BlockedAttempt[] = [];
+	const rawByTarget = new Map<string, string>();
+	for (const entry of taken) {
+		const text = readFileSync(entry.file, "utf8");
+		const parsed = parseBlocked(text);
+		if (scope?.runId && entry.target === blockedPath(dir)) {
+			for (const attempt of parsed) {
+				if (attempt.runId === undefined || attempt.runId === scope.runId) kept.push(attempt);
+				else restoredOther.push(attempt);
+			}
+		} else {
+			kept.push(...parsed);
+			rawByTarget.set(entry.target, (rawByTarget.get(entry.target) ?? "") + text);
+		}
+	}
+	// Put back any legacy lines that belonged to a different runId so we never steal them.
+	for (const other of restoredOther) {
+		logBlocked(dir, other);
+	}
 	return {
-		attempts: parseBlocked(raw),
+		attempts: kept,
 		done: () => {
-			for (const file of taken) rmSync(file, { force: true });
+			for (const entry of taken) rmSync(entry.file, { force: true });
 		},
 		restore: () => {
 			try {
 				ensureEgressDir(dir);
-				appendFileSync(blockedPath(dir), raw, { mode: 0o600 });
-				for (const file of taken) rmSync(file, { force: true });
+				if (scope?.runId) {
+					const restoreTarget = blockedPathForRun(dir, scope.runId);
+					const serialized = kept.map((a) => `${JSON.stringify(a)}\n`).join("");
+					if (serialized) appendFileSync(restoreTarget, serialized, { mode: 0o600 });
+				} else {
+					for (const [target, raw] of rawByTarget) {
+						if (raw) appendFileSync(target, raw, { mode: 0o600 });
+					}
+				}
+				for (const entry of taken) rmSync(entry.file, { force: true });
 			} catch {
 				// The taken files stay on disk and the next take recovers them after a minute.
 			}
@@ -230,9 +547,18 @@ export function takeBlocked(dir: string): TakenBlocked {
 	};
 }
 
-/** Remove the blocked log (idempotent). Tests and bot deletion; pi-bot's cards go through `takeBlocked`. */
+/** Remove all blocked logs (idempotent). Tests and bot deletion; pi-bot's cards go through `takeBlocked`. */
 export function clearBlocked(dir: string): void {
 	rmSync(blockedPath(dir), { force: true });
+	try {
+		for (const name of readdirSync(dir)) {
+			if (name.startsWith("blocked.") && (name.endsWith(".jsonl") || name.includes(".taken-"))) {
+				rmSync(path.join(dir, name), { force: true });
+			}
+		}
+	} catch {
+		// Directory may not exist.
+	}
 }
 
 /** The grants still in the file (expired ones included: `takeGrant` prunes them). */
@@ -260,15 +586,20 @@ export function readGrants(dir: string): Grant[] {
 	}
 }
 
-/** Add one grant (pi-bot, when the user allows). Writes only when the file changes. Returns the grants afterwards. */
+/** Add one grant (pi-bot, when the user allows). Serialized across processes with `grants.lock`. */
 export function addGrant(dir: string, grant: Grant): Grant[] {
 	ensureEgressDir(dir);
-	const before = readGrants(dir);
-	if (before.some((existing) => JSON.stringify(existing) === JSON.stringify(grant))) return before; // already there
-	const grants = before.filter((existing) => !isCardGrant(existing, grant.id, grant.conversation));
-	grants.push(grant);
-	writeGrants(dir, grants);
-	return grants;
+	return withFileLock(grantsLockPath(dir), () => {
+		const before = readGrants(dir);
+		if (before.some((existing) => JSON.stringify(existing) === JSON.stringify(grant)))
+			return before; // already there
+		const grants = before.filter(
+			(existing) => !isCardGrant(existing, grant.id, grant.conversation),
+		);
+		grants.push(grant);
+		writeGrants(dir, grants);
+		return grants;
+	});
 }
 
 /** Remove a bot's whole channel directory (bot deletion): its blocked log and every grant it still has. */
@@ -278,10 +609,24 @@ export function removeEgressDir(dataDir: string, botId: string): void {
 
 /** Drop every grant of card `id` of `conversation` (a denial, a cancellation, or a decided-then-cancelled card). */
 export function removeGrantsOf(dir: string, conversation: number, id: string): Grant[] {
-	const before = readGrants(dir);
-	const grants = before.filter((grant) => !isCardGrant(grant, id, conversation));
-	if (grants.length !== before.length) writeGrants(dir, grants); // nothing to drop: no write
-	return grants;
+	return removeGrantsOfBatch(dir, conversation, [id]);
+}
+
+/** Drop every grant matching any of `ids` in `conversation` under a single lock acquisition. */
+export function removeGrantsOfBatch(
+	dir: string,
+	conversation: number,
+	ids: readonly string[],
+): Grant[] {
+	if (ids.length === 0 || !existsSync(grantsPath(dir))) return [];
+	return withFileLock(grantsLockPath(dir), () => {
+		const before = readGrants(dir);
+		const grants = before.filter(
+			(grant) => !ids.some((id) => isCardGrant(grant, id, conversation)),
+		);
+		if (grants.length !== before.length) writeGrants(dir, grants); // nothing to drop: no write
+		return grants;
+	});
 }
 
 /**
@@ -297,22 +642,25 @@ export function takeGrant(
 	path: string,
 	now: number,
 ): Grant | undefined {
-	const grants = readGrants(dir);
-	const live = grants.filter((grant) => grant.expiresAt > now);
-	const wanted = normalizeHost(host);
-	const at = live.findIndex(
-		(grant) =>
-			normalizeHost(grant.host) === wanted &&
-			grant.method.toUpperCase() === method.toUpperCase() &&
-			grant.path === path,
-	);
-	if (at < 0) {
-		if (live.length !== grants.length) writeGrants(dir, live); // prune only
-		return undefined;
-	}
-	const [taken] = live.splice(at, 1);
-	writeGrants(dir, live);
-	return taken;
+	if (!existsSync(grantsPath(dir))) return undefined;
+	return withFileLock(grantsLockPath(dir), () => {
+		const grants = readGrants(dir);
+		const live = grants.filter((grant) => grant.expiresAt > now);
+		const wanted = normalizeHost(host);
+		const at = live.findIndex(
+			(grant) =>
+				normalizeHost(grant.host) === wanted &&
+				grant.method.toUpperCase() === method.toUpperCase() &&
+				grant.path === path,
+		);
+		if (at < 0) {
+			if (live.length !== grants.length) writeGrants(dir, live); // prune only
+			return undefined;
+		}
+		const [taken] = live.splice(at, 1);
+		writeGrants(dir, live);
+		return taken;
+	});
 }
 
 /** Normalize a host for comparison: lower case, one trailing dot dropped. */
@@ -330,11 +678,18 @@ function writeGrants(dir: string, grants: readonly Grant[]): void {
 	writeAtomic(file, `${JSON.stringify({ grants: [...grants] } satisfies GrantsFile)}\n`);
 }
 
-/** Replace `file` in one step (`<file>.tmp-<pid>` then rename), so a concurrent reader sees old or new, never half. */
+/** Replace `file` in one crash-safe step (unique temp file, fsync, rename, fsync parent dir). */
 function writeAtomic(file: string, text: string): void {
-	const tmp = `${file}.tmp-${process.pid}`;
-	writeFileSync(tmp, text, { mode: 0o600 });
+	const tmp = `${file}.tmp.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}`;
+	const fd = openSync(tmp, "wx", 0o600);
+	try {
+		writeFileSync(fd, text, "utf8");
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
+	}
 	renameSync(tmp, file);
+	flushDir(path.dirname(file));
 }
 
 /**
@@ -375,6 +730,8 @@ export type EgressGateOptions = {
 	allowed: HostAllowed;
 	/** The clock (epoch ms) for the log line and grant expiry; default `Date.now`. */
 	now?: () => number;
+	/** Optional fixed run id (overrides `active-run.json` for deterministic attribution in tests/workers). */
+	runId?: string;
 };
 
 /**
@@ -398,11 +755,17 @@ export function createEgressGate(
 		const host = url.hostname;
 		if (!options.allowed(host)) return undefined;
 		if (isReadMethod(request.method)) return undefined;
-		const attempt = {
+		const activeRuns = options.runId ? undefined : readActiveRuns(options.dir);
+		const active = activeRuns && activeRuns.length === 1 ? activeRuns[0] : undefined;
+		const runId = options.runId ?? (activeRuns && activeRuns.length > 1 ? "" : active?.runId);
+		const attempt: BlockedAttempt = {
 			method: request.method.toUpperCase(),
 			host,
 			path: pathPreview(`${url.pathname}${url.search}`),
 			at: now(),
+			...(runId !== undefined ? { runId } : {}),
+			...(active?.taskId !== undefined ? { taskId: active.taskId } : {}),
+			...(active?.conversationId !== undefined ? { conversationId: active.conversationId } : {}),
 		};
 		if (egressVerdict(options.dir, attempt, attempt.at) === "grant") return undefined;
 		logBlocked(options.dir, attempt);

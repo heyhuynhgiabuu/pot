@@ -655,6 +655,10 @@ test("the entry-kind closed set covers every kind the sources write, and nothing
 		"pibot.job-run",
 		"pibot.room-run",
 		// Document kinds (defineDoc/defineDocFamily), never transcript entries.
+		"pibot.denial-breaker",
+		"pibot.memory-taint",
+		"pibot.memory-quarantine",
+		"pibot.memory-quarantine-index",
 		"pibot.app-proposal",
 		"pibot.approval-index",
 		"pibot.ask-queue",

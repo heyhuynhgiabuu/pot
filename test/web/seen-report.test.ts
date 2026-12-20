@@ -9,14 +9,16 @@ import {
 	settleSeenReport,
 } from "../../web/src/seen-report.ts";
 
-const base: SeenState = { target: "scout", newest: 12, visible: true, reported: 0 };
+const base: SeenState = { target: "scout", newest: 12, visible: true, focused: true, reported: 0 };
 
-test("reports the newest entry of the open chat while the page is visible", () => {
+test("reports the newest entry of the open chat while the page is visible and focused", () => {
 	assert.equal(seenToReport(base), 12);
 });
 
-test("nothing while the page is hidden, or when no chat is open", () => {
+test("nothing while the page is hidden, unfocused, or when no chat is open", () => {
 	assert.equal(seenToReport({ ...base, visible: false }), undefined);
+	assert.equal(seenToReport({ ...base, focused: false }), undefined);
+	assert.equal(seenToReport({ ...base, visible: true, focused: false }), undefined);
 	assert.equal(seenToReport({ ...base, target: undefined }), undefined);
 });
 

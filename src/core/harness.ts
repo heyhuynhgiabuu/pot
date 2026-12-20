@@ -48,7 +48,11 @@ import { Identity } from "./identity.ts";
 import { createJobs, type Jobs } from "./jobs.ts";
 import { Lead } from "./lead.ts";
 import type { LibraryRoots } from "./library.ts";
-import { Memory } from "./memory.ts";
+import {
+	approveQuarantinedMemory,
+	createMemoryExtension,
+	rejectQuarantinedMemory,
+} from "./memory.ts";
 import type { ModelChoice } from "./models.ts";
 import { pickModel } from "./models.ts";
 import { createNativeSearch } from "./native-search.ts";
@@ -388,7 +392,8 @@ export async function openBotHarness(options: {
 	install(Identity); // before Lead/Memory/Team: the bot's name leads the system prompt sections
 	install(Responsibility);
 	install(Lead); // primary bot only: built-in lead guidance, before memory/team (instructions render last)
-	install(Memory);
+	let openedHarness: HarnessType | undefined;
+	install(createMemoryExtension({ approvals: () => approvals, harness: () => openedHarness }));
 	// ── M1 EXTENSION POINT ────────────────────────────────────────────────────────────────────────────────
 	// Team (M1c, async asks A1): the `ask_bot` tool, the `pibot.ask-reply-deliver` task and the `afterRun` hook that
 	// asks for it; they need the bot registry, which `ensurePrimaryBot` below fills before resume().
@@ -736,6 +741,24 @@ export async function openBotHarness(options: {
 		throw error;
 	}
 	routines.attach(harness, connectors);
+	openedHarness = harness;
+	approvals.onAllowMemory(async (approval) => {
+		const res = await approveQuarantinedMemory(
+			harness,
+			approval.conversation as unknown as ConversationId,
+			approval.argsHash,
+			(options.now ?? Date.now)(),
+		);
+		if (!res.ok) throw new Error(res.message);
+	});
+	approvals.onDenyMemory(async (approval) => {
+		await rejectQuarantinedMemory(
+			harness,
+			approval.conversation as unknown as ConversationId,
+			approval.argsHash,
+			(options.now ?? Date.now)(),
+		);
+	});
 	jobs.attach(harness);
 	team.attach(harness);
 	approvals.attach(harness);

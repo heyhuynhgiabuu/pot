@@ -47,6 +47,7 @@ import { addGrant, egressDirFor, readGrants } from "../src/sandbox/egress.ts";
 import { startFakeMcpServer } from "./helpers/fake-mcp-server.ts";
 import { FakeTimers } from "./helpers/fake-timers.ts";
 import { FAUX_MODEL_ID, FAUX_PROVIDER, openFauxBot } from "./helpers/faux-bot.ts";
+import { until } from "./web/helpers.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const PUBLIC_DNS: DnsResolver = async () => [{ address: "93.184.216.34", family: 4 }];
@@ -229,6 +230,11 @@ test("cards raised while the run's only input is an ask entry carry askRequest, 
 		const askOne = async (question: string): Promise<Readonly<Approval>> => {
 			const before = (await cards()).length;
 			await (await bot.root.submit({ type: "input", content: `ask: ${question}` }, ctx)).wait(ctx);
+			await until(async () => (await cards()).length === before + 1);
+			const card = mustCard((await cards()).at(-1), `card of ${question}`);
+			if (card.kind === "tool" || card.kind === "computer") {
+				await bot.approvals.decide("worker", worker.id, card.id, "deny");
+			}
 			await worker.waitForIdle(ctx);
 			await bot.root.waitForIdle(ctx);
 			const all = await cards();
@@ -365,7 +371,7 @@ test("a card raised in an approve: retry run inherits askRequest, askerConversat
 			slug: "worker",
 			role: "Worker.",
 		});
-		await setPermissions(bot.harness, { computer: "ask" });
+		await setPermissions(bot.harness, { computer: "allow" });
 
 		let retryStage = 0;
 		const step: FauxResponseStep = (context) => {
@@ -375,26 +381,28 @@ test("a card raised in an approve: retry run inherits askRequest, askerConversat
 			// gated call, which must raise card a2 with the inherited tags.
 			if (text.includes("The user allowed exactly one")) {
 				retryStage = 1;
-				return call("write", { path: "one.txt", content: "1" });
+				return call("bash", { command: "curl -X POST http://site.test/one" });
 			}
 			if (last?.role === "toolResult") {
 				if (retryStage === 1) {
 					retryStage = 2;
-					return call("write", { path: "two.txt", content: "2" });
+					logEgressAttempts(dir, "worker", [{ method: "POST", path: "/two" }], timers.now);
+					return call("bash", { command: "curl -X POST http://site.test/two" });
 				}
 				return fauxAssistantMessage("need ok");
 			}
 			if (text.startsWith("ask: ")) {
-				return call("ask_bot", { bot: "worker", question: "write two files" });
+				return call("ask_bot", { bot: "worker", question: "send two requests" });
 			}
-			if (text.includes("[from bot pi] write two files")) {
-				return call("write", { path: "one.txt", content: "1" });
+			if (text.includes("[from bot pi] send two requests")) {
+				logEgressAttempts(dir, "worker", [{ method: "POST", path: "/one" }], timers.now);
+				return call("bash", { command: "curl -X POST http://site.test/one" });
 			}
 			return fauxAssistantMessage("ok");
 		};
 		bot.faux.setResponses(Array.from({ length: 40 }, () => step));
 
-		await (await bot.root.submit({ type: "input", content: "ask: write two files" }, ctx)).wait(
+		await (await bot.root.submit({ type: "input", content: "ask: send two requests" }, ctx)).wait(
 			ctx,
 		);
 		await worker.waitForIdle(ctx);
@@ -416,7 +424,7 @@ test("a card raised in an approve: retry run inherits askRequest, askerConversat
 		const cards = await bot.approvals.list(worker.id);
 		assert.equal(cards.length, 2);
 		const retryCard = mustCard(cards[1], "retry card");
-		assert.equal(retryCard.kind, "computer");
+		assert.equal(retryCard.kind, "egress");
 		assert.equal(retryCard.askRequest, firstCard.askRequest);
 		assert.equal(retryCard.askerConversation, firstCard.askerConversation);
 		assert.equal(retryCard.chain, firstCard.chain);
@@ -522,10 +530,9 @@ test("cancelForAsk cancels exactly the pending cards tagged with the ask and ret
 			call("codemode", {
 				code: 'return await tools.mcp__notes__append_note({ key: "k", text: "1" })',
 			}),
-			fauxAssistantMessage("wait"),
 		]);
 		await bot.approvals.decide("worker", worker.id, ask1EgressAllowed.id, "allow");
-		await worker.waitForIdle(ctx);
+		await until(async () => (await bot.approvals.list(worker.id)).at(-1)?.kind === "tool");
 		const ask1ToolAllowed = mustCard(
 			(await bot.approvals.list(worker.id)).at(-1),
 			"ask1 tool card",
@@ -544,12 +551,9 @@ test("cancelForAsk cancels exactly the pending cards tagged with the ask and ret
 		assert.equal(ask1WebAllowed.askRequest, "ask:one");
 
 		await setPermissions(bot.harness, { computer: "ask" });
-		faux.setResponses([
-			call("write", { path: "f1.txt", content: "c1" }),
-			fauxAssistantMessage("wait"),
-		]);
+		faux.setResponses([call("write", { path: "f1.txt", content: "c1" })]);
 		await bot.approvals.decide("worker", worker.id, ask1WebAllowed.id, "allow");
-		await worker.waitForIdle(ctx);
+		await until(async () => (await bot.approvals.list(worker.id)).at(-1)?.kind === "computer");
 		const ask1ComputerAllowed = mustCard(
 			(await bot.approvals.list(worker.id)).at(-1),
 			"ask1 computer card",
@@ -557,12 +561,13 @@ test("cancelForAsk cancels exactly the pending cards tagged with the ask and ret
 		assert.equal(ask1ComputerAllowed.kind, "computer");
 		assert.equal(ask1ComputerAllowed.askRequest, "ask:one");
 
-		// Its retry turn makes two gated calls at once: two pending tagged cards.
+		// Resuming the parked computer tool stays in the same turn and makes two non-parked gated calls at once,
+		// leaving two pending tagged cards while worker becomes idle so ask:two can run next.
 		faux.setResponses([
 			fauxAssistantMessage(
 				[
-					fauxToolCall("write", { path: "f2.txt", content: "c2" }),
 					fauxToolCall("web_fetch", { url: "https://shop.example.com/b?q=2" }),
+					fauxToolCall("web_fetch", { url: "https://shop.example.com/c?q=3" }),
 				],
 				{ stopReason: "toolUse" },
 			),

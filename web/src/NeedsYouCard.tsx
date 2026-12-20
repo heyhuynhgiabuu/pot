@@ -208,7 +208,8 @@ function NeedsYouBody(
 		approval?.kind === "computer" ||
 		approval?.kind === "skill" ||
 		approval?.kind === "bot" ||
-		approval?.kind === "app";
+		approval?.kind === "app" ||
+		approval?.kind === "memory";
 
 	const decide = (decision: "allow" | "deny", scope?: "once" | "chat"): void => {
 		props.onDecide(item, decision, scope);

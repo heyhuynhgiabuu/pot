@@ -36,7 +36,7 @@ import { ConnectorPollApprovalError, type Connectors, callTarget } from "./conne
 import { connectorToolName } from "./connectors-store.ts";
 import { type Job, JobDoc, JobIndexDoc, JobMetaDoc, jobTerminal, readJob } from "./job-store.ts";
 import type { Jobs } from "./jobs.ts";
-import { cleanText } from "./memory.ts";
+import { cleanText, runMemoryDreaming } from "./memory.ts";
 import {
 	hasUnopenedSuggestion,
 	type ReviewTarget,
@@ -1046,6 +1046,12 @@ function createFireTask(
 				const weekly = routine.weeklyReview
 					? weeklyReview(await listRoutines(runtime, conversationId), now, readSkill)
 					: undefined;
+				if (routine.weeklyReview) {
+					const openHarness = getHarness();
+					if (openHarness) {
+						await runMemoryDreaming(openHarness, conversationId, { now }).catch(() => {});
+					}
+				}
 				if (weekly?.targets.length === 0)
 					return finish(
 						runtime,

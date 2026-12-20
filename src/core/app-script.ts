@@ -23,8 +23,7 @@
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import type {
 	Extension,
-	HookApi,
-	ToolHookCall,
+	ToolHooks,
 	ToolNamespace,
 	ToolRegistration,
 } from "@earendil-works/pi-durable";
@@ -380,7 +379,7 @@ export type BuildScriptAppExtensionOptions = {
 	pack: LoadedAppPack & { manifest: HttpScriptAppPackManifest };
 	appPacks: AppPackStore;
 	workerPool: AppWorkerPool;
-	gateHook: (call: ToolHookCall, api: HookApi) => Promise<{ block: string } | undefined>;
+	gateHook: ToolHooks["beforeTool"];
 	getAuth: () => Promise<ConnectorSecret>;
 	getRedactionSecrets: () => Promise<readonly ConnectorSecret[]>;
 	fetch?: WebFetchFn;

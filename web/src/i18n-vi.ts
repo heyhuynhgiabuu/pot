@@ -438,6 +438,12 @@ export const VI_MESSAGES: Record<string, string> = {
 		"Cho phép {bot} mở trang trên {host} bằng trình duyệt?",
 	"Allow {bot} to sign in to {host} with your saved login?":
 		"Cho phép {bot} đăng nhập vào {host} bằng thông tin đã lưu của bạn?",
+	"Allow {bot} to update its memory?": "Cho phép {bot} cập nhật ghi nhớ của nó?",
+	"Memory change from untrusted content.": "Thay đổi ghi nhớ từ nội dung bên ngoài chưa tin cậy.",
+	"Allowed: memory updated — {preview}": "Đã cho phép: đã cập nhật ghi nhớ — {preview}",
+	"Denied: memory was not changed": "Đã từ chối: ghi nhớ không thay đổi",
+	"Expired: memory was not changed": "Đã hết hạn: ghi nhớ không thay đổi",
+	"Cancelled: memory was not changed": "Đã huỷ: ghi nhớ không thay đổi",
 	"Allow {bot} to send data to {host}?": "Cho phép {bot} gửi dữ liệu tới {host}?",
 	'Matches your rule: "{text}"': 'Khớp với quy tắc của bạn: "{text}"',
 	"Couldn't check your rules, so this asks first.":
