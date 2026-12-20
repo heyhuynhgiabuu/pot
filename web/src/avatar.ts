@@ -542,14 +542,7 @@ export function roleTitle(role: string): string | undefined {
 
 /** What the bot's avatar shows: rest, the run's phases, a retry, a finished beat, a decision wanted, a failure. */
 export type AvatarState =
-	| "idle"
-	| "thinking"
-	| "tool"
-	| "streaming"
-	| "retrying"
-	| "done"
-	| "approval"
-	| "error";
+	"idle" | "thinking" | "tool" | "streaming" | "retrying" | "done" | "approval" | "error";
 
 export type AvatarFacts = {
 	/** The turn ended with a failure (not a mere abort). */

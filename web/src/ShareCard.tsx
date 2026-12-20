@@ -220,9 +220,7 @@ export type ShareCardHost = {
 };
 
 type Load =
-	| { kind: "loading" }
-	| { kind: "ready"; share: ShareState }
-	| { kind: "error"; message: string };
+	{ kind: "loading" } | { kind: "ready"; share: ShareState } | { kind: "error"; message: string };
 
 /**
  * The card of one `stage_template` call (`callId`), with the share state it reads. It renders nothing until the server

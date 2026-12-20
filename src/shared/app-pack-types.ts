@@ -117,9 +117,7 @@ export type HttpScriptAppPackManifest = AppPackBaseManifest & {
 
 /** Any validated App Pack manifest (`schemaVersion: 1`). */
 export type AppPackManifest =
-	| McpAppPackManifest
-	| HttpDeclarativeAppPackManifest
-	| HttpScriptAppPackManifest;
+	McpAppPackManifest | HttpDeclarativeAppPackManifest | HttpScriptAppPackManifest;
 
 /** Integrity state of a discovered App Pack on disk. */
 export type AppPackIntegrity = "bundled" | "approved" | "needs-review" | "invalid";

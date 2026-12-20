@@ -120,12 +120,7 @@ export class ConnectorOAuthUnavailableError extends Error {
  * app; `setup` = Google refused the client (docs/google-design.md §5); `cancelled` = the owner pressed Cancel.
  */
 export type OAuthFailureReason =
-	| "issuer"
-	| "provider"
-	| "network"
-	| "client"
-	| "setup"
-	| "cancelled";
+	"issuer" | "provider" | "network" | "client" | "setup" | "cancelled";
 
 export type OAuthStartResult =
 	| { kind: "redirect"; authorizeUrl: string; state: string; expiresAt: number }

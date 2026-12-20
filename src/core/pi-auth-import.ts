@@ -57,9 +57,7 @@ type SourceReadResult =
 	| { kind: "ok"; data: Record<string, unknown> };
 
 type ParsedApiKey =
-	| { kind: "ok"; credential: ApiKeyCredential }
-	| { kind: "skipped_dynamic" }
-	| { kind: "invalid" };
+	{ kind: "ok"; credential: ApiKeyCredential } | { kind: "skipped_dynamic" } | { kind: "invalid" };
 
 const STATUS_ORDER: Record<PiAuthImportStatus, number> = {
 	ready: 0,

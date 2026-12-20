@@ -27,13 +27,7 @@ import { GOOGLE_ISSUER, GOOGLE_OAUTH_ORIGINS } from "./google-oauth-origins.ts";
  * without a logo or a skill fails `npm run check`.
  */
 export type ConnectorPresetId =
-	| "todoist"
-	| "notion"
-	| "linear"
-	| "gmail"
-	| "google-calendar"
-	| "google-drive"
-	| "google-sheets";
+	"todoist" | "notion" | "linear" | "gmail" | "google-calendar" | "google-drive" | "google-sheets";
 
 /**
  * The id any preset carries. The core's sign-in, registry and setup code takes this rather than the shipped union, so a
@@ -50,13 +44,7 @@ export type ConnectorPresetCategory = "Productivity";
  * no other mark, so an app without its logo does not compile; the globe is what a CUSTOM server draws.
  */
 export type ConnectorPresetIcon =
-	| "todoist"
-	| "notion"
-	| "linear"
-	| "gmail"
-	| "google-calendar"
-	| "google-drive"
-	| "google-sheets";
+	"todoist" | "notion" | "linear" | "gmail" | "google-calendar" | "google-drive" | "google-sheets";
 
 /** What every preset carries; `allowWrite` and `readTools` are one decision, so they are `ConnectorPreset`'s own. */
 type PresetFields = {

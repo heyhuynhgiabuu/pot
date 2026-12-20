@@ -27,8 +27,7 @@ type OpenAiSdpResponse = {
 };
 
 type LiveBridgeResponse =
-	| { ok: true; reply: string; pendingApproval?: string }
-	| { ok: false; error: string };
+	{ ok: true; reply: string; pendingApproval?: string } | { ok: false; error: string };
 
 type RealtimeServerEvent = {
 	type?: string;

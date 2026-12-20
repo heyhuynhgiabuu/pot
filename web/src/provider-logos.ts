@@ -4,8 +4,7 @@
 
 /** Single SVG `<path>` entry: either a `d` string or an explicit `{ d, fillRule }` pair. */
 export type ProviderLogoPath =
-	| string
-	| { readonly d: string; readonly fillRule?: "evenodd" | "nonzero" };
+	string | { readonly d: string; readonly fillRule?: "evenodd" | "nonzero" };
 
 /** One or more SVG paths rendered in a square viewBox (default 24x24) with `fill="currentColor"`. */
 export type ProviderLogo = (

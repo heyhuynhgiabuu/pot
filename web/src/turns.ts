@@ -100,8 +100,7 @@ export type Step = {
 };
 
 export type TurnItem =
-	| { type: "commentary"; key: string; text: string }
-	| { type: "step"; key: string; step: Step };
+	{ type: "commentary"; key: string; text: string } | { type: "step"; key: string; step: Step };
 
 export type Turn = {
 	type: "turn";

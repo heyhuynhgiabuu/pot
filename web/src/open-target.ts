@@ -2,8 +2,7 @@
 // target}` to a window that is already open. A target is a bot's address or `room:r<number>`; anything else is ignored
 // (the hash and the message are untrusted input).
 export type OpenTarget =
-	| { kind: "bot"; slug: string; entryId?: number }
-	| { kind: "room"; id: string };
+	{ kind: "bot"; slug: string; entryId?: number } | { kind: "room"; id: string };
 
 const BOT = /^[a-z][a-z0-9-]{0,31}$/;
 const ROOM = /^room:(r[0-9]{1,12})$/;
