@@ -1,6 +1,6 @@
 // When the browser tells the server "I have seen this chat up to here" (M7b1, docs/m7-design.md N1). Pure.
 
-/** What `useSeen` knows: the open chat's target, its newest entry id, whether the page is visible, what was last sent. */
+/** What `useSeen` knows: the open chat's target, its newest entry id, visibility, focus, and what was last sent. */
 export type SeenState = {
 	/** A bot slug, or `room:<id>`; undefined = no chat is open (a settings page, nothing selected). */
 	target: string | undefined;
@@ -8,13 +8,15 @@ export type SeenState = {
 	newest: number;
 	/** `document.visibilityState === "visible"`: a chat in a background tab is not being read. */
 	visible: boolean;
+	/** Window/document has OS input focus (`document.hasFocus()`): unfocused desktop windows must not swallow phone push. */
+	focused: boolean;
 	/** The id already reported for `target` from this page. */
 	reported: number;
 };
 
-/** The entry id to report, or undefined: only for an open chat on a visible page, and only when it moved past the last report. */
+/** The entry id to report, or undefined: only for an open chat on a visible, focused page past the last report. */
 export function seenToReport(state: SeenState): number | undefined {
-	if (state.target === undefined || !state.visible) return undefined;
+	if (state.target === undefined || !state.visible || !state.focused) return undefined;
 	return state.newest > state.reported ? state.newest : undefined;
 }
 

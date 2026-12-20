@@ -239,6 +239,7 @@ async function loadWorker(
 	let windows: {
 		url: string;
 		visibilityState?: string;
+		focused?: boolean;
 		postMessage(m: unknown): void;
 		focus(): Promise<void>;
 	}[] = [];
@@ -303,13 +304,17 @@ async function loadWorker(
 			notifications = list;
 		},
 		focused: () => focused,
-		setWindows: (list: (string | { url: string; visibilityState?: string })[]) => {
+		setWindows: (
+			list: (string | { url: string; visibilityState?: string; focused?: boolean })[],
+		) => {
 			windows = list.map((entry) => {
 				const url = typeof entry === "string" ? entry : entry.url;
 				const visibilityState = typeof entry === "string" ? undefined : entry.visibilityState;
+				const windowFocused = typeof entry === "string" ? undefined : entry.focused;
 				return {
 					url,
 					visibilityState,
+					...(windowFocused === undefined ? {} : { focused: windowFocused }),
 					postMessage: (m) => posted.push(m),
 					focus: () => {
 						focused++;
@@ -436,15 +441,23 @@ test("push titles reflect closed kind/blockedKind, post to visible clients, or s
 	assert.equal(worker.shown.length, 6);
 	worker.setBadgeShouldReject(false);
 
-	// When a same-origin window is visible, SW posts pot-push-received and lets React own the badge.
+	// When a same-origin window is visible and focused, SW posts pot-push-received and lets React own the badge.
 	worker.badgeCalls.length = 0;
 	worker.setWindows([
-		{ url: "https://other.example/", visibilityState: "visible" },
-		{ url: "https://pot.example/", visibilityState: "visible" },
+		{ url: "https://other.example/", visibilityState: "visible", focused: true },
+		{ url: "https://pot.example/", visibilityState: "visible", focused: true },
 	]);
 	await push(worker, { kind: "reply", target: "pi", badgeCount: 5 });
 	assert.deepEqual(worker.posted, [{ type: "pot-push-received" }]);
 	assert.deepEqual(worker.badgeCalls, []);
+
+	// An unfocused visible desktop window must not suppress setAppBadge or claim pot-push-received.
+	worker.posted.length = 0;
+	worker.badgeCalls.length = 0;
+	worker.setWindows([{ url: "https://pot.example/", visibilityState: "visible", focused: false }]);
+	await push(worker, { kind: "reply", target: "pi", badgeCount: 3 });
+	assert.deepEqual(worker.posted, []);
+	assert.deepEqual(worker.badgeCalls, [{ op: "set", count: 3 }]);
 });
 
 test("message listener handles pot-dismiss and pot-dismiss-all with strict target/kind validation", async () => {

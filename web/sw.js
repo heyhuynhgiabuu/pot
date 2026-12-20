@@ -114,7 +114,7 @@ self.addEventListener("push", (event) => {
 				} catch {
 					sameOrigin = false;
 				}
-				if (sameOrigin && client.visibilityState === "visible") {
+				if (sameOrigin && client.visibilityState === "visible" && client.focused !== false) {
 					hasVisible = true;
 					client.postMessage({ type: "pot-push-received" });
 				}
