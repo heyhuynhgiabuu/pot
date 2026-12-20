@@ -883,10 +883,11 @@ test("timeline source: an image chip opens the lightbox, every other chip the Li
 	const timeline = source("Timeline.tsx");
 	assert.match(
 		timeline,
-		/import \{ filePreviewable, formatSize, libraryFileUrl \} from "\.\/library\.ts";/,
+		/import \{ filePreviewable, formatSize, libraryFileUrl, mediaKind \} from "\.\/library\.ts";/,
 	);
-	// Previewable images render inline (and open the lightbox); non-images stay links.
+	// Previewable images render inline (and open the lightbox); video/audio get inline players; others stay links.
 	assert.match(timeline, /filePreviewable\(file\.path\)/);
+	assert.match(timeline, /mediaKind\(file\.path\)/);
 	assert.match(
 		timeline,
 		/openLightbox\(\s*props\.slug,\s*file\.path,\s*props\.attachments\.map\(\(one\) => one\.path\),/,

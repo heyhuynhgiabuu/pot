@@ -10,13 +10,17 @@ import {
 	hasGuestAssets,
 } from "@earendil-works/gondolin";
 
+import { inspectActiveGuestImage } from "./pot-image.ts";
+
 /** Injectable dependencies for testing `ensureGuestAssetsCli` without network access. */
 export type EnsureGuestDeps = {
 	sandboxEnv?: string;
 	guestDir?: string;
+	potVmImageDir?: string;
 	hasGuestAssets: () => boolean;
 	ensureGuestAssets: () => Promise<GuestAssets>;
 	getAssetDirectory: () => string;
+	hasCustomImage?: () => Promise<{ imagePath: string; buildId?: string } | undefined>;
 };
 
 /** Ensures the Gondolin guest VM image is present, printing where it is stored and skipping when already present or sandbox is off. */
@@ -24,6 +28,7 @@ export async function ensureGuestAssetsCli(
 	deps: EnsureGuestDeps = {
 		sandboxEnv: process.env.PI_BOT_SANDBOX,
 		guestDir: process.env.GONDOLIN_GUEST_DIR,
+		potVmImageDir: process.env.POT_VM_IMAGE_DIR,
 		hasGuestAssets,
 		ensureGuestAssets,
 		getAssetDirectory,
@@ -33,6 +38,31 @@ export async function ensureGuestAssetsCli(
 	if (deps.sandboxEnv === "off") {
 		out("Skipping guest VM image download (PI_BOT_SANDBOX=off).");
 		return 0;
+	}
+	if (!deps.guestDir?.trim()) {
+		const checkCustom =
+			deps.hasCustomImage ??
+			(async () => {
+				const customEnv: NodeJS.ProcessEnv = { ...process.env };
+				if (deps.guestDir === undefined) delete customEnv.GONDOLIN_GUEST_DIR;
+				else customEnv.GONDOLIN_GUEST_DIR = deps.guestDir;
+				if (deps.potVmImageDir === undefined) delete customEnv.POT_VM_IMAGE_DIR;
+				else customEnv.POT_VM_IMAGE_DIR = deps.potVmImageDir;
+				const active = await inspectActiveGuestImage({ env: customEnv });
+				return active?.source === "pot-custom"
+					? { imagePath: active.imagePath, buildId: active.buildId }
+					: undefined;
+			});
+		const custom = await checkCustom();
+		if (custom) {
+			out(
+				`Pot custom VM image already present at ${custom.imagePath}${custom.buildId ? ` (${custom.buildId})` : ""}.`,
+			);
+			return 0;
+		}
+		if (deps.potVmImageDir?.trim()) {
+			throw new Error(`POT_VM_IMAGE_DIR (${deps.potVmImageDir}) does not hold a valid guest image`);
+		}
 	}
 	if (deps.hasGuestAssets()) {
 		out(`Gondolin guest VM image already present at ${deps.getAssetDirectory()}.`);

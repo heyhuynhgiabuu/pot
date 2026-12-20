@@ -342,3 +342,46 @@ dialog:modal {
 	color: var(--ink-2);
 	overflow-wrap: anywhere;
 }
+
+/* ── Library video & audio player modal (Slice 1b) ── */
+.modal.library-media-modal {
+	width: min(860px, 100%);
+}
+
+.library-media-stage {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--sunken);
+	overflow: hidden;
+}
+
+.library-media-video {
+	display: block;
+	width: 100%;
+	height: auto;
+	max-height: min(70dvh, 560px);
+	background: var(--media-bg);
+}
+
+.library-media-audio-wrap {
+	padding: 20px 16px;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--sunken);
+}
+
+.library-media-audio {
+	display: block;
+	width: 100%;
+}
+
+.library-media-fallback {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 12px;
+	padding: 12px 0 4px;
+}

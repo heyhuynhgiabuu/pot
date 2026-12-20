@@ -505,12 +505,15 @@ test("vmOptions: the qemu backend names the host's QEMU binary and the raw disk,
 		mkdirSync(path.dirname(disk));
 		writeFileSync(disk, "");
 		const options = await vmOptions({ workspace: dir, disk });
-		assert.deepEqual(options.sandbox, {
-			vmm: "qemu",
-			qemuPath: sandboxHost()?.qemuBinary,
-			rootDiskPath: disk,
-			rootDiskFormat: "raw",
-		});
+		const sandbox = options.sandbox;
+		assert.ok(sandbox);
+		assert.equal(sandbox.vmm, "qemu");
+		assert.equal(sandbox.qemuPath, sandboxHost()?.qemuBinary);
+		assert.equal(sandbox.rootDiskPath, disk);
+		assert.equal(sandbox.rootDiskFormat, "raw");
+		assert.equal(typeof sandbox.imagePath, "string");
+		assert.ok((sandbox.imagePath as string).length > 0);
+		assert.equal("krunRunnerPath" in sandbox, false);
 	} finally {
 		if (previous === undefined) delete process.env.PI_BOT_SANDBOX_VMM;
 		else process.env.PI_BOT_SANDBOX_VMM = previous;

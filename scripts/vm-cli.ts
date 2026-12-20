@@ -77,7 +77,10 @@ async function main(): Promise<number> {
 
 	if (sub === "status") {
 		const current = await currentBaseImageStamp();
-		console.log(`Base image: ${current ? current.assetVersion : "not installed"}`);
+		const imageLine = current
+			? `${current.assetVersion}${current.imageSource ? ` · ${current.imageSource}` : ""}${current.buildId ? ` · ${current.buildId}` : ""}`
+			: "not installed";
+		console.log(`Base image: ${imageLine}`);
 		const disks = listVmDisks(dataDir, current);
 		if (disks.length === 0) {
 			console.log("VM disks:   none");

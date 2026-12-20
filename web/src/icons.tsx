@@ -60,6 +60,8 @@ export type IconName =
 	| "users"
 	| "monitor"
 	| "image"
+	| "video"
+	| "audio"
 	| "pin"
 	| "share"
 	| "bell"
@@ -117,6 +119,9 @@ const PATHS: Record<IconName, string> = {
 		"M6 7.5a2.25 2.25 0 100-4.5 2.25 2.25 0 000 4.5z M1.5 13c0-2.3 2-3.75 4.5-3.75S10.5 10.7 10.5 13 M10.5 3.2a2.25 2.25 0 010 4.3 M11.5 9.4c1.6.3 3 1.5 3 3.6",
 	monitor: "M2.5 3h11v7.5h-11z M6 13.5h4 M8 10.5v3",
 	image: "M2.5 3h11v10h-11z M2.5 11l3.5-3.5 3 3 2-2 3 3 M10.5 6h.01",
+	video: "M2.5 3.5h11v9h-11z M6.75 5.75L10.75 8l-4 2.25z",
+	audio:
+		"M2.5 6.25h2.5L8.25 3.5v9L5 9.75H2.5z M10.75 5.75a3.2 3.2 0 010 4.5 M12.6 4a5.6 5.6 0 010 8",
 	trash: "M3 4.5h10 M6 4.5v-2h4v2 M4.5 4.5l.5 9h6l.5-9",
 	pin: "M5.8 2.5h4.4l-1 3.2 2.3 2.6H4.5l2.3-2.6z M8 8.3v5.2",
 	// The chat header's Share (docs/share-plan.md slice S6): an arrow up out of a tray, as Grok draws it.

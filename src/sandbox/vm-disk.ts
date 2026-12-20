@@ -1,7 +1,7 @@
 // Bot VM disk base-image version stamping, staleness detection, and fail-closed reset (`pot vm status`, `pot vm reset`).
 // Implements PLAN.md security note ("A bot's VM disk has no base-image version check and no reset command yet").
-// Public gondolin APIs used: `ensureGuestAssets`, `getAssetVersion`, `hasGuestAssets`, `GuestAssets`
-// (node_modules/@earendil-works/gondolin/dist/src/index.d.ts:28, assets.d.ts:83-131).
+// Public gondolin APIs used: `getAssetVersion`, `GuestAssets`
+// (node_modules/@earendil-works/gondolin/dist/src/assets.d.ts:92-141).
 import {
 	chmodSync,
 	existsSync,
@@ -15,13 +15,13 @@ import {
 	writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import {
-	ensureGuestAssets,
-	type GuestAssets,
-	getAssetVersion,
-	hasGuestAssets,
-} from "@earendil-works/gondolin";
+import { type GuestAssets, getAssetVersion } from "@earendil-works/gondolin";
 import { acquireDiskLock, diskLockHeld } from "./lib.ts";
+import {
+	type GuestImageSource,
+	type ImageManifestIdentity,
+	inspectActiveGuestImage,
+} from "./pot-image.ts";
 
 /** Sidecar metadata suffix stored beside `<slug>.raw` at mode `0600`. */
 export const VM_META_SUFFIX = ".meta.json";
@@ -33,6 +33,9 @@ export type BaseImageStamp = {
 	assetVersion: string;
 	rootfsSize: number;
 	rootfsMtimeMs: number;
+	buildId?: string;
+	rootfsSha256?: string;
+	imageSource?: GuestImageSource;
 };
 
 /** Persisted metadata written to `<slug>.raw.meta.json` when a bot VM disk is created. */
@@ -42,6 +45,9 @@ export type VmDiskMeta = {
 	rootfsSize: number;
 	rootfsMtimeMs: number;
 	createdAt: string;
+	buildId?: string;
+	rootfsSha256?: string;
+	imageSource?: GuestImageSource;
 };
 
 /** Status of one bot VM disk relative to the currently installed base guest image. */
@@ -77,25 +83,29 @@ export function vmDiskMetaPath(disk: string): string {
 	return `${disk}${VM_META_SUFFIX}`;
 }
 
-/** Build a base-image stamp from resolved Gondolin `GuestAssets` (O(1) stat, no full-file hash). */
+/** Build a base-image stamp from resolved Gondolin `GuestAssets` (O(1) stat + optional manifest identity). */
 export function stampFromAssets(
 	assets: Pick<GuestAssets, "rootfsPath">,
 	assetVersion: string = getAssetVersion(),
+	extra?: ImageManifestIdentity & { source?: GuestImageSource },
 ): BaseImageStamp {
 	const stat = statSync(assets.rootfsPath);
 	return {
 		assetVersion,
 		rootfsSize: stat.size,
 		rootfsMtimeMs: Math.trunc(stat.mtimeMs),
+		...(extra?.buildId ? { buildId: extra.buildId } : {}),
+		...(extra?.rootfsSha256 ? { rootfsSha256: extra.rootfsSha256 } : {}),
+		...(extra?.source ? { imageSource: extra.source } : {}),
 	};
 }
 
 /** Resolve the currently installed base-image stamp without triggering any network download. */
 export async function currentBaseImageStamp(): Promise<BaseImageStamp | undefined> {
-	if (!hasGuestAssets()) return undefined;
+	const resolved = await inspectActiveGuestImage();
+	if (!resolved) return undefined;
 	try {
-		const assets = await ensureGuestAssets();
-		return stampFromAssets(assets);
+		return stampFromAssets(resolved.assets, getAssetVersion(), resolved);
 	} catch {
 		return undefined;
 	}
@@ -117,6 +127,9 @@ export function writeVmDiskMeta(
 		rootfsSize: stamp.rootfsSize,
 		rootfsMtimeMs: stamp.rootfsMtimeMs,
 		createdAt: new Date(now()).toISOString(),
+		...(stamp.buildId ? { buildId: stamp.buildId } : {}),
+		...(stamp.rootfsSha256 ? { rootfsSha256: stamp.rootfsSha256 } : {}),
+		...(stamp.imageSource ? { imageSource: stamp.imageSource } : {}),
 	};
 	const tmp = `${metaPath}.tmp-${process.pid}`;
 	writeFileSync(tmp, `${JSON.stringify(meta, null, 2)}\n`, { mode: 0o600 });
@@ -142,12 +155,27 @@ export function readVmDiskMeta(disk: string): VmDiskMeta | undefined {
 		) {
 			return undefined;
 		}
+		const buildId =
+			typeof parsed.buildId === "string" && parsed.buildId.length > 0 ? parsed.buildId : undefined;
+		const rootfsSha256 =
+			typeof parsed.rootfsSha256 === "string" && parsed.rootfsSha256.length > 0
+				? parsed.rootfsSha256
+				: undefined;
+		const imageSource =
+			parsed.imageSource === "env" ||
+			parsed.imageSource === "pot-custom" ||
+			parsed.imageSource === "gondolin-stock"
+				? parsed.imageSource
+				: undefined;
 		return {
 			version: 1,
 			assetVersion: parsed.assetVersion,
 			rootfsSize: parsed.rootfsSize,
 			rootfsMtimeMs: parsed.rootfsMtimeMs,
 			createdAt: parsed.createdAt,
+			...(buildId ? { buildId } : {}),
+			...(rootfsSha256 ? { rootfsSha256 } : {}),
+			...(imageSource ? { imageSource } : {}),
 		};
 	} catch {
 		return undefined;
@@ -161,6 +189,24 @@ export function inspectVmDisk(disk: string, current?: BaseImageStamp): VmDiskSta
 	const meta = readVmDiskMeta(disk);
 	if (!meta) return { status: "untracked", running };
 	if (!current) return { status: "current", meta, running };
+	if (meta.buildId && current.buildId && meta.buildId !== current.buildId) {
+		return {
+			status: "stale",
+			meta,
+			current,
+			reason: `base image build changed (${meta.buildId} -> ${current.buildId})`,
+			running,
+		};
+	}
+	if (meta.rootfsSha256 && current.rootfsSha256 && meta.rootfsSha256 !== current.rootfsSha256) {
+		return {
+			status: "stale",
+			meta,
+			current,
+			reason: "base rootfs checksum changed",
+			running,
+		};
+	}
 	if (meta.assetVersion !== current.assetVersion) {
 		return {
 			status: "stale",

@@ -318,60 +318,58 @@ const BOT_TOOLS: OfferedTool[] = [
 	{
 		name: "routine",
 		description:
-			'Set up, change, pause/resume, delete, list or run routines: instructions that run by themselves on a schedule or connector poll, in your own chat (e.g. "every weekday at 7, bring me the news", or a one-time reminder "remind me tomorrow at 3"). Do NOT use for one-off long work right now (use job). action create: needs name, prompt (what to do each time, written as a full instruction to yourself: nobody is there to answer questions) and trigger. trigger: {kind: once|interval|daily|weekdays|weekly|monthly|poll, time "HH:MM" on the 24-hour clock (daily, weekdays, weekly, monthly), days [mon..sun] (weekly), dayOfMonth 1-31 (monthly; 31 means the last day of shorter months), everyMinutes 5-10080 (interval and poll), at "YYYY-MM-DDTHH:MM" (once: one run, then done), or for poll: app (connected app or server name), tool (connector READ tool), argsJson (optional JSON object string), cursorPath (JSON path to detect new items, e.g. \'id\' or \'items[0].id\')}. Times are in the user\'s time zone ([Now: ...] at the start of the message). action update: id plus any of name, prompt, skill, enabled (false pauses, true resumes), notify (on_change|always|silent), trigger. action delete or run: id (or exact name). action list: shows all routines. At most 10 routines. A finished one-time routine cannot be resumed or given a new time: set up a new one. The result reads the schedule back in plain words; tell the user that, not raw fields. A routine run cannot use this tool, job mutations, or ask_bot; anything meant to be sent to someone must be written as a draft for the user.',
+			"Manage scheduled or connector-poll routines in your chat (including a one-time reminder). Use `job` for one-off work right now. create needs name, self-contained prompt, and trigger {kind: once|interval|daily|weekdays|weekly|monthly|poll, ...}; times use the user's time zone ([Now: ...]). Max 10 routines; finished once-routines cannot be resumed. Report the returned plain-language schedule. Routine runs cannot call routine, job, or ask_bot; draft outbound messages. Read skill `routines` for poll/cursorPath/monthly details.",
 		parameters: {
 			type: "object",
 			properties: {
 				action: {
 					enum: ["list", "create", "update", "delete", "run"],
-					description:
-						"list all routines, create/update/delete one, or run one immediately to test.",
+					description: "Operation.",
 				},
 				id: {
 					type: "string",
 					minLength: 1,
-					description: "update, delete, run: routine id (e.g. r1) or exact name.",
+					description: "Routine id (e.g. r1) or exact name.",
 				},
 				name: {
 					type: "string",
 					minLength: 1,
 					maxLength: 80,
-					description: "create, update: short display name (max 80 chars).",
+					description: "Display name.",
 				},
 				prompt: {
 					type: "string",
 					minLength: 1,
-					description: "create, update: instructions executed on each firing.",
+					description: "Full instruction run each firing.",
 				},
 				skill: {
 					type: "string",
-					description: 'create, update: optional skill name resolved at run time ("" clears it).',
+					description: 'Optional skill name ("" clears).',
 				},
 				enabled: {
 					type: "boolean",
-					description: "update only: false pauses the routine, true resumes it.",
+					description: "update: false pauses, true resumes.",
 				},
 				notify: {
 					enum: ["on_change", "always", "silent"],
-					description:
-						'create, update: when to alert the user ("on_change" default; "silent" never pings).',
+					description: 'Alert mode (default "on_change").',
 				},
 				trigger: {
 					type: "object",
 					properties: {
 						kind: {
 							enum: ["once", "interval", "daily", "weekdays", "weekly", "monthly", "poll"],
-							description: "What starts a run.",
+							description: "Trigger kind.",
 						},
 						at: {
 							type: "string",
 							pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}$",
-							description: "once: local YYYY-MM-DDTHH:MM in user's time zone.",
+							description: "once: YYYY-MM-DDTHH:MM.",
 						},
 						time: {
 							type: "string",
 							pattern: "^\\d{1,2}:\\d{2}$",
-							description: "daily, weekdays, weekly, monthly: 24h HH:MM.",
+							description: "daily/weekdays/weekly/monthly: HH:MM (24h).",
 						},
 						days: {
 							type: "array",
@@ -380,35 +378,35 @@ const BOT_TOOLS: OfferedTool[] = [
 							},
 							minItems: 1,
 							uniqueItems: true,
-							description: "weekly: days of week.",
+							description: "weekly: weekdays.",
 						},
 						dayOfMonth: {
 							type: "integer",
 							minimum: 1,
 							maximum: 31,
-							description: "monthly: day 1-31.",
+							description: "monthly: 1-31 (31=last day).",
 						},
 						everyMinutes: {
 							type: "integer",
 							minimum: 5,
 							maximum: 10080,
-							description: "interval and poll: minutes between runs (5-10080).",
+							description: "interval/poll: minutes.",
 						},
 						app: {
 							type: "string",
-							description: "poll: connected app or server name.",
+							description: "poll: connector name.",
 						},
 						tool: {
 							type: "string",
-							description: "poll: read-only tool name on that app.",
+							description: "poll: read tool name.",
 						},
 						argsJson: {
 							type: "string",
-							description: "poll: optional JSON-encoded object of tool arguments.",
+							description: "poll: JSON object args.",
 						},
 						cursorPath: {
 							type: "string",
-							description: "poll: dot/index path to deduplicate items (e.g. items[0].id).",
+							description: "poll: dedupe path (e.g. items[0].id).",
 						},
 					},
 					required: ["kind"],
@@ -522,7 +520,7 @@ const BOT_TOOLS: OfferedTool[] = [
 	{
 		name: "browser",
 		description:
-			'Control a headless web browser for JavaScript-rendered web apps, interactive UI steps, visual inspection, or server-side Vault sign-in. Prefer web_fetch for static articles/docs. Do NOT open general search engines (google.com, bing.com, duckduckgo.com) in the browser to search — use or refine web_search instead. Actions: "open" (navigate to a public http/https URL; enforces URL-provenance & private-IP rules), "snapshot" (compact accessibility tree with generation-scoped @e1 refs; optional focus "interactive" | "all"), "screenshot" (viewport JPEG image), "act" (kind "click" | "hover" | "type" | "select" | "press" | "scroll" | "back" | "reload" | "wait"; ref-based actions require current gen from the latest open/snapshot; mutating clicks/submits raise an approval card), "fill_login" (server-side Vault sign-in on an active https page; pass item="<id>" or "auto"; passwords never reach you), "upload" (set a file from your workspace on <input type="file">; always raises an approval card), "handoff" (pause and hand control of the live browser pane to the user for captcha, 2fa, login, payment, or other human-only steps; wait until they click Done — continue), "tabs" (op "list" | "switch" | "close", max 3 tabs), "viewport" (preset "desktop" | "mobile"), "close" (save session & close).',
+			"Headless browser for JS-rendered web apps, interactive UI, screenshots, or Vault sign-in. Prefer web_fetch for static pages; do NOT open general search engines (use web_search). Refs (@e1) require current gen from the latest open/snapshot; mutating clicks/submits and uploads raise approval cards. fill_login signs in via Vault without exposing passwords. handoff pauses for human-only steps (captcha, 2FA, login, payment). Max 3 tabs.",
 		parameters: {
 			type: "object",
 			properties: {
@@ -545,94 +543,92 @@ const BOT_TOOLS: OfferedTool[] = [
 					type: "string",
 					minLength: 1,
 					maxLength: 2048,
-					description: "open only: public http/https URL to navigate to.",
+					description: "open: public http/https URL.",
 				},
 				focus: {
 					enum: ["interactive", "all"],
-					description:
-						'snapshot only: "all" (default) or "interactive" (controls + headings only).',
+					description: 'snapshot: default "all".',
 				},
 				kind: {
 					enum: ["click", "hover", "type", "select", "press", "scroll", "back", "reload", "wait"],
-					description: "act only: interactive operation to perform.",
+					description: "act operation.",
 				},
 				ref: {
 					type: "string",
 					minLength: 2,
 					maxLength: 32,
-					description: "act/upload: target element ref (e.g. @e1) from the latest snapshot.",
+					description: "act/upload: @e1 ref from latest snapshot.",
 				},
 				gen: {
 					type: "integer",
 					minimum: 1,
-					description: "act/upload: snapshot generation number matching the target ref.",
+					description: "act/upload: snapshot generation for ref.",
 				},
 				text: {
 					type: "string",
 					maxLength: 8192,
-					description: 'act kind "type" only: text to type into the focused element.',
+					description: "type: input text.",
 				},
 				clear: {
 					type: "boolean",
-					description: 'act kind "type" only: clear existing field content before typing.',
+					description: "type: clear before typing.",
 				},
 				value: {
 					type: "string",
 					maxLength: 512,
-					description: 'act kind "select" only: option value or visible text to select.',
+					description: "select: option value or label.",
 				},
 				key: {
 					type: "string",
 					minLength: 1,
 					maxLength: 32,
-					description: 'act kind "press" only: key name (e.g. Enter, Tab, Escape, ArrowDown).',
+					description: "press: key name (e.g. Enter, Tab).",
 				},
 				direction: {
 					enum: ["up", "down"],
-					description: 'act kind "scroll" only: scroll direction ("down" default, or "up").',
+					description: 'scroll: default "down".',
 				},
 				ms: {
 					type: "integer",
 					minimum: 100,
 					maximum: 5000,
-					description: 'act kind "wait" only: milliseconds to wait (100-5000, default 1000).',
+					description: "wait: default 1000 ms.",
 				},
 				item: {
 					type: "string",
 					minLength: 1,
 					maxLength: 64,
-					description: 'fill_login only: Vault login id (from <vault>) or "auto".',
+					description: 'fill_login: Vault id or "auto".',
 				},
 				path: {
 					type: "string",
 					minLength: 1,
 					maxLength: 4096,
-					description: "upload only: workspace-relative path of the file to attach.",
+					description: "upload: workspace-relative path.",
 				},
 				reason: {
 					enum: ["captcha", "2fa", "login", "payment", "other"],
-					description:
-						'handoff only: why human input is needed ("captcha" | "2fa" | "login" | "payment" | "other").',
+					description: "handoff reason.",
 				},
 				message: {
 					type: "string",
 					minLength: 1,
 					maxLength: 500,
-					description: "handoff only: short plain-language instruction shown in the browser pane.",
+					description: "handoff: instruction for user.",
 				},
 				op: {
 					enum: ["list", "switch", "close"],
-					description: 'tabs only: "list", "switch", or "close".',
+					description: "tabs operation.",
 				},
 				tabId: {
 					type: "string",
 					minLength: 1,
 					maxLength: 128,
-					description: 'tabs only: target tabId for "switch" or "close".',
+					description: "tabs: target tabId.",
 				},
 				preset: {
 					enum: ["desktop", "mobile"],
-					description: 'viewport only: "desktop" (1280x800) or "mobile" (390x844).',
+					description: "viewport: desktop (1280x800) or mobile (390x844).",
 				},
 			},
 			required: ["action"],

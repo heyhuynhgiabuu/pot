@@ -10,7 +10,7 @@ import type { AvatarState } from "./avatar.ts";
 import { type CardHandlers, CardView } from "./CardView.tsx";
 import { dateLocale, tr } from "./i18n.ts";
 import { Avatar, Icon, StepIcon, type StepIconName } from "./icons.tsx";
-import { filePreviewable, formatSize, libraryFileUrl } from "./library.ts";
+import { filePreviewable, formatSize, libraryFileUrl, mediaKind } from "./library.ts";
 import { openLightbox } from "./lightbox-state.ts";
 import { copyText, MessageMenuPortal, ReactionPickerPortal } from "./MessageMenu.tsx";
 import { Markdown } from "./markdown.tsx";
@@ -425,17 +425,109 @@ function AttachmentImage(props: {
 	);
 }
 
+function AttachmentMedia(props: {
+	slug: string;
+	file: { path: string; name: string; size: number };
+	kind: "video" | "audio";
+}) {
+	const { slug, file, kind } = props;
+	const [broken, setBroken] = useState(false);
+	const label = displayName(file.name);
+	const url = libraryFileUrl(slug, file.path);
+	if (broken) {
+		return (
+			<a
+				className="attach-chip link-chip"
+				href={url}
+				target="_blank"
+				rel="noopener noreferrer"
+				title={file.name}
+			>
+				<Icon name={kind} size={14} />
+				<span className="attach-name" title={file.name}>
+					{label}
+				</span>
+				<span className="attach-size">{formatSize(file.size)}</span>
+			</a>
+		);
+	}
+	if (kind === "audio") {
+		return (
+			<figure className="attach-audio-card">
+				<figcaption className="attach-media-meta">
+					<span className="attach-name" title={file.name}>
+						{label}
+					</span>
+					<span className="attach-size tnum">{formatSize(file.size)}</span>
+					<a
+						className="attach-media-download"
+						href={url}
+						download={label}
+						aria-label={tr("Download {name}", { name: label })}
+					>
+						<Icon name="install" size={12} />
+					</a>
+				</figcaption>
+				{/* biome-ignore lint/a11y/useMediaCaption: user-attached audio files have no caption track */}
+				<audio
+					className="attach-audio"
+					controls
+					preload="metadata"
+					src={url}
+					aria-label={label}
+					onError={() => setBroken(true)}
+				/>
+			</figure>
+		);
+	}
+	return (
+		<figure className="attach-video-card">
+			{/* biome-ignore lint/a11y/useMediaCaption: user-attached video files have no caption track */}
+			<video
+				className="attach-video"
+				controls
+				playsInline
+				preload="metadata"
+				width={640}
+				height={360}
+				src={url}
+				aria-label={label}
+				onError={() => setBroken(true)}
+			/>
+			<figcaption className="attach-media-meta">
+				<span className="attach-name" title={file.name}>
+					{label}
+				</span>
+				<span className="attach-size tnum">{formatSize(file.size)}</span>
+				<a
+					className="attach-media-download"
+					href={url}
+					download={label}
+					aria-label={tr("Download {name}", { name: label })}
+				>
+					<Icon name="install" size={12} />
+				</a>
+			</figcaption>
+		</figure>
+	);
+}
+
 /**
  * The files sent with a user message (docs/attach-files-plan.md): previewable images render inline (clicking opens the
- * app's lightbox with the message's other images as its strip, slice 9), while every other file stays a chip opening
- * the Library's strict file route in a new tab (`noopener`).
+ * app's lightbox with the message's other images as its strip, slice 9), playable video/audio render inline players over
+ * HTTP Range, while every other file stays a chip opening the Library's strict file route in a new tab (`noopener`).
  */
 export function AttachmentChips(props: {
 	slug: string;
 	attachments: readonly { path: string; name: string; size: number }[];
 }) {
 	const images = props.attachments.filter((file) => filePreviewable(file.path));
-	const others = props.attachments.filter((file) => !filePreviewable(file.path));
+	const media = props.attachments.filter(
+		(file) => !filePreviewable(file.path) && mediaKind(file.path) !== undefined,
+	);
+	const others = props.attachments.filter(
+		(file) => !filePreviewable(file.path) && mediaKind(file.path) === undefined,
+	);
 	return (
 		<>
 			{images.length > 0 ? (
@@ -452,6 +544,18 @@ export function AttachmentChips(props: {
 									props.attachments.map((one) => one.path),
 								)
 							}
+						/>
+					))}
+				</div>
+			) : null}
+			{media.length > 0 ? (
+				<div className="attach-media-players">
+					{media.map((file) => (
+						<AttachmentMedia
+							key={file.path}
+							slug={props.slug}
+							file={file}
+							kind={mediaKind(file.path) ?? "video"}
 						/>
 					))}
 				</div>

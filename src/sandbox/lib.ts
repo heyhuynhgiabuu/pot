@@ -1,8 +1,8 @@
-// Shared sandbox plumbing (port of spikes/s1-gondolin/sandbox-lib.mjs): gondolin 0.14.0 VM
+// Shared sandbox plumbing (port of spikes/s1-gondolin/sandbox-lib.mjs): gondolin 0.15.0 VM
 // options for the krun backend, the pi-env daemon path, and the launcher command that
 // pi-env's Connection spawns.
 //
-// Ground truth for the APIs used (0.14.0, not GitHub HEAD):
+// Ground truth for the APIs used (0.15.0, not GitHub HEAD):
 // - node_modules/@earendil-works/gondolin/dist/src/vm/types.d.ts       (VMOptions)
 // - node_modules/@earendil-works/gondolin/dist/src/sandbox/server-options.d.ts (SandboxServerOptions: vmm, krunRunnerPath, rootDiskPath/Format)
 // - node_modules/@earendil-works/gondolin/dist/src/vm/core.d.ts        (VM.create/start/exec/close/fs)
@@ -15,6 +15,7 @@ import {
 	chmodSync,
 	copyFileSync,
 	existsSync,
+	constants as fsConstants,
 	linkSync,
 	mkdirSync,
 	readdirSync,
@@ -29,6 +30,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { VMOptions } from "@earendil-works/gondolin";
 import { createEgressGate } from "./egress.ts";
+import { resolveGuestImage } from "./pot-image.ts";
 import {
 	chooseVmm,
 	kvmUsable,
@@ -38,12 +40,7 @@ import {
 	sandboxHost,
 } from "./preflight.ts";
 import { runFoldersProvider, runStorage } from "./run-folders.ts";
-import {
-	currentBaseImageStamp,
-	inspectVmDisk,
-	stampFromAssets,
-	writeVmDiskMeta,
-} from "./vm-disk.ts";
+import { inspectVmDisk, stampFromAssets, writeVmDiskMeta } from "./vm-disk.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -169,6 +166,29 @@ export type VmOptionsInput = {
  * qemu-img, which need not be installed), and /workspace mounted from a host directory. Per-VM
  * memory (1G) and cpus (2) stay at the gondolin defaults.
  */
+const REFLINK_FALLBACK_CODES = new Set([
+	"ENOSYS",
+	"EXDEV",
+	"ENOTSUP",
+	"EOPNOTSUPP",
+	"EINVAL",
+	"EPERM",
+]);
+
+/** Clone `src` to `dest` via copy-on-write reflink when the filesystem supports it, falling back to a full copy. */
+export function cloneOrCopyFile(src: string, dest: string): void {
+	try {
+		copyFileSync(src, dest, fsConstants.COPYFILE_FICLONE);
+	} catch (error) {
+		const code =
+			error && typeof error === "object" && "code" in error
+				? String((error as { code?: unknown }).code)
+				: "";
+		if (!REFLINK_FALLBACK_CODES.has(code)) throw error;
+		copyFileSync(src, dest);
+	}
+}
+
 export async function vmOptions({
 	workspace,
 	disk,
@@ -180,20 +200,28 @@ export async function vmOptions({
 	const vmDir = path.dirname(disk);
 	mkdirSync(vmDir, { recursive: true, mode: 0o700 });
 	chmodSync(vmDir, 0o700);
+	const resolvedImage = await resolveGuestImage();
 	if (!existsSync(disk)) {
 		// The caller holds the disk lock: any leftover temp copy is from a crashed launcher.
 		for (const entry of readdirSync(vmDir)) {
 			if (entry.startsWith(`${path.basename(disk)}.tmp-`)) rmSync(path.join(vmDir, entry));
 		}
-		const { ensureGuestAssets } = await import("@earendil-works/gondolin");
-		const assets = await ensureGuestAssets();
-		// Atomic copy: a crash mid-copy must never leave a half-written disk at `disk`.
+		// Atomic copy-on-write clone (with plain copy fallback): avoids duplicating rootfs bytes per bot on APFS/Btrfs/XFS.
 		const tmp = `${disk}.tmp-${process.pid}`;
-		copyFileSync(assets.rootfsPath, tmp);
+		cloneOrCopyFile(resolvedImage.assets.rootfsPath, tmp);
 		renameSync(tmp, disk);
-		writeVmDiskMeta(disk, stampFromAssets(assets), now);
+		const { getAssetVersion } = await import("@earendil-works/gondolin");
+		writeVmDiskMeta(
+			disk,
+			stampFromAssets(resolvedImage.assets, getAssetVersion(), resolvedImage),
+			now,
+		);
 	} else {
-		const state = inspectVmDisk(disk, await currentBaseImageStamp());
+		const { getAssetVersion } = await import("@earendil-works/gondolin");
+		const state = inspectVmDisk(
+			disk,
+			stampFromAssets(resolvedImage.assets, getAssetVersion(), resolvedImage),
+		);
 		if (state.status === "stale") {
 			const slug = path.basename(disk, ".raw");
 			process.stderr.write(
@@ -239,12 +267,14 @@ export async function vmOptions({
 				? {
 						vmm: "krun",
 						krunRunnerPath: krunRunnerPath(),
+						imagePath: resolvedImage.imagePath,
 						rootDiskPath: disk,
 						rootDiskFormat: "raw",
 					}
 				: {
 						vmm: "qemu",
 						qemuPath: requireSandboxHost().qemuBinary,
+						imagePath: resolvedImage.imagePath,
 						rootDiskPath: disk,
 						rootDiskFormat: "raw",
 					},

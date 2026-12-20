@@ -1,5 +1,8 @@
 // Unit tests for the install-time Gondolin guest image fetcher (M11): injected fakes only, no network.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { ensureGuestAssetsCli } from "../../src/sandbox/ensure-guest-assets.ts";
 
@@ -28,6 +31,7 @@ test("ensureGuestAssetsCli skips download when guest assets are already present"
 	let ensured = false;
 	const code = await ensureGuestAssetsCli(
 		{
+			hasCustomImage: async () => undefined,
 			hasGuestAssets: () => true,
 			ensureGuestAssets: async () => {
 				ensured = true;
@@ -47,6 +51,7 @@ test("ensureGuestAssetsCli downloads guest assets when absent and prints destina
 	let ensured = false;
 	const code = await ensureGuestAssetsCli(
 		{
+			hasCustomImage: async () => undefined,
 			hasGuestAssets: () => false,
 			ensureGuestAssets: async () => {
 				ensured = true;
@@ -81,4 +86,67 @@ test("an incomplete GONDOLIN_GUEST_DIR fails without claiming a download", async
 		/GONDOLIN_GUEST_DIR \(\/tmp\/empty-guest\) does not hold a complete guest image/,
 	);
 	assert.deepEqual(lines, []);
+});
+
+test("an invalid POT_VM_IMAGE_DIR fails closed without downloading stock assets", async () => {
+	const lines: string[] = [];
+	await assert.rejects(
+		ensureGuestAssetsCli(
+			{
+				potVmImageDir: "/tmp/invalid-pot-image",
+				hasCustomImage: async () => undefined,
+				hasGuestAssets: () => true,
+				ensureGuestAssets: async () => assert.fail("must not try to download"),
+				getAssetDirectory: () => "/tmp/gondolin",
+			},
+			(line) => lines.push(line),
+		),
+		/POT_VM_IMAGE_DIR \(\/tmp\/invalid-pot-image\) does not hold a valid guest image/,
+	);
+	assert.deepEqual(lines, []);
+});
+
+test("ensureGuestAssetsCli skips stock download when a custom pot image is installed", async () => {
+	const lines: string[] = [];
+	const code = await ensureGuestAssetsCli(
+		{
+			hasCustomImage: async () => ({
+				imagePath: "/tmp/pot-custom/current",
+				buildId: "build-custom-1",
+			}),
+			hasGuestAssets: () => false,
+			ensureGuestAssets: async () => assert.fail("must not download stock image"),
+			getAssetDirectory: () => "/tmp/gondolin",
+		},
+		(line) => lines.push(line),
+	);
+	assert.equal(code, 0);
+	assert.match(lines[0] ?? "", /Pot custom VM image already present at \/tmp\/pot-custom\/current/);
+});
+
+test("ensureGuestAssetsCli ignores process.env.POT_VM_IMAGE_DIR when deps omits potVmImageDir", async () => {
+	const emptyCache = mkdtempSync(path.join(os.tmpdir(), "pot-ensure-empty-cache-"));
+	const prevOverride = process.env.POT_VM_IMAGE_DIR;
+	const prevXdg = process.env.XDG_CACHE_HOME;
+	process.env.POT_VM_IMAGE_DIR = path.join(emptyCache, "invalid-override");
+	process.env.XDG_CACHE_HOME = emptyCache;
+	try {
+		const lines: string[] = [];
+		const code = await ensureGuestAssetsCli(
+			{
+				hasGuestAssets: () => true,
+				ensureGuestAssets: async () => assert.fail("must not download"),
+				getAssetDirectory: () => "/tmp/gondolin",
+			},
+			(line) => lines.push(line),
+		);
+		assert.equal(code, 0);
+		assert.match(lines[0] ?? "", /already present at \/tmp\/gondolin/);
+	} finally {
+		if (prevOverride === undefined) delete process.env.POT_VM_IMAGE_DIR;
+		else process.env.POT_VM_IMAGE_DIR = prevOverride;
+		if (prevXdg === undefined) delete process.env.XDG_CACHE_HOME;
+		else process.env.XDG_CACHE_HOME = prevXdg;
+		rmSync(emptyCache, { recursive: true, force: true });
+	}
 });

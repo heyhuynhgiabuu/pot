@@ -9,7 +9,6 @@ import { execFile, spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { hasGuestAssets } from "@earendil-works/gondolin";
 import {
 	Connection,
 	RemoteError,
@@ -29,6 +28,7 @@ import {
 	launcherEndedLine,
 	launcherReadyLine,
 } from "./lib.ts";
+import { hasActiveGuestImageSync } from "./pot-image.ts";
 import {
 	assertGlibcSupported,
 	assertHostSupported,
@@ -144,10 +144,10 @@ export function assertSandboxSupported(): void {
 			}
 		},
 	});
-	if (!hasGuestAssets()) {
+	if (!hasActiveGuestImageSync()) {
 		throw new Error(
 			"pi-bot sandbox: the gondolin guest image is not installed (first use downloads ~330 MB) — " +
-				"boot any gondolin VM once to fetch it, or point GONDOLIN_GUEST_DIR at built assets" +
+				"boot any gondolin VM once to fetch it, or point GONDOLIN_GUEST_DIR / POT_VM_IMAGE_DIR at built assets" +
 				OFF_HINT,
 		);
 	}

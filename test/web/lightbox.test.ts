@@ -1024,10 +1024,10 @@ test("wiring: the chat column mounts the one lightbox inside its own box (never 
 test("wiring: the two entry points branch on the file (a Library row, a message chip); the float card and the '…' are untouched", () => {
 	const pane = source("InfoPane.tsx");
 	assert.match(pane, /import \{ openFileOrLightbox \} from "\.\/lightbox-state\.ts";/);
-	// The panel's default opener: images open the lightbox, doc files open LibraryDocModal, the rest go to the new tab.
+	// The panel's default opener: images open the lightbox, media files open LibraryMediaModal, doc files open LibraryDocModal, the rest go to the new tab.
 	assert.match(
 		pane,
-		/const open =\s*props\.onOpen \?\?\s*\(\(path: string\) =>\s*openFileOrLightbox\(\s*slug,\s*path,\s*files\.map\(\(file\) => file\.path\),\s*\(one\) => \{\s*const doc = libraryDocKind\(one\) \? files\.find\(\(file\) => file\.path === one\) : undefined;\s*if \(doc\) setPreviewFile\(doc\);\s*else openLibraryFile\(slug, one\);\s*\},\s*\)\);/,
+		/const open =\s*props\.onOpen \?\?\s*\(\(path: string\) =>\s*openFileOrLightbox\(\s*slug,\s*path,\s*files\.map\(\(file\) => file\.path\),\s*\(one\) => \{\s*const found = files\.find\(\(file\) => file\.path === one\);\s*if \(found && mediaKind\(one\)\) setMediaFile\(found\);\s*else if \(found && libraryDocKind\(one\)\) setPreviewFile\(found\);\s*else openLibraryFile\(slug, one\);\s*\},\s*\)\);/,
 	);
 	assert.match(pane, /onClick=\{\(\) => open\(file\.path\)\}/, "the row's own click");
 	assert.match(
@@ -1043,7 +1043,11 @@ test("wiring: the two entry points branch on the file (a Library row, a message 
 	assert.match(timeline, /props\.attachments\.filter\(\(file\) => filePreviewable\(file\.path\)\)/);
 	assert.match(
 		timeline,
-		/props\.attachments\.filter\(\(file\) => !filePreviewable\(file\.path\)\)/,
+		/props\.attachments\.filter\(\s*\(file\) => !filePreviewable\(file\.path\) && mediaKind\(file\.path\) !== undefined,\s*\)/,
+	);
+	assert.match(
+		timeline,
+		/props\.attachments\.filter\(\s*\(file\) => !filePreviewable\(file\.path\) && mediaKind\(file\.path\) === undefined,\s*\)/,
 	);
 	assert.match(
 		timeline,
