@@ -11,8 +11,10 @@ import { calculateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { CompactionEntry } from "@earendil-works/pi-durable";
 import {
 	CompactRequestDoc,
+	DEFAULT_BOT_COMPACTION,
 	readBotContext,
 	requestManualCompact,
+	resolveCompactionPolicy,
 } from "../src/core/context-info.ts";
 import { getOwnerTimezone } from "../src/core/routine-store.ts";
 import { localDay } from "../src/core/schedule.ts";
@@ -328,4 +330,42 @@ test("web routes: auth 401, CSRF 403, malformed requestId 400, unknown bot 404, 
 			}),
 		},
 	);
+});
+
+test("default bot compaction uses 32,768 reserveTokens and clamps small custom-provider windows cleanly", async () => {
+	const policy = resolveCompactionPolicy(
+		{ provider: FAUX_PROVIDER, modelId: FAUX_MODEL_ID },
+		undefined,
+	);
+	assert.equal(DEFAULT_BOT_COMPACTION.reserveTokens, 32_768);
+	assert.equal(policy.reserveTokens, 32_768);
+	assert.equal(policy.keepRecentTokens, 20_000);
+
+	// Small local model windows (32k / 64k) must clamp blockingAt and autoAt to >= 0 without NaN.
+	const clamp = (contextWindow: number) => {
+		const blockingAt = Math.max(0, contextWindow - policy.reserveTokens);
+		const autoAt = Math.max(0, blockingAt - policy.backgroundTokens);
+		assert.ok(Number.isFinite(blockingAt) && blockingAt >= 0);
+		assert.ok(Number.isFinite(autoAt) && autoAt >= 0);
+		return { blockingAt, autoAt };
+	};
+	assert.deepEqual(clamp(32_768), { blockingAt: 0, autoAt: 0 });
+	assert.deepEqual(clamp(65_536), { blockingAt: 32_768, autoAt: 0 });
+
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-ctx-reserve-"));
+	try {
+		const bot = await openFauxBot(dir, { responses: [assistantReply("ok")] });
+		try {
+			await bot.root.submit({ type: "input", ...(await userInput(bot, "Hi", "pi")) }, ctx);
+			await bot.root.waitForIdle(ctx);
+			const info = await readBotContext(bot, bot.root);
+			assert.equal(info.state, "measured");
+			assert.ok(typeof info.contextWindow === "number" && info.contextWindow > 32_768);
+			assert.equal(info.blockingAt, info.contextWindow - 32_768);
+		} finally {
+			await bot.close();
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

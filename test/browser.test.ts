@@ -50,6 +50,7 @@ import {
 	type BrowserTabInfo,
 	CdpPipeClient,
 	ChromeNotFoundError,
+	cleanupOrphanChromeProfiles,
 	createCdpBrowserEngine,
 	findBrowserChrome,
 	VIEWPORT_PRESETS,
@@ -201,7 +202,8 @@ function makeMockEngine(): {
 				url: active?.url ?? "about:blank",
 				title: active?.title ?? "",
 				tabId: s.activeTabId,
-				data: Buffer.from("fake-jpeg-bytes").toString("base64"),
+				// Valid minimal 1x1 JPEG (with SOI + EOI) so `createFitImagesExtension` decodes and preserves the image block.
+				data: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==",
 				mimeType: "image/jpeg",
 			};
 		},
@@ -605,7 +607,7 @@ test("browser tool: scheme/SSRF refusal, URL provenance, actions (open/snapshot/
 			);
 			assert.ok(imgBlock, "expected image content block in screenshot result");
 			assert.equal(imgBlock.mimeType, "image/jpeg");
-			assert.equal(imgBlock.data, Buffer.from("fake-jpeg-bytes").toString("base64"));
+			assert.ok(imgBlock.data.length > 0);
 
 			// 5. tabs list, switch, close.
 			const listed = await runBrowserTurn(
@@ -2157,4 +2159,35 @@ test("detectAntiBotPage flags HTTP 403/429, Google sorry pages, and Cloudflare i
 	assert.ok(
 		formatted.includes("</untrusted-web>\nNote: Blocked by site automated-access protection"),
 	);
+});
+
+test("cleanupOrphanChromeProfiles removes only dead-PID pibot-chrome directories and preserves live/file/symlink/unrelated entries", () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "pibot-orphan-chrome-test-"));
+	try {
+		const deadDir = path.join(tmp, "pibot-chrome-999999-abc");
+		const liveSelfDir = path.join(tmp, `pibot-chrome-${process.pid}-self`);
+		const liveOtherDir = path.join(tmp, "pibot-chrome-424242-live");
+		const unrelatedDir = path.join(tmp, "other-dir-123");
+		for (const d of [deadDir, liveSelfDir, liveOtherDir, unrelatedDir]) {
+			mkdirSync(d, { recursive: true });
+			writeFileSync(path.join(d, "marker"), "x");
+		}
+		writeFileSync(path.join(tmp, "pibot-chrome-999999-file"), "x");
+		symlinkSync(unrelatedDir, path.join(tmp, "pibot-chrome-999999-link"));
+		const removed = cleanupOrphanChromeProfiles(tmp, (pid) => pid === 424242);
+		assert.equal(removed, 1);
+		const remaining = readdirSync(tmp).sort();
+		assert.deepEqual(
+			remaining,
+			[
+				"other-dir-123",
+				`pibot-chrome-${process.pid}-self`,
+				"pibot-chrome-424242-live",
+				"pibot-chrome-999999-file",
+				"pibot-chrome-999999-link",
+			].sort(),
+		);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
 });

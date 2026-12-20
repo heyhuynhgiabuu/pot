@@ -128,6 +128,9 @@ function openInBrowser(url: string): void {
 	}
 }
 
+/** Hard cap before a hung `SIGINT`/`SIGTERM` teardown forces exit so daemons never wedge indefinitely. */
+export const SHUTDOWN_WATCHDOG_MS = 12_000;
+
 /** Run the HTTP server, optionally with a separate UI build and model registry for development. */
 export async function main({
 	uiDir,
@@ -156,6 +159,7 @@ export async function main({
 		bot = await openBotHarness({
 			models,
 			exclusive: true,
+			connectorRestoreWaitMs: 2_000,
 			extraExtensions: [rooms.extension],
 			beforeResume: (opened) => {
 				rooms.attach(
@@ -290,7 +294,16 @@ export async function main({
 			}
 			shuttingDown = true;
 			console.error(`pi-bot: ${signal}, closing`);
-			void stop().then(() => resolve(0));
+			const watchdog = setTimeout(() => {
+				clearRunningServer(bot.stateDir, process.pid);
+				console.error(`pi-bot: shutdown timed out after ${SHUTDOWN_WATCHDOG_MS}ms, forcing exit`);
+				process.exit(1);
+			}, SHUTDOWN_WATCHDOG_MS);
+			watchdog.unref();
+			void stop().then(() => {
+				clearTimeout(watchdog);
+				resolve(0);
+			});
 		};
 		process.on("SIGINT", () => shutdown("SIGINT"));
 		process.on("SIGTERM", () => shutdown("SIGTERM"));

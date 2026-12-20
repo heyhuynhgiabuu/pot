@@ -114,6 +114,10 @@ export async function openFauxBot(
 		push?: Parameters<typeof openBotHarness>[0]["push"];
 		/** MCP connectors (`openBotHarness({ connectors })`, docs/connectors-design.md): the servers, the vault, the fetch. */
 		connectors?: Parameters<typeof openBotHarness>[0]["connectors"];
+		/** Bounded wait for `connectors.restore()` during startup (`openBotHarness({ connectorRestoreWaitMs })`). */
+		connectorRestoreWaitMs?: number;
+		/** Called when `pi-images` WASM instance is dropped after idle (`openBotHarness({ onImagesDropped })`). */
+		onImagesDropped?: () => void;
 		/** More extensions after the slow tool (e.g. a hook that prices the faux answers, whose cost is always 0). */
 		extensions?: Extension[];
 		/** One stderr line per failed turn (tests). */
@@ -154,6 +158,10 @@ export async function openFauxBot(
 		...(options.notifySetTimer ? { notifySetTimer: options.notifySetTimer } : {}),
 		...(options.push ? { push: options.push } : {}),
 		...(options.connectors ? { connectors: options.connectors } : {}),
+		...(options.connectorRestoreWaitMs === undefined
+			? {}
+			: { connectorRestoreWaitMs: options.connectorRestoreWaitMs }),
+		...(options.onImagesDropped ? { onImagesDropped: options.onImagesDropped } : {}),
 	});
 	return { ...bot, faux };
 }

@@ -8,7 +8,12 @@
 // exactly the tools it offered before: no record, no connector, nothing selected.
 import type { AgentState, ConversationId, Tx } from "@earendil-works/pi-durable";
 import { AgentDoc } from "@earendil-works/pi-durable";
-import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
+import {
+	createMcpToolName,
+	isMcpInputSchemaDeclarable,
+	mcpNamespace,
+	normalizeMcpInputSchema,
+} from "@earendil-works/pi-mcp";
 import { DEFAULT_ACCOUNT, isValidAccount } from "./connector-vault.ts";
 
 /** The code mode extension a connector's tools are reached through (decision C): one visible tool, never one per endpoint. */
@@ -53,6 +58,26 @@ export function connectorExtensionName(server: string, bot: string): string {
 /** The extension's name for one of `server`'s tools, as a conversation's `tools` filter and the adapter name it. */
 export function connectorToolName(server: string, tool: string): string {
 	return createMcpToolName(server, tool);
+}
+
+/**
+ * Normalize an MCP/App Pack tool input schema and guard model-facing callers with `isMcpInputSchemaDeclarable`
+ * (`node_modules/@earendil-works/pi-mcp/dist/input-schema.d.ts:6-11`). Any schema with non-declarable property names
+ * (e.g. `$vectorSearch`, `StartTime<`) is forcibly restricted to codemode (`callers: ["tools"]`, never `deferred: true`)
+ * so one bad server schema can never trigger an Anthropic HTTP 400 that aborts the whole turn.
+ */
+export function normalizeConnectorToolSchema(
+	rawSchema: Record<string, unknown>,
+	preferredCallers: readonly ("model" | "tools")[] = ["tools"],
+): {
+	parameters: Record<string, unknown>;
+	callers: readonly ("model" | "tools")[];
+	declarable: boolean;
+} {
+	const parameters = normalizeMcpInputSchema(rawSchema);
+	const declarable = isMcpInputSchemaDeclarable(parameters);
+	const callers: readonly ("model" | "tools")[] = declarable ? preferredCallers : ["tools"];
+	return { parameters, callers, declarable };
 }
 
 /**

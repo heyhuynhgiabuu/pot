@@ -7,13 +7,16 @@ import type { Models } from "@earendil-works/pi-ai";
 import type {
 	Conversation,
 	ConversationId,
+	ConversationRetryPolicy,
+	ConversationStreamOptions,
 	Extension,
 	Harness as HarnessType,
 	SetTimer,
 } from "@earendil-works/pi-durable";
 import { configure, createRegistry, Harness } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
+import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
+import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { createBashTool, createCodingTools } from "@earendil-works/pi-durable/tools";
@@ -38,6 +41,7 @@ import { createBrowserSessionStore } from "./browser-sessions.ts";
 import { ChatRecall } from "./chat-recall.ts";
 import { createConnectorVault } from "./connector-vault.ts";
 import { type Connectors, type ConnectorsOptions, createConnectors } from "./connectors.ts";
+import { DEFAULT_BOT_COMPACTION } from "./context-info.ts";
 import { type CookieJar, createCookieJar } from "./cookie-jar.ts";
 import { watchTurnFailures } from "./failure-log.ts";
 import { Identity } from "./identity.ts";
@@ -186,6 +190,19 @@ export function botDataDir(): string {
 	return process.env.PI_BOT_DATA || path.join(process.cwd(), "data");
 }
 
+/** Provider-level stream retry defaults (`pi-durable/dist/harness/types.d.ts:608-624`): enables `pi-ai` `Retry-After` waits up to 60s on 429/529/5xx. */
+export const DEFAULT_BOT_STREAM_OPTIONS: ConversationStreamOptions = {
+	maxRetries: 2,
+	maxRetryDelayMs: 60_000,
+};
+
+/** Durable generation retry defaults (`pi-durable/dist/harness/types.d.ts:626-631`): 5 attempts (4s→8s→16s→32s→60s = 120s durable backoff). */
+export const DEFAULT_BOT_RETRY_POLICY: Partial<ConversationRetryPolicy> = {
+	maxRetries: 5,
+	baseDelayMs: 4_000,
+	maxAgentDelayMs: 60_000,
+};
+
 /** The only environment variables the bash tool passes to commands (no inheritance of the host env). */
 const SHELL_ENV_ALLOW_LIST = ["PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "USER", "SHELL"];
 
@@ -205,7 +222,7 @@ function shellEnvAllowList(): Record<string, string> {
  */
 function hardenedCodingTools(sandboxed: boolean, images?: ImageProcessor): Extension {
 	// `images`: the read tool then turns a photo upright and shrinks it to the model's 2000×2000 limit instead of
-	// refusing it (Photon WASM, prepared in a worker; pi-durable's processor).
+	// refusing it (pi-images WASM, ~18 MiB peak with idle release; pi-durable's processor).
 	const coding = createCodingTools({ images });
 	return {
 		...coding,
@@ -322,6 +339,14 @@ export async function openBotHarness(options: {
 	browser?: Partial<Pick<BrowserOptions, "engine" | "sessionStore" | "maxSnapshotChars">>;
 	/** One stderr line per failed turn (never user aborts); default writes to `process.stderr`. */
 	log?: (line: string) => void;
+	/** Called when the `pi-images` WASM instance is released after idle timeout (`NodePiImagesOptions.onDropped`). */
+	onImagesDropped?: () => void;
+	/**
+	 * Optional cap in ms to wait for `connectors.restore()` during startup before resuming and continuing remaining
+	 * slow MCP handshakes in the background (with `ToolNamespace.pending: true` + `withBotLock`). Omitted = await all
+	 * connectors synchronously (default for tests and CLI).
+	 */
+	connectorRestoreWaitMs?: number;
 }): Promise<BotHarness> {
 	const dir = path.resolve(options.dataDir ?? botDataDir());
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -345,9 +370,15 @@ export async function openBotHarness(options: {
 		registry.install(extension);
 		baseline.push(extension);
 	};
-	// A broken Photon install must not keep the harness from opening: without the processor the read tool keeps
-	// today's behavior (large photos are refused).
-	const images = await createNodePhotonImages().catch(() => undefined);
+	// A broken pi-images install must not keep the harness from opening: without the processor the read tool keeps
+	// its fallback behavior (large photos are refused). Defaults to `worker: true` so WASM image resizing runs off the
+	// main event loop (`node_modules/@earendil-works/pi-durable/dist/images/pi-images/node.d.ts:3-16`, ~18 MiB peak vs
+	// Photon ~229 MiB). Only uses `worker: false` when a test explicitly passes `onImagesDropped`.
+	const images = await createNodePiImages(
+		options.onImagesDropped
+			? { worker: false, idleMs: 1_000, onDropped: options.onImagesDropped }
+			: { worker: true, idleMs: 30_000 },
+	).catch(() => undefined);
 	install(hardenedCodingTools(useSandbox, images));
 	install(Identity); // before Lead/Memory/Team: the bot's name leads the system prompt sections
 	install(Responsibility);
@@ -571,6 +602,9 @@ export async function openBotHarness(options: {
 	for (const extension of options.extraExtensions ?? []) install(extension);
 	// Last bash wrapper: approval-log collection stays inside the bot's exclusive command window.
 	install(createBotBashMutex());
+	// Fit model-visible tool images (MCP tools, codemode `image()`, browser screenshots) before commit
+	// (`node_modules/@earendil-works/pi-durable/dist/images/fit.d.ts:34-40`). Installed after other `afterTool` hooks.
+	if (images) install(createFitImagesExtension(images));
 	// Last of the hook holders, so its `afterResponse` reads the message after every other extension saw it.
 	install(usage.extension);
 	// ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -655,7 +689,12 @@ export async function openBotHarness(options: {
 				models: observedModels,
 				registry,
 				// The pin: the default extension selection is the baseline, never "every installed extension".
-				settings: { extensions: baseline },
+				settings: {
+					extensions: baseline,
+					compaction: DEFAULT_BOT_COMPACTION,
+					stream: DEFAULT_BOT_STREAM_OPTIONS,
+					retry: DEFAULT_BOT_RETRY_POLICY,
+				},
 				// Conversation → bot (binding doc) → that bot's cached env; unbound conversations throw.
 				env: (target) => envs.resolve(target),
 				...(runTrace ? { telemetry: runTrace.telemetry } : {}),
@@ -836,8 +875,13 @@ export async function openBotHarness(options: {
 
 		await routines.revive(); // a routine whose task died while the process was down must fire again
 		// A restart opens with an empty registry while the conversations still select their connectors: reconnect and
-		// install them before any turn can ask for one. A server that is down keeps its tools absent (fail closed).
-		await connectors.restore();
+		// install them before any turn can ask for one. When `connectorRestoreWaitMs` is set, slow handshakes continue
+		// in the background under `withBotLock` while `ToolNamespace.pending: true` holds only calls to that namespace.
+		await connectors.restore(
+			options.connectorRestoreWaitMs === undefined
+				? undefined
+				: { waitMs: options.connectorRestoreWaitMs },
+		);
 		await jobs.prepare();
 		await options.beforeResume?.(bot);
 		notifications.attach(harness);

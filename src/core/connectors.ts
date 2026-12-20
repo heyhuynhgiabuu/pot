@@ -45,14 +45,17 @@
 import path from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { discover } from "@earendil-works/pi-codemode/discovery";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import type {
+	Agent,
 	EntryRecord,
 	Extension,
 	Harness,
 	HookApi,
 	JsonObject,
 	ToolHookCall,
+	ToolNamespace,
 	ToolRegistration,
 	ToolTaskInput,
 } from "@earendil-works/pi-durable";
@@ -67,7 +70,12 @@ import {
 	UserEntry,
 } from "@earendil-works/pi-durable";
 import type { CodemodeToolDetails } from "@earendil-works/pi-durable/codemode";
-import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import {
+	CODEMODE_TOOL_NAME,
+	createCodemodeExtension,
+	DEFAULT_CODEMODE_INLINE_BUDGET,
+	discoveryCatalog,
+} from "@earendil-works/pi-durable/codemode";
 import type {
 	CallToolResult,
 	ContentBlock,
@@ -80,7 +88,6 @@ import {
 	McpClient,
 	McpHttpError,
 	mcpNamespace,
-	normalizeMcpInputSchema,
 	StreamableHttpTransport,
 	toLlmContent,
 } from "@earendil-works/pi-mcp";
@@ -151,6 +158,7 @@ import {
 	connectorAccount,
 	connectorExtensionName,
 	connectorToolName,
+	normalizeConnectorToolSchema,
 } from "./connectors-store.ts";
 import { JobMetaDoc } from "./job-store.ts";
 import { readPermissions } from "./permissions-store.ts";
@@ -283,9 +291,11 @@ export type Connectors = {
 	/**
 	 * Install every connector of every registered bot, connecting its servers: a restart opens with an empty registry,
 	 * while the conversations still select those extension names. A server that cannot be reached is reported and its
-	 * tools stay absent (fail closed); it never keeps the harness from opening.
+	 * tools stay absent (fail closed); it never keeps the harness from opening. When `waitMs` is given, slow handshakes
+	 * continue in the background under `withBotLock` after `waitMs` while `ToolNamespace.pending: true` holds only calls
+	 * to that namespace.
 	 */
-	restore(): Promise<void>;
+	restore(options?: { waitMs?: number }): Promise<void>;
 	/**
 	 * Run `task` with no other server or connector change in flight (review m2, m1): `addServer`, `removeServer`, a bot's
 	 * connector change (`setBotConnectors`) and a credential write plus its `refresh` all take this one queue, so a
@@ -599,22 +609,44 @@ function toolDescription(tool: McpTool, mode: ConnectorToolMode): string {
 }
 
 /**
+ * Compact `api()` discovery summary of an agent's code-mode namespaces for routine/delegated task prompts
+ * (pi-durable@1.10.0 `discoveryCatalog`, codemode/describe.d.ts:30-33), capped so prompts stay small.
+ */
+export function compactTaskApiCatalog(
+	agent: Agent,
+	namespaces?: readonly string[],
+	maxChars = 1_500,
+): string | undefined {
+	const catalog = discoveryCatalog(agent);
+	const names = namespaces ? [...namespaces] : catalog.namespaces.map((ns) => ns.name);
+	if (names.length === 0) return undefined;
+	const raw = discover(catalog, "api", names);
+	const text = (typeof raw === "string" ? raw : JSON.stringify(raw)).trim();
+	if (!text) return undefined;
+	if (text.length <= maxChars) return text;
+	return `${text.slice(0, Math.max(0, maxChars - 2)).trimEnd()}\n…`;
+}
+
+/**
  * One MCP tool as a pi-durable tool: `callers: ["tools"]` so only a code mode script can reach it, `replay: "safe"` for a
  * read (an interrupted call may run again) and the default "unsafe" for anything else (decision D5).
  */
 function mcpTool(
 	connection: Connection,
 	server: string,
+	namespace: ToolNamespace,
 	tool: McpTool,
 	mode: ConnectorToolMode,
 	getSecrets: () => Promise<readonly ConnectorSecret[]>,
 ): ToolRegistration {
+	const { parameters, callers } = normalizeConnectorToolSchema(tool.inputSchema, ["tools"]);
 	return defineTool({
 		name: connectorToolName(server, tool.name),
+		namespace,
 		description: toolDescription(tool, mode),
-		// MCP tool arguments are an object schema, sometimes without `type`/`properties`; providers require both.
-		parameters: normalizeMcpInputSchema(tool.inputSchema),
-		callers: ["tools"],
+		// MCP tool arguments are normalized and guarded with `isMcpInputSchemaDeclarable` (connectors-store.ts).
+		parameters,
+		callers,
 		...(mode === "read" ? { replay: "safe" as const } : {}),
 		execute: async (args) => {
 			// The account's secrets are read ONCE per call (so a rotation between two calls still takes effect, and a whole
@@ -893,6 +925,8 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 	let closeEpoch = 0;
 	const retryTimers = new Map<string, () => void>();
 	const retryGen = new Map<string, number>();
+	const connectingClients = new Set<McpClient>();
+	const pendingRestores = new Set<Promise<void>>();
 	let sandbox: CodemodeSandboxBase | undefined;
 	const vault: ConnectorVault =
 		options.vault ?? createConnectorVault(path.join(options.dataDir, "state", "vault.json"));
@@ -1082,7 +1116,11 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 	 * even handshakes a server it has no credential for — and `ConnectorNeedsCredentialError` says why. `options.fetch`
 	 * (a test's fake transport) is used as the gated fetch's base, so the origin gate applies in tests too.
 	 */
-	async function connect(server: string, account: string): Promise<Connection> {
+	async function connect(
+		server: string,
+		account: string,
+		expectedEpoch?: number,
+	): Promise<Connection> {
 		const key = connectorConnectionKey(server, account);
 		const connected = connections.get(key);
 		if (connected) return connected;
@@ -1093,7 +1131,8 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			throw new Error(
 				`unknown MCP server ${JSON.stringify(server)}: it is not connected in this install`,
 			);
-		const epochAtStart = closeEpoch;
+		const epochAtStart = expectedEpoch ?? closeEpoch;
+		if (closeEpoch !== epochAtStart) throw new Error("connectors closed");
 		const origin = connectorOrigin(config.url);
 		const oauthServer = config.auth?.kind === "mcp-oauth" || config.auth?.kind === "static-oauth";
 		const readSecret = () => secretOf(server, account);
@@ -1113,6 +1152,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			// The secret is READ here (a missing one refuses before any request) and read again per request by the
 			// providers below; only the presence check needs it now.
 			const secret = await secretOf(server, account);
+			if (closeEpoch !== epochAtStart) throw new Error("connectors closed");
 			if (oauthServer) {
 				if (secret.state === "missing") throw await missingOAuthError();
 				if (secret.state === "error")
@@ -1159,9 +1199,12 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				// No server-to-client stream in this slice: a bot calls tools, it does not react to server events.
 				openGetStream: false,
 			});
+			if (closeEpoch !== epochAtStart) throw new Error("connectors closed");
 			let tools: readonly McpTool[];
+			connectingClients.add(client);
 			try {
 				await client.connect(transport);
+				if (closeEpoch !== epochAtStart) throw new Error("connectors closed");
 				tools = await client.listTools();
 			} catch (error) {
 				await client.close().catch(() => {});
@@ -1190,6 +1233,8 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				if (error instanceof McpAuthRequiredError)
 					throw new ConnectorNeedsCredentialError(server, account, keyRefusedText(server));
 				throw new Error(detail);
+			} finally {
+				connectingClients.delete(client);
 			}
 			// Read AGAIN before the connection is cached (PR 75 review): a grant or credential REMOVED while the handshake ran (a
 			// Disconnect under a tools request) leaves a client nobody may call through. It is closed and never cached, so no
@@ -1234,7 +1279,11 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 	 * no way to reach a write through a build that skipped the gate (review MINOR 4). The hook itself is `gateHookFor`,
 	 * the single implementation, shared by every bot's build and given this server's name prefix.
 	 */
-	async function build(slug: string, connector: ConnectorRecord): Promise<Extension> {
+	async function build(
+		slug: string,
+		connector: ConnectorRecord,
+		expectedEpoch?: number,
+	): Promise<Extension> {
 		const account = connectorAccount(connector);
 		const httpPack = httpPacks.get(connector.server);
 		if (httpPack && options.appPacks) {
@@ -1295,16 +1344,20 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			});
 			return extension;
 		}
-		const connection = await connect(connector.server, account);
+		const connection = await connect(connector.server, account, expectedEpoch);
 		// The tools of this bot redact the secrets of ITS account before any text reaches the model, reading them per call: a
 		// rotation must also redact the NEW secret (statement in docs/connectors-design.md, slice 3). For a `static-oauth`
 		// app that is the access token AND the owner's client secret (docs/google-design.md D6).
 		const getSecrets = () => redactionSecretsOf(connector.server, account);
+		const namespace: ToolNamespace = {
+			name: mcpNamespace(connector.server),
+			description: `Tools of the ${connector.server} connector.`,
+		};
 		const tools = connection.tools.flatMap((tool) => {
 			const mode = connector.tools[tool.name];
 			return mode === undefined || mode === "off"
 				? []
-				: [mcpTool(connection, connector.server, tool, mode, getSecrets)];
+				: [mcpTool(connection, connector.server, namespace, tool, mode, getSecrets)];
 		});
 		const preset =
 			tools.length > 0 && connection.config.preset
@@ -1320,10 +1373,8 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 		const skillSectionId = preset?.id ?? customPack?.id;
 		const extension = defineExtension({
 			name: connectorExtensionName(connector.server, slug),
-			namespace: {
-				name: mcpNamespace(connector.server),
-				description: `Tools of the ${connector.server} connector.`,
-			},
+			namespace,
+			namespaces: [namespace],
 			tools,
 			hooks: [hook(ToolTask, { beforeTool: gateHookFor(connector.server) })],
 			...(skillText !== undefined && skillSectionId !== undefined
@@ -1335,6 +1386,25 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				: {}),
 		});
 		return extension;
+	}
+
+	/**
+	 * Placeholder extension while a connector is connecting or reconnecting (`ToolNamespace.pending`, pi-durable@1.10.0):
+	 * unrelated tools keep running immediately while calls targeting this namespace wait for its tools to arrive.
+	 */
+	function pendingConnectorExtension(slug: string, server: string): Extension {
+		const namespace: ToolNamespace = {
+			name: mcpNamespace(server),
+			description: `Tools of the ${server} connector (connecting).`,
+			pending: true,
+		};
+		return defineExtension({
+			name: connectorExtensionName(server, slug),
+			namespace,
+			namespaces: [namespace],
+			tools: [],
+			hooks: [hook(ToolTask, { beforeTool: gateHookFor(server) })],
+		});
 	}
 
 	/** Extension names installed per CONNECTION (`server@account`): the count that decides when a client may close. */
@@ -1411,25 +1481,69 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 	async function installFor(
 		slug: string,
 		connector: ConnectorRecord,
-		retryOptions?: { retryAttempt: number; generation: number; epoch: number },
+		retryOptions?: {
+			retryAttempt: number;
+			generation: number;
+			epoch: number;
+			lockCommit?: boolean;
+		},
 	): Promise<Extension> {
-		const key = connectorConnectionKey(connector.server, connectorAccount(connector));
+		const account = connectorAccount(connector);
+		const key = connectorConnectionKey(connector.server, account);
 		const sKey = statusKey(slug, connector.server);
 		const epochAtStart = retryOptions ? retryOptions.epoch : closeEpoch;
 		const gen = retryOptions ? retryOptions.generation : cancelRetry(slug, connector.server);
 		const nextAttempt = retryOptions?.retryAttempt ?? 0;
+		const lockCommit = retryOptions?.lockCommit === true;
+		if (closeEpoch !== epochAtStart || retryGen.get(sKey) !== gen) {
+			throw new Error("connector install superseded");
+		}
+		const runCommit = async (fn: () => Promise<void>): Promise<void> =>
+			lockCommit ? withBotLock(open(), slug, fn) : fn();
+		const stillAssigned = async (): Promise<"ok" | "removed" | "superseded"> => {
+			if (closeEpoch !== epochAtStart || retryGen.get(sKey) !== gen) {
+				return "superseded";
+			}
+			if (!lockCommit) return "ok";
+			if (!harness) return "superseded";
+			const current = await botBySlug(open(), slug);
+			if (!harness || closeEpoch !== epochAtStart || retryGen.get(sKey) !== gen) {
+				return "superseded";
+			}
+			const named = (current?.connectors ?? []).find((c) => c.server === connector.server);
+			if (!current || !named) return "removed";
+			if (connectorAccount(named) !== account) return "superseded";
+			return "ok";
+		};
 		buildLeases.set(key, (buildLeases.get(key) ?? 0) + 1);
+		if (registry && statuses.get(sKey)?.state !== "ready") {
+			installed().install(pendingConnectorExtension(slug, connector.server));
+		}
 		try {
-			const extension = await build(slug, connector);
-			if (closeEpoch !== epochAtStart || retryGen.get(sKey) !== gen) return extension;
-			remember(slug, connector.server, connectorAccount(connector), "ready");
-			installed().install(extension);
-			await countInstalled(key, extension.name);
+			const extension = await build(slug, connector, epochAtStart);
+			await runCommit(async () => {
+				const state = await stillAssigned();
+				if (state === "removed") {
+					await dropExtension(connectorExtensionName(connector.server, slug));
+					statuses.delete(sKey);
+					return;
+				}
+				if (state !== "ok") return;
+				remember(slug, connector.server, account, "ready");
+				installed().install(extension);
+				await countInstalled(key, extension.name);
+			});
 			return extension;
 		} catch (error) {
-			const account = connectorAccount(connector);
 			const detail = await redactFor(connector.server, account, errorText(error));
-			if (closeEpoch === epochAtStart && retryGen.get(sKey) === gen) {
+			await runCommit(async () => {
+				const assigned = await stillAssigned();
+				if (assigned === "removed") {
+					await dropExtension(connectorExtensionName(connector.server, slug));
+					statuses.delete(sKey);
+					return;
+				}
+				if (assigned !== "ok") return;
 				// Fail closed across an ACCOUNT SWITCH too: the extension name does not carry the account, so a build that failed
 				// must not leave the previous account's extension (and client, and token) selectable under that name. Dropping it
 				// is what makes "needs credential" mean no tools at all, rather than the tools of the account the bot just left.
@@ -1452,7 +1566,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				if (state === "unavailable") {
 					scheduleRetry(slug, connector.server, nextAttempt, gen, epochAtStart);
 				}
-			}
+			});
 			// The THROWN message is redacted too (review MAJOR 2): callers log it (`setBotConnectors`, a route) and a raw
 			// secret must not travel in it. The type is kept, because the caller decides on it (a missing credential is
 			// saved with a status, an unreachable server fails the change).
@@ -1672,6 +1786,8 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 	/** Code mode extension (decision C): scripts see a server's tools grouped by its extension's namespace. */
 	const scriptExtension = createCodemodeExtension({
 		sandbox: codeSandbox(),
+		// Compact `api()` discovery (pi-durable@1.9.0+): list namespaces/names only, never dump full schemas every turn.
+		inlineBudget: DEFAULT_CODEMODE_INLINE_BUDGET,
 		// No `models.*` globals: a connector script needs tools, not a second way to spend the owner's tokens.
 		models: false,
 	});
@@ -1719,12 +1835,63 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			harness = h;
 			registry = r;
 		},
-		async restore() {
+		async restore(restoreOptions) {
+			const epoch = closeEpoch;
 			const bots = await listBots(open());
-			const tasks = bots.flatMap((record) =>
-				(record.connectors ?? []).map((connector) => installOrReport(record.slug, connector)),
-			);
-			await Promise.allSettled(tasks);
+			for (const record of bots) {
+				for (const connector of record.connectors ?? []) {
+					if (statuses.get(statusKey(record.slug, connector.server))?.state !== "ready") {
+						installed().install(pendingConnectorExtension(record.slug, connector.server));
+					}
+				}
+			}
+			const waitMs = restoreOptions?.waitMs;
+			if (waitMs === undefined) {
+				const tasks = bots.flatMap((record) =>
+					(record.connectors ?? []).map((connector) => installOrReport(record.slug, connector)),
+				);
+				await Promise.allSettled(tasks);
+				return;
+			}
+			const tasks: Promise<void>[] = [];
+			for (const record of bots) {
+				for (const connector of record.connectors ?? []) {
+					const slug = record.slug;
+					const server = connector.server;
+					const gen = cancelRetry(slug, server);
+					const task: Promise<void> = installOrReport(slug, connector, {
+						retryAttempt: 0,
+						generation: gen,
+						epoch,
+						lockCommit: true,
+					})
+						.then(() => undefined)
+						.catch((error) => {
+							if (closeEpoch !== epoch) return;
+							process.stderr.write(
+								`pi-bot connectors: restore for ${slug}/${server} aborted: ${errorText(error)}\n`,
+							);
+						})
+						.finally(() => {
+							pendingRestores.delete(task);
+						});
+					pendingRestores.add(task);
+					tasks.push(task);
+				}
+			}
+			if (waitMs <= 0 || tasks.length === 0) return;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await Promise.race([
+					Promise.allSettled(tasks),
+					new Promise<void>((resolve) => {
+						timer = setTimeout(resolve, waitMs);
+						timer.unref();
+					}),
+				]);
+			} finally {
+				if (timer !== undefined) clearTimeout(timer);
+			}
 		},
 		exclusive,
 		servers() {
@@ -2019,15 +2186,20 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			closeEpoch += 1;
 			cancelAllRetries();
 			const clients = [...connections.values()];
+			const inFlight = [...connectingClients];
 			connections.clear();
+			connectingClients.clear();
 			installedOf.clear();
 			buildLeases.clear();
 			dropped.clear();
 			invalidated.clear();
 			statuses.clear();
+			// Close in-flight handshakes first so background restores unblock immediately before draining.
+			for (const client of inFlight) await client.close().catch(() => {});
+			for (const connection of clients) await connection.client.close().catch(() => {});
+			await Promise.allSettled([...pendingRestores]);
 			// A refresh in flight may have rotated the refresh token: its answer is saved before anything closes (§6).
 			await oauth.settled();
-			for (const connection of clients) await connection.client.close().catch(() => {});
 			await sandbox?.close().catch(() => {});
 			sandbox = undefined;
 		},
@@ -2150,7 +2322,12 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 	async function installOrReport(
 		slug: string,
 		connector: ConnectorRecord,
-		retryOptions?: { retryAttempt: number; generation: number; epoch: number },
+		retryOptions?: {
+			retryAttempt: number;
+			generation: number;
+			epoch: number;
+			lockCommit?: boolean;
+		},
 	): Promise<boolean> {
 		try {
 			await installFor(slug, connector, retryOptions);
