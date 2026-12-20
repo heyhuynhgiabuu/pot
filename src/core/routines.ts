@@ -1782,22 +1782,11 @@ function createOps(fire: FireTask) {
 // ── The tool, the floor and the extension ───────────────────────────────────────────────────────────────────
 
 const TOOL_DESCRIPTION =
-	"Set up, change, pause/resume, delete, list or run routines: instructions that run by themselves on a schedule " +
-	'or connector poll, in your own chat (e.g. "every weekday at 7, bring me the news", or a one-time reminder ' +
-	'"remind me tomorrow at 3"). Do NOT use for one-off long work right now (use job). ' +
-	"action create: needs name, prompt (what to do each time, written as a full instruction to yourself: nobody is " +
-	"there to answer questions) and trigger. " +
-	'trigger: {kind: once|interval|daily|weekdays|weekly|monthly|poll, time "HH:MM" on the 24-hour clock (daily, ' +
-	"weekdays, weekly, monthly), days [mon..sun] (weekly), dayOfMonth 1-31 (monthly; 31 means the last day of shorter " +
-	'months), everyMinutes 5-10080 (interval and poll), at "YYYY-MM-DDTHH:MM" (once: one run, then done), or for ' +
-	"poll: app (connected app or server name), tool (connector READ tool), argsJson (optional JSON object string), " +
-	"cursorPath (JSON path to detect new items, e.g. 'id' or 'items[0].id')}. " +
-	"Times are in the user's time zone ([Now: ...] at the start of the message). action update: id plus any of name, " +
-	"prompt, skill, enabled (false pauses, true resumes), notify (on_change|always|silent), trigger. action delete or " +
-	"run: id (or exact name). action list: shows all routines. At most 10 routines. A finished one-time routine " +
-	"cannot be resumed or given a new time: set up a new one. The result reads the schedule back in plain words; tell " +
-	"the user that, not raw fields. A routine run cannot use this tool, job mutations, or ask_bot; anything meant to " +
-	"be sent to someone must be written as a draft for the user.";
+	"Manage scheduled or connector-poll routines in your chat (including a one-time reminder). Use `job` for one-off work right now. " +
+	"create needs name, self-contained prompt, and trigger {kind: once|interval|daily|weekdays|weekly|monthly|poll, ...}; " +
+	"times use the user's time zone ([Now: ...]). Max 10 routines; finished once-routines cannot be resumed. " +
+	"Report the returned plain-language schedule. Routine runs cannot call routine, job, or ask_bot; draft outbound messages. " +
+	"Read skill `routines` for poll/cursorPath/monthly details.";
 
 /** Why a routine run may not change routines or jobs, ask bots or stage templates. */
 export const ROUTINE_RUN_BLOCK =
@@ -1887,41 +1876,40 @@ export function createRoutines(options: RoutinesOptions = {}): Routines {
 		description: TOOL_DESCRIPTION,
 		parameters: obj({
 			action: oneOf(["list", "create", "update", "delete", "run"] as const, {
-				description: "list all routines, create/update/delete one, or run one immediately to test.",
+				description: "Operation.",
 			}),
 			id: opt(
 				str({
 					minLength: 1,
-					description: "update, delete, run: routine id (e.g. r1) or exact name.",
+					description: "Routine id (e.g. r1) or exact name.",
 				}),
 			),
 			name: opt(
 				str({
 					minLength: 1,
 					maxLength: MAX_NAME_CHARS,
-					description: `create, update: short display name (max ${MAX_NAME_CHARS} chars).`,
+					description: "Display name.",
 				}),
 			),
 			prompt: opt(
 				str({
 					minLength: 1,
-					description: "create, update: instructions executed on each firing.",
+					description: "Full instruction run each firing.",
 				}),
 			),
 			skill: opt(
 				str({
-					description: 'create, update: optional skill name resolved at run time ("" clears it).',
+					description: 'Optional skill name ("" clears).',
 				}),
 			),
 			enabled: opt(
 				bool({
-					description: "update only: false pauses the routine, true resumes it.",
+					description: "update: false pauses, true resumes.",
 				}),
 			),
 			notify: opt(
 				oneOf(["on_change", "always", "silent"] as const, {
-					description:
-						'create, update: when to alert the user ("on_change" default; "silent" never pings).',
+					description: 'Alert mode (default "on_change").',
 				}),
 			),
 			trigger: opt(
@@ -1929,52 +1917,46 @@ export function createRoutines(options: RoutinesOptions = {}): Routines {
 					kind: oneOf(
 						["once", "interval", "daily", "weekdays", "weekly", "monthly", "poll"] as const,
 						{
-							description: "What starts a run.",
+							description: "Trigger kind.",
 						},
 					),
 					at: opt(
 						str({
 							pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}$",
-							description: "once: local YYYY-MM-DDTHH:MM in user's time zone.",
+							description: "once: YYYY-MM-DDTHH:MM.",
 						}),
 					),
 					time: opt(
 						str({
 							pattern: "^\\d{1,2}:\\d{2}$",
-							description: "daily, weekdays, weekly, monthly: 24h HH:MM.",
+							description: "daily/weekdays/weekly/monthly: HH:MM (24h).",
 						}),
 					),
 					days: opt(
 						arr(oneOf(WEEKDAYS), {
 							minItems: 1,
 							uniqueItems: true,
-							description: "weekly: days of week.",
+							description: "weekly: weekdays.",
 						}),
 					),
 					dayOfMonth: opt(
 						int({
 							minimum: 1,
 							maximum: 31,
-							description: "monthly: day 1-31.",
+							description: "monthly: 1-31 (31=last day).",
 						}),
 					),
 					everyMinutes: opt(
 						int({
 							minimum: 5,
 							maximum: 10080,
-							description: "interval and poll: minutes between runs (5-10080).",
+							description: "interval/poll: minutes.",
 						}),
 					),
-					app: opt(str({ description: "poll: connected app or server name." })),
-					tool: opt(str({ description: "poll: read-only tool name on that app." })),
-					argsJson: opt(
-						str({ description: "poll: optional JSON-encoded object of tool arguments." }),
-					),
-					cursorPath: opt(
-						str({
-							description: "poll: dot/index path to deduplicate items (e.g. items[0].id).",
-						}),
-					),
+					app: opt(str({ description: "poll: connector name." })),
+					tool: opt(str({ description: "poll: read tool name." })),
+					argsJson: opt(str({ description: "poll: JSON object args." })),
+					cursorPath: opt(str({ description: "poll: dedupe path (e.g. items[0].id)." })),
 				}),
 			),
 		}),

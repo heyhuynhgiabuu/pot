@@ -131,7 +131,9 @@ export type Browser = {
 };
 
 const BROWSER_TOOL_DESC =
-	'Control a headless web browser for JavaScript-rendered web apps, interactive UI steps, visual inspection, or server-side Vault sign-in. Prefer web_fetch for static articles/docs. Do NOT open general search engines (google.com, bing.com, duckduckgo.com) in the browser to search — use or refine web_search instead. Actions: "open" (navigate to a public http/https URL; enforces URL-provenance & private-IP rules), "snapshot" (compact accessibility tree with generation-scoped @e1 refs; optional focus "interactive" | "all"), "screenshot" (viewport JPEG image), "act" (kind "click" | "hover" | "type" | "select" | "press" | "scroll" | "back" | "reload" | "wait"; ref-based actions require current gen from the latest open/snapshot; mutating clicks/submits raise an approval card), "fill_login" (server-side Vault sign-in on an active https page; pass item="<id>" or "auto"; passwords never reach you), "upload" (set a file from your workspace on <input type="file">; always raises an approval card), "handoff" (pause and hand control of the live browser pane to the user for captcha, 2fa, login, payment, or other human-only steps; wait until they click Done — continue), "tabs" (op "list" | "switch" | "close", max 3 tabs), "viewport" (preset "desktop" | "mobile"), "close" (save session & close).';
+	"Headless browser for JS-rendered web apps, interactive UI, screenshots, or Vault sign-in. Prefer web_fetch for static pages; do NOT open general search engines (use web_search). " +
+	"Refs (@e1) require current gen from the latest open/snapshot; mutating clicks/submits and uploads raise approval cards. " +
+	"fill_login signs in via Vault without exposing passwords. handoff pauses for human-only steps (captcha, 2FA, login, payment). Max 3 tabs.";
 
 // Case-insensitive mutating verb/phrase matcher (English + Vietnamese everyday actions).
 const MUTATING_LABEL_RE =
@@ -1237,13 +1239,12 @@ export function createBrowser(options: BrowserOptions): Browser {
 				str({
 					minLength: 1,
 					maxLength: 2048,
-					description: "open only: public http/https URL to navigate to.",
+					description: "open: public http/https URL.",
 				}),
 			),
 			focus: opt(
 				oneOf(["interactive", "all"] as const, {
-					description:
-						'snapshot only: "all" (default) or "interactive" (controls + headings only).',
+					description: 'snapshot: default "all".',
 				}),
 			),
 			kind: opt(
@@ -1260,7 +1261,7 @@ export function createBrowser(options: BrowserOptions): Browser {
 						"wait",
 					] as const,
 					{
-						description: "act only: interactive operation to perform.",
+						description: "act operation.",
 					},
 				),
 			),
@@ -1268,93 +1269,92 @@ export function createBrowser(options: BrowserOptions): Browser {
 				str({
 					minLength: 2,
 					maxLength: 32,
-					description: "act/upload: target element ref (e.g. @e1) from the latest snapshot.",
+					description: "act/upload: @e1 ref from latest snapshot.",
 				}),
 			),
 			gen: opt(
 				int({
 					minimum: 1,
-					description: "act/upload: snapshot generation number matching the target ref.",
+					description: "act/upload: snapshot generation for ref.",
 				}),
 			),
 			text: opt(
 				str({
 					maxLength: 8192,
-					description: 'act kind "type" only: text to type into the focused element.',
+					description: "type: input text.",
 				}),
 			),
 			clear: opt(
 				bool({
-					description: 'act kind "type" only: clear existing field content before typing.',
+					description: "type: clear before typing.",
 				}),
 			),
 			value: opt(
 				str({
 					maxLength: 512,
-					description: 'act kind "select" only: option value or visible text to select.',
+					description: "select: option value or label.",
 				}),
 			),
 			key: opt(
 				str({
 					minLength: 1,
 					maxLength: 32,
-					description: 'act kind "press" only: key name (e.g. Enter, Tab, Escape, ArrowDown).',
+					description: "press: key name (e.g. Enter, Tab).",
 				}),
 			),
 			direction: opt(
 				oneOf(["up", "down"] as const, {
-					description: 'act kind "scroll" only: scroll direction ("down" default, or "up").',
+					description: 'scroll: default "down".',
 				}),
 			),
 			ms: opt(
 				int({
 					minimum: 100,
 					maximum: 5000,
-					description: 'act kind "wait" only: milliseconds to wait (100-5000, default 1000).',
+					description: "wait: default 1000 ms.",
 				}),
 			),
 			item: opt(
 				str({
 					minLength: 1,
 					maxLength: 64,
-					description: 'fill_login only: Vault login id (from <vault>) or "auto".',
+					description: 'fill_login: Vault id or "auto".',
 				}),
 			),
 			path: opt(
 				str({
 					minLength: 1,
 					maxLength: 4096,
-					description: "upload only: workspace-relative path of the file to attach.",
+					description: "upload: workspace-relative path.",
 				}),
 			),
 			reason: opt(
 				oneOf(["captcha", "2fa", "login", "payment", "other"] as const, {
-					description:
-						'handoff only: why human input is needed ("captcha" | "2fa" | "login" | "payment" | "other").',
+					description: "handoff reason.",
 				}),
 			),
 			message: opt(
 				str({
 					minLength: 1,
 					maxLength: 500,
-					description: "handoff only: short plain-language instruction shown in the browser pane.",
+					description: "handoff: instruction for user.",
 				}),
 			),
 			op: opt(
 				oneOf(["list", "switch", "close"] as const, {
-					description: 'tabs only: "list", "switch", or "close".',
+					description: "tabs operation.",
 				}),
 			),
 			tabId: opt(
 				str({
 					minLength: 1,
 					maxLength: 128,
-					description: 'tabs only: target tabId for "switch" or "close".',
+					description: "tabs: target tabId.",
 				}),
 			),
 			preset: opt(
 				oneOf(["desktop", "mobile"] as const, {
-					description: 'viewport only: "desktop" (1280x800) or "mobile" (390x844).',
+					description: "viewport: desktop (1280x800) or mobile (390x844).",
 				}),
 			),
 		}),
