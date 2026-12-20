@@ -241,6 +241,75 @@
 	line-height: 20px;
 }
 
+.account-devices {
+	border-top: 1px solid var(--line);
+	margin-top: 4px;
+	padding-top: 12px;
+}
+
+.account-devices-title {
+	margin: 0 0 6px;
+	font-size: 13px;
+	line-height: 18px;
+	font-weight: 600;
+	color: var(--ink-2);
+}
+
+.account-device-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.account-device-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 16px;
+	min-height: 48px;
+	padding: 8px 0;
+	border-top: 1px solid var(--line);
+}
+
+.account-device-row:first-child {
+	border-top: 0;
+}
+
+.account-device-meta {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.account-device-name {
+	font-size: 14px;
+	line-height: 20px;
+	font-weight: 500;
+	color: var(--ink);
+}
+
+.account-device-sub {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-2);
+}
+
+.session-current-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--sunken);
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 18px;
+	font-weight: 500;
+}
+
 button.ghost.secure-access-stop {
 	border: 1px solid var(--ink-3);
 	color: var(--ink);

@@ -792,6 +792,15 @@ export type BotContextInfo = {
 export type CompactResponse =
 	{ status: "started" | "running" | "done"; taskId: string } | { status: "nothing-to-compact" };
 
+export type SessionInfo = {
+	id: string;
+	label: string;
+	createdAt: number;
+	lastSeenAt: number;
+	expiresAt: number;
+	current: boolean;
+};
+
 export const api = {
 	/** M7b1: the owner has seen chat `target` (a bot address or `room:<id>`) up to entry `entryId`; the server never moves the marker back. */
 	seen: (target: string, entryId: number): Promise<{ target: string; entryId: number }> =>
@@ -1416,6 +1425,17 @@ export const api = {
 	revokeAllSessions: () =>
 		call("POST", "/api/sessions/revoke-all").finally(() => {
 			clearVoiceStatusCache();
+		}),
+	/** Live signed-in devices (safe summaries only; never contains cookies or nonces). */
+	listSessions: () => call<{ sessions: SessionInfo[] }>("GET", "/api/sessions"),
+	/** Sign out one device session by its SHA-256 id. */
+	revokeSession: (id: string) =>
+		call<{ ok: boolean; signedOut: boolean }>(
+			"DELETE",
+			`/api/sessions/${encodeURIComponent(id)}`,
+		).then((result) => {
+			if (result.signedOut) clearVoiceStatusCache();
+			return result;
 		}),
 };
 
