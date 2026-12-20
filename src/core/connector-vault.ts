@@ -142,9 +142,7 @@ export function normalizeSecret(value: unknown): string {
 
 /** What the vault holds for one server account: the secret (already normalized), nothing, or why it could not be read. */
 export type ConnectorSecret =
-	| { state: "present"; secret: string }
-	| { state: "missing" }
-	| { state: "error"; detail: string };
+	{ state: "present"; secret: string } | { state: "missing" } | { state: "error"; detail: string };
 
 /**
  * One server account's OAuth grant as the vault stores it (docs/app-catalog-design.md §4, PR B1): what a reconnect and a

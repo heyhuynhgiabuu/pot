@@ -46,14 +46,7 @@ export const APP_HTTP_MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const APP_HTTP_DEFAULT_OUTPUT_CHARS = 50_000;
 
 export type AppHttpErrorCode =
-	| "needs-credential"
-	| "origin"
-	| "method"
-	| "redirect"
-	| "ssrf"
-	| "tamper"
-	| "bad-input"
-	| "http";
+	"needs-credential" | "origin" | "method" | "redirect" | "ssrf" | "tamper" | "bad-input" | "http";
 
 /** Structured error thrown by `executeAppHttpRequest` and declarative template helpers. */
 export class AppHttpError extends Error {

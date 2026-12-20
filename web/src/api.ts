@@ -373,8 +373,7 @@ export type RoutineDone = { at: number; atText: string; status: RoutineRun["stat
 
 /** An owner-approved safe read permission for a routine. */
 export type RoutinePreauth =
-	| { kind: "computer"; command: string }
-	| { kind: "web-get"; host: string };
+	{ kind: "computer"; command: string } | { kind: "web-get"; host: string };
 
 /** Owner-visible schedule and its saved settings. */
 export type RoutineInfo = {
@@ -791,8 +790,7 @@ export type BotContextInfo = {
 
 /** Reply of POST /api/bots/:slug/compact. */
 export type CompactResponse =
-	| { status: "started" | "running" | "done"; taskId: string }
-	| { status: "nothing-to-compact" };
+	{ status: "started" | "running" | "done"; taskId: string } | { status: "nothing-to-compact" };
 
 export const api = {
 	/** M7b1: the owner has seen chat `target` (a bot address or `room:<id>`) up to entry `entryId`; the server never moves the marker back. */

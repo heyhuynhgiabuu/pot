@@ -484,11 +484,7 @@ export const ASK_REPLY_ENTRY_KIND = "pibot.ask-reply";
 
 /** Outcome recorded on the asker's wait doc once cancelling a started ask finishes. */
 export type AskCancelOutcome =
-	| "stopped"
-	| "queued-withdrawn"
-	| "already-done"
-	| "shared-run"
-	| "not-stopped";
+	"stopped" | "queued-withdrawn" | "already-done" | "shared-run" | "not-stopped";
 
 /** Persisted wait state of one ask on the asker's conversation. */
 export type AskWaitState = {
@@ -816,12 +812,7 @@ export function createReplyDeliveryTask(
 				const draft = askDraft(task.input);
 				if (deadline !== undefined) {
 					type QueueStepOutcome =
-						| "admitted"
-						| "existing"
-						| "stopped"
-						| "cancelled"
-						| "busy"
-						| "expired";
+						"admitted" | "existing" | "stopped" | "cancelled" | "busy" | "expired";
 					const stepState: { outcome: QueueStepOutcome } = { outcome: "busy" };
 					do {
 						await runtime.commit(async (tx) => {

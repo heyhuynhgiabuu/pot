@@ -18,9 +18,7 @@ import { VaultPrivateForm } from "./VaultPrivateForm.tsx";
 type Tab = "all" | VaultItem["kind"];
 type NewItem = VaultItem["kind"] | "import";
 type Editor =
-	| { kind: "closed" }
-	| { kind: "login"; id?: string }
-	| { kind: Exclude<NewItem, "login"> };
+	{ kind: "closed" } | { kind: "login"; id?: string } | { kind: Exclude<NewItem, "login"> };
 
 const TABS: readonly { tab: Tab; label: string }[] = [
 	{ tab: "all", label: "All" },

@@ -255,9 +255,7 @@ export async function readReactionMap(
 
 /** What a toggle did: `unknown` = that conversation has no such entry (404); `full` = the cap refused a new emoji. */
 export type ToggleResult =
-	| { outcome: "ok"; list: Reaction[] }
-	| { outcome: "unknown" }
-	| { outcome: "full" };
+	{ outcome: "ok"; list: Reaction[] } | { outcome: "unknown" } | { outcome: "full" };
 
 /**
  * Toggle `emoji` on entry `id` of a bot's conversation, in one commit: the entry must be visible in that conversation

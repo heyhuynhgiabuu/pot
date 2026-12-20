@@ -251,9 +251,7 @@ export function paletteOptions(groups: readonly PaletteGroup[]): PaletteItem[] {
 
 /** What a key press does in the open palette. */
 export type PaletteKeyAction =
-	| { kind: "move"; active: number }
-	| { kind: "choose" }
-	| { kind: "close" };
+	{ kind: "move"; active: number } | { kind: "choose" } | { kind: "close" };
 
 /**
  * The action of `key` with row `active` active among `count` rows: ↑/↓ move one row and stop at the ends, Home/End jump to

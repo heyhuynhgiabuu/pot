@@ -4,13 +4,7 @@
 import { useEffect, useRef } from "react";
 
 export type VoiceOrbMode =
-	| "idle"
-	| "connecting"
-	| "listening"
-	| "thinking"
-	| "working"
-	| "speaking"
-	| "ending";
+	"idle" | "connecting" | "listening" | "thinking" | "working" | "speaking" | "ending";
 
 export type Rgb = [number, number, number];
 

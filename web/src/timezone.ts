@@ -68,9 +68,7 @@ export function zoneLabel(zone: string, autoDetected: boolean): string {
 
 /** What a key press does in the open picker. */
 export type PickerAction =
-	| { kind: "move"; active: number }
-	| { kind: "choose" }
-	| { kind: "close" };
+	{ kind: "move"; active: number } | { kind: "choose" } | { kind: "close" };
 
 /**
  * The action of `key` in the picker's list of `count` rows with row `active` active (row 0 is "Auto-detect"):

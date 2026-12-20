@@ -44,22 +44,10 @@ export type ApprovalOrigin = "chat" | "routine" | "bot";
  * `pathPreview` = plain-language summary, `argsHash` = canonical sha256 of the pack, `body` = full technical preview.
  */
 export type ApprovalKind =
-	| "egress"
-	| "tool"
-	| "computer"
-	| "skill"
-	| "web"
-	| "login"
-	| "bot"
-	| "app";
+	"egress" | "tool" | "computer" | "skill" | "web" | "login" | "bot" | "app";
 
 export type ApprovalStatus =
-	| "pending"
-	| "allowed"
-	| "auto-allowed"
-	| "denied"
-	| "expired"
-	| "cancelled";
+	"pending" | "allowed" | "auto-allowed" | "denied" | "expired" | "cancelled";
 
 export type Approval = {
 	/** Why the owner's plain-language rules caused this card. */

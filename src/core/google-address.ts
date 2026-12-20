@@ -25,11 +25,7 @@ export type GoogleAddressCheck =
 
 /** Why an address cannot be used for Google's redirect URI. */
 export type GoogleAddressProblem =
-	| "not-a-url"
-	| "not-https"
-	| "ip-address"
-	| "private-name"
-	| "single-label";
+	"not-a-url" | "not-https" | "ip-address" | "private-name" | "single-label";
 
 /** The sentence the guide shows for a refused address (§5: "Google only signs in to an https address with a public name. Yours is …"). */
 export function googleAddressMessage(address: string): string {

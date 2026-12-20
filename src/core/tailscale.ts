@@ -50,8 +50,7 @@ export type ReadFailure = "not-installed" | "not-running" | "error";
 
 /** What a `status --json` read yielded: the fields `classify` reads, or why there are none. */
 export type StatusReply =
-	| { ok: true; status: TailscaleStatus }
-	| { ok: false; reason: ReadFailure };
+	{ ok: true; status: TailscaleStatus } | { ok: false; reason: ReadFailure };
 /** What a `serve status --json` read yielded: the configuration `classify` reads, or why there is none. */
 export type ServeReply = { ok: true; config: ServeConfig } | { ok: false; reason: ReadFailure };
 

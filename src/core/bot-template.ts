@@ -83,8 +83,7 @@ export type BotTemplate = {
 export type TemplateProblem = "not-template" | "newer-version" | "invalid";
 
 export type TemplateParseResult =
-	| { ok: true; template: BotTemplate }
-	| { ok: false; reason: TemplateProblem; message: string };
+	{ ok: true; template: BotTemplate } | { ok: false; reason: TemplateProblem; message: string };
 
 /** The keys each level may hold: unknown ones are refused, so a newer file cannot smuggle a field past an older reader. */
 const TOP_KEYS: readonly string[] = [

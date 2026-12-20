@@ -183,8 +183,7 @@ export function attemptFor(
 }
 
 export type UploadOutcome =
-	| { ok: true; paths: string[] }
-	| { ok: false; name: string; reason: string };
+	{ ok: true; paths: string[] } | { ok: false; name: string; reason: string };
 
 /**
  * Upload the chips that have no path yet, ONE BY ONE and in order; the first failure stops the run (that chip becomes
