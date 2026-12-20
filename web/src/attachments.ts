@@ -4,6 +4,7 @@
 // A pick's pictures are shrunk on the way in ("Optimize images on pick"): `attachFiles` runs `optimizeForUpload`
 // (optimize-image.ts), and the chip then carries the bytes that will actually go up — under the user's own name, so the
 // upload and everything after it are unchanged. Pure: the browser pieces are injected.
+import { maxAttachmentBytesFor, UPLOAD_MEDIA_MAX_BYTES } from "../../src/shared/media-limits.ts";
 import { UnauthorizedError } from "./api.ts";
 import { tr } from "./i18n.ts";
 import {
@@ -14,12 +15,18 @@ import {
 	worthOptimizing,
 } from "./optimize-image.ts";
 
+export { maxAttachmentBytesFor };
+
 /** At most this many files ride on one message (the server refuses more). */
 export const MAX_ATTACHMENTS = 5;
-/** The biggest file the server takes (and the Library serves back): the optimiser's cap, one number (`optimize-image.ts`). */
+/** The biggest non-media file the server takes (and the Library serves back): the optimiser's cap (`optimize-image.ts`). */
 export const MAX_ATTACHMENT_BYTES = MAX_UPLOAD_BYTES;
-/** The cap's refusal, in the chip's own words (a file over `MAX_ATTACHMENT_BYTES` is never uploaded). */
+/** The biggest playable video/audio file the server takes and streams back (100 MiB). */
+export const MAX_MEDIA_ATTACHMENT_BYTES = UPLOAD_MEDIA_MAX_BYTES;
+/** The non-media cap's refusal, in the chip's own words. */
 export const OVER_CAP = "Over 20 MB";
+/** The playable media cap's refusal, in the chip's own words. */
+export const OVER_MEDIA_CAP = "Over 100 MB";
 /** The fifth file's refusal, in the chip's own words. */
 export const TOO_MANY = `Only ${MAX_ATTACHMENTS} files fit in one message`;
 
@@ -52,8 +59,8 @@ export type Chip<F extends PickedFile = File> = {
 export type Uploaded = { path: string; name: string; size: number };
 
 /**
- * A pick: the files that fit become pending chips (in order); each one that does not — over 20 MB, or past the fifth —
- * is refused and named in `refused` with the reason. Nothing refused is ever uploaded.
+ * A pick: the files that fit become pending chips (in order); each one that does not — over 20 MB (or 100 MB for
+ * playable video/audio), or past the fifth — is refused and named in `refused` with the reason. Nothing refused is ever uploaded.
  */
 export function addPicked<F extends PickedFile>(
 	chips: readonly Chip<F>[],
@@ -64,7 +71,7 @@ export function addPicked<F extends PickedFile>(
 	const refused: { name: string; reason: string }[] = [];
 	let key = nextKey;
 	for (const file of picked) {
-		const reason = refusalOf(file.size, next.length);
+		const reason = refusalOf(file.size, next.length, file);
 		if (reason !== null) {
 			refused.push({ name: file.name, reason });
 		} else {
@@ -75,9 +82,14 @@ export function addPicked<F extends PickedFile>(
 	return { chips: next, refused, nextKey: key };
 }
 
-/** Why a file is refused at pick time — over 20 MB, or past the fifth — or null when it fits (one set of words). */
-export function refusalOf(size: number, count: number): string | null {
-	if (size > MAX_ATTACHMENT_BYTES) return tr("Over 20 MB");
+/** Why a file is refused at pick time — over 100 MB (playable media), over 20 MB (other files), or past the fifth — or null. */
+export function refusalOf(
+	size: number,
+	count: number,
+	file?: Pick<PickedFile, "name" | "type">,
+): string | null {
+	const cap = file ? maxAttachmentBytesFor(file) : MAX_ATTACHMENT_BYTES;
+	if (size > cap) return cap > MAX_ATTACHMENT_BYTES ? tr("Over 100 MB") : tr("Over 20 MB");
 	if (count >= MAX_ATTACHMENTS)
 		return tr("Only {count} files fit in one message", { count: MAX_ATTACHMENTS });
 	return null;
@@ -95,7 +107,7 @@ export type OptimizePickDeps<F extends PickedFile> = {
 };
 
 /**
- * A pick handed out as CHIPS: `addPicked`'s rules (the fifth file, the 20 MB cap), except that an image over 2 MiB is
+ * A pick handed out as CHIPS: `addPicked`'s rules (the fifth file, the 20 MB / 100 MB playable media cap), except that an image over 2 MiB is
  * shrunk first (`optimizeForUpload`) and its chip carries the bytes that will actually go up, under the name the user
  * picked — its size is the new one, and `optimized` says what was thrown away (the chip's tooltip). So a picture that
  * shrinks under the cap becomes a chip where the old rules would have refused it, and one that does not is refused with
@@ -137,7 +149,7 @@ export async function attachFiles<F extends PickedFile>(
 			}
 		}
 		// The cap reads the bytes that would go up, not the pick's own: a shrunk picture is no longer over it.
-		const reason = refusalOf(prepared.size, next.length);
+		const reason = refusalOf(prepared.size, next.length, prepared);
 		if (reason !== null) {
 			refused.push({ name: file.name, reason });
 			continue;

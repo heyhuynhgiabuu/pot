@@ -10,20 +10,19 @@ import type { BotHarness } from "../core/harness.ts";
 import {
 	checkRelativeBaggage,
 	LIBRARY_MAX_FILE_BYTES,
+	LIBRARY_MEDIA_MAX_BYTES,
 	LibraryError,
 	listLibrary,
 	openLibraryFile,
 } from "../core/library.ts";
 import { RUNS_MOUNT } from "../sandbox/run-folders.ts";
+import { isForcedAttachmentName } from "../shared/media-limits.ts";
 import type { ApiResult } from "./api.ts";
 import { resolveBot } from "./api.ts";
 import { HttpError } from "./http.ts";
 
 /** Largest file served `inline`; a bigger one is an attachment (5 MiB). */
 export const LIBRARY_INLINE_MAX_BYTES = 5 * 1024 * 1024;
-
-/** A name the browser would run as a page or a script if it were served inline, whatever its bytes are. */
-const ALWAYS_ATTACHMENT = /\.(?:html?|svg|xhtml)$/i;
 
 /**
  * `GET /api/bots/:slug/library` → `{ files: [{ path, size, mtime, pinned? }], truncated }`: the regular files of the
@@ -53,7 +52,7 @@ export async function libraryApi(bot: BotHarness, slug: string): Promise<ApiResu
  * library file of the bot. 404 for an unknown bot; 400 when `path` is not a string or `pinned` is not a boolean, when the
  * path is not a plain relative one (empty, absolute, `..`, NUL, backslash — the serving rules), or for a 51st pin; 404
  * when pinning a file that is not in the library (missing, a symlink, a directory, outside the workspace); 413 for a file
- * over 20 MiB (it cannot be pinned either: it cannot be opened). Unpinning checks nothing: the bot may have deleted the
+ * over 20 MiB (or 100 MiB for sniffed playable video/audio; it cannot be pinned either: it cannot be opened). Unpinning checks nothing: the bot may have deleted the
  * file, and an unknown path is a no-op success. The whole operation is one commit under the bot's slug lock, like an
  * avatar change.
  */
@@ -150,10 +149,10 @@ export function parseByteRange(header: string | undefined, size: number): ByteRa
  * `GET /api/bots/:slug/library/file?path=<relative path>` (HEAD: no body): streams one workspace file from a single
  * verified descriptor with HTTP `Range` (`206 Partial Content`) support. 400 for a missing, empty, absolute path, one
  * with `..`, NUL or a backslash; 404 for an unknown bot, a missing file, a symlink, or anything that resolves outside
- * the workspace; 413 over 20 MiB. Writes its own response.
+ * the workspace; 413 over 20 MiB for non-media/forced-attachment files or 100 MiB for sniffed playable video/audio. Writes its own response.
  *
  * The type comes from the first 64 KiB of BYTES, never the name: PNG/JPEG/GIF/WebP/PDF (<= 5 MiB) and safe video/audio
- * (<= 20 MiB) are served `inline` with their real type, UTF-8 text without NUL in that 64 KiB prefix (<= 5 MiB) as
+ * (<= 100 MiB) are served `inline` with their real type, UTF-8 text without NUL in that 64 KiB prefix (<= 5 MiB) as
  * `text/plain; charset=utf-8` inline, everything else as `application/octet-stream` attachment. A name ending
  * `.html`/`.htm`/`.svg`/`.xhtml` is always an attachment (octet-stream). Every response carries the sandbox CSP,
  * `nosniff`, CORP same-origin, `Accept-Ranges: bytes`, `Cache-Control: no-store`, and an ETag from size + mtime
@@ -179,6 +178,22 @@ export async function libraryFileApi(
 	let handedOff = false;
 	try {
 		if (res.destroyed || res.closed) return undefined;
+		const name = url.searchParams.get("path")?.split("/").filter(Boolean).pop() || "file";
+		const alwaysAttachment = isForcedAttachmentName(name);
+		let prefix: Buffer | undefined;
+		let sniffed: ReturnType<typeof sniffFile> | undefined;
+		if (handle.size > LIBRARY_MAX_FILE_BYTES) {
+			if (alwaysAttachment) {
+				throw new HttpError(413, "that file is too big to open here (over 20 MiB)");
+			}
+			prefix = await handle.readPrefix(64 * 1024);
+			if (res.destroyed || res.closed) return undefined;
+			sniffed = sniffFile(prefix, { prefix: prefix.length < handle.size });
+			const isPlayable = sniffed.kind === "video" || sniffed.kind === "audio";
+			if (!isPlayable) {
+				throw new HttpError(413, "that file is too big to open here (over 20 MiB)");
+			}
+		}
 		const etag = `"${handle.size.toString(16)}-${handle.mtimeMs.toString(16)}"`;
 		const common = {
 			"Content-Security-Policy": "default-src 'none'; sandbox",
@@ -192,16 +207,16 @@ export async function libraryFileApi(
 			res.end();
 			return undefined;
 		}
-		const prefix = await handle.readPrefix(64 * 1024);
-		if (res.destroyed || res.closed) return undefined;
-		const name = url.searchParams.get("path")?.split("/").filter(Boolean).pop() || "file";
-		const sniffed = sniffFile(prefix, { prefix: prefix.length < handle.size });
-		const alwaysAttachment = ALWAYS_ATTACHMENT.test(name);
+		if (prefix === undefined || sniffed === undefined) {
+			prefix = await handle.readPrefix(64 * 1024);
+			if (res.destroyed || res.closed) return undefined;
+			sniffed = sniffFile(prefix, { prefix: prefix.length < handle.size });
+		}
 		const isPlayableMedia = sniffed.kind === "video" || sniffed.kind === "audio";
 		const inline =
 			!alwaysAttachment &&
 			(isPlayableMedia
-				? handle.size <= LIBRARY_MAX_FILE_BYTES
+				? handle.size <= LIBRARY_MEDIA_MAX_BYTES
 				: sniffed.kind !== "binary" && handle.size <= LIBRARY_INLINE_MAX_BYTES);
 		const type = alwaysAttachment ? "application/octet-stream" : sniffed.type;
 		const ifRange = req.headers["if-range"];

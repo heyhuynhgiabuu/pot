@@ -28,3 +28,47 @@ test("restoreFocus asks `shown`, not a bare checkVisibility()", () => {
 	assert.match(source, /return shown\(element\)/);
 	assert.doesNotMatch(source, /checkVisibility\(\)/);
 });
+
+test("restoreFocus ignores document.body and falls back to .nav-toggle or .chat-head h1", async () => {
+	// Loaded via variable specifier so `tsc -p test` (no DOM lib) does not pull `web/src/dialog.ts` into its graph.
+	const dialogPath = "../../web/src/dialog.ts";
+	const { restoreFocus } = (await import(dialogPath)) as {
+		restoreFocus: (opener: unknown) => void;
+	};
+	const previous = (globalThis as { document?: unknown }).document;
+	try {
+		const focused: string[] = [];
+		const body = {
+			isConnected: true,
+			checkVisibility: () => true,
+			focus: () => focused.push("body"),
+		};
+		let toggleVisible = true;
+		const toggle = {
+			isConnected: true,
+			checkVisibility: (options?: { visibilityProperty?: boolean }) =>
+				options?.visibilityProperty === true ? toggleVisible : true,
+			focus: () => focused.push("nav-toggle"),
+		};
+		const heading = {
+			isConnected: true,
+			checkVisibility: () => true,
+			focus: () => focused.push("heading"),
+		};
+		(globalThis as { document?: unknown }).document = {
+			body,
+			querySelector: (selector: string) => {
+				if (selector === ".nav-toggle") return toggle;
+				if (selector === ".chat-head h1") return heading;
+				return null;
+			},
+		};
+		restoreFocus(body);
+		toggleVisible = false;
+		restoreFocus(body);
+		assert.deepEqual(focused, ["nav-toggle", "heading"]);
+	} finally {
+		if (previous === undefined) delete (globalThis as { document?: unknown }).document;
+		else (globalThis as { document?: unknown }).document = previous;
+	}
+});

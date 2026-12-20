@@ -106,8 +106,13 @@ test("Chat resets drag overlay on window dragend/drop/blur and !canDropFiles; In
 
 	const infoSrc = readFileSync(path.join(root, "web", "src", "InfoPane.tsx"), "utf8");
 	assert.match(infoSrc, /props\.onAttachFile && bot\.model !== null/);
-	assert.match(infoSrc, /menu\.file\.size <= MAX_ATTACHMENT_BYTES/);
+	assert.match(
+		infoSrc,
+		/menu\.file\.size <= maxAttachmentBytesFor\(\{ name: menu\.file\.path \}\)/,
+	);
 	assert.match(infoSrc, /previewFile\.size <= MAX_ATTACHMENT_BYTES/);
+	assert.match(infoSrc, /mediaFile\.size <= maxAttachmentBytesFor\(\{ name: mediaFile\.path \}\)/);
+	assert.match(infoSrc, /if \(filePreviewable\(path\)\) props\.onDismissOverlay\?\.\(\)/);
 
 	const composerSrc = readFileSync(path.join(root, "web", "src", "Composer.tsx"), "utf8");
 	assert.match(composerSrc, /existing\.add\(att\.path\)/);

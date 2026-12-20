@@ -302,6 +302,7 @@ export const VI_MESSAGES: Record<string, string> = {
 	laughing: "cười",
 	celebrate: "chúc mừng",
 	"Over 20 MB": "Vượt quá 20 MB",
+	"Over 100 MB": "Vượt quá 100 MB",
 	"Only {count} files fit in one message": "Mỗi tin nhắn chỉ đính kèm tối đa {count} tệp",
 	"Couldn't attach {name}.": "Không đính kèm được {name}.",
 	"Couldn't attach some files.": "Không đính kèm được một số tệp.",

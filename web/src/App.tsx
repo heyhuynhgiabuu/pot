@@ -536,6 +536,7 @@ export function Workspace(props: {
 							onAvatar={(avatar) => props.onAvatar(bot, avatar)}
 							onUpload={(image) => props.onUpload(bot, image)}
 							onProblem={props.onProblem}
+							onDismissOverlay={() => onInfo(false, false)}
 							onClose={() => onInfo(false)}
 						/>
 					) : null}

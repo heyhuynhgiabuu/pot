@@ -6,12 +6,13 @@
 // and what the model sees) only when it is larger, and encoded WebP q0.85 (JPEG q0.85 where the browser cannot write WebP).
 // Pure apart from the injected browser pieces (`OptimizeImageDeps`), so a node test drives it with fakes;
 // optimize-image-browser.ts builds the real ones (the avatar-image split).
+import { UPLOAD_MAX_BYTES } from "../../src/shared/media-limits.ts";
 import { formatSize } from "./library.ts";
 
 /** Above this size a picture is optimised when the result is a real win (≤ `WIN_SHARE` of the original). */
 export const OPTIMIZE_ABOVE = 2 * 1024 * 1024;
-/** The server's (and the Library's) cap on one upload: a picture above it must shrink or be refused. */
-export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+/** The server's (and the Library's) cap on one non-media upload: a picture above it must shrink or be refused. */
+export const MAX_UPLOAD_BYTES = UPLOAD_MAX_BYTES;
 /** The long edge a picture is scaled down to, in pixels (clop's cap). */
 export const MAX_EDGE = 1568;
 /** The quality asked of the encoder (WebP first, JPEG where WebP is unavailable). */
