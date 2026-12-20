@@ -21,7 +21,7 @@ Built on [`@earendil-works/pi-durable`](https://github.com/earendil-works/pi) (d
 
 ## Supported Platforms
 
-Pot requires **Node.js `>=24`** and one of:
+Pot requires **Node.js `>=24.24.0 <25` or `>=26.15.1`** and one of:
 
 - **macOS Apple Silicon (`arm64`)** — uses `krun` micro-VMs out of the box
 - **Linux `x64`** — with read-write `/dev/kvm` + glibc 2.36+ (`krun`), or QEMU 7.2+

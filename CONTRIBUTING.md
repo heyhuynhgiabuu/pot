@@ -4,7 +4,7 @@ Thank you for your interest in contributing to Pot.
 
 ## Prerequisites
 
-- **Node.js `>=24`** (TypeScript runs directly via Node 24's built-in type stripping)
+- **Node.js `>=24.24.0 <25` or `>=26.15.1`** (TypeScript runs directly via Node's built-in type stripping)
 - **Supported OS:**
   - macOS Apple Silicon (`arm64`, uses `krun`)
   - Linux `x64` (read-write `/dev/kvm` + glibc 2.36+, or QEMU 7.2+)

@@ -100,6 +100,7 @@ test("the PWA files are public with the right types; everything else still needs
 				"/app.js",
 				"/app.css",
 				"/app.js.map",
+				"/voice-worklet.js",
 				"/api/bots",
 			]) {
 				assert.equal((await h.request("GET", url, { cookie: false })).status, 401, url);

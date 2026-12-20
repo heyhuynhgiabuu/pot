@@ -20,6 +20,7 @@ import {
 	base64ToInt16,
 	bytesToBase64,
 	computeRms,
+	createLiveAudioIO,
 	createPreviewController,
 	createSpeechActivityDetector,
 	downsampleToPcm16,
@@ -1456,5 +1457,245 @@ test("startVoiceSession encodes 16 kHz mono WAV client-side when Handy is active
 		else g.fetch = prevFetch;
 		if (prevAudioCtx === undefined) delete g.AudioContext;
 		else g.AudioContext = prevAudioCtx;
+	}
+});
+
+test("createLiveAudioIO uses a single AudioContext with AudioWorklet when available and recovers from interrupted state", async () => {
+	const g = globalThis as Record<string, unknown>;
+	const prevCtx = g.AudioContext;
+	const prevWorklet = g.AudioWorkletNode;
+	const prevNav = g.navigator;
+
+	let ctxCount = 0;
+	let resumeCount = 0;
+	let loadedModule = "";
+	let closedCtx = false;
+	let stoppedTrack = false;
+	let disconnectedNodes = 0;
+	let stateListener: (() => void) | undefined;
+	let workletNode:
+		| { port: { onmessage: ((e: { data: Float32Array }) => void) | null; closed: boolean } }
+		| undefined;
+
+	class FakeAudioContext {
+		sampleRate = 48000;
+		state = "running";
+		currentTime = 0;
+		destination = {};
+		audioWorklet = {
+			addModule: async (url: string) => {
+				loadedModule = url;
+			},
+		};
+		constructor() {
+			ctxCount += 1;
+		}
+		addEventListener(type: string, fn: () => void) {
+			if (type === "statechange") stateListener = fn;
+		}
+		removeEventListener(type: string, fn: () => void) {
+			if (type === "statechange" && stateListener === fn) stateListener = undefined;
+		}
+		async resume() {
+			resumeCount += 1;
+			this.state = "running";
+		}
+		async close() {
+			closedCtx = true;
+		}
+		createMediaStreamSource() {
+			return {
+				connect() {},
+				disconnect() {
+					disconnectedNodes += 1;
+				},
+			};
+		}
+		createScriptProcessor() {
+			throw new Error("should prefer AudioWorklet");
+		}
+		createGain() {
+			return {
+				gain: { value: 1 },
+				connect() {},
+				disconnect() {
+					disconnectedNodes += 1;
+				},
+			};
+		}
+		createBuffer() {
+			return { duration: 0.1, copyToChannel() {} };
+		}
+		createBufferSource() {
+			return { buffer: null, onended: null, connect() {}, disconnect() {}, start() {}, stop() {} };
+		}
+		async decodeAudioData() {
+			return { duration: 0.1, copyToChannel() {} };
+		}
+	}
+
+	class FakeWorkletNode {
+		port = {
+			onmessage: null as ((e: { data: Float32Array }) => void) | null,
+			closed: false,
+			close() {
+				this.closed = true;
+			},
+		};
+		constructor(_ctx: unknown, name: string) {
+			assert.equal(name, "pot-pcm-capture");
+			workletNode = this;
+		}
+		connect() {}
+		disconnect() {
+			disconnectedNodes += 1;
+		}
+	}
+
+	let latestCtx: FakeAudioContext | undefined;
+	g.AudioContext = class extends FakeAudioContext {
+		constructor() {
+			super();
+			latestCtx = this;
+		}
+	};
+	g.AudioWorkletNode = FakeWorkletNode;
+	Object.defineProperty(globalThis, "navigator", {
+		configurable: true,
+		value: {
+			mediaDevices: {
+				getUserMedia: async () => ({
+					getTracks: () => [
+						{
+							stop() {
+								stoppedTrack = true;
+							},
+						},
+					],
+				}),
+			},
+		},
+	});
+	try {
+		const chunks: string[] = [];
+		const io = await createLiveAudioIO({
+			onPcmChunk: (b64) => chunks.push(b64),
+			onError: (msg) => {
+				throw new Error(`unexpected error: ${msg}`);
+			},
+		});
+		assert.ok(io);
+		assert.equal(ctxCount, 1, "single AudioContext for capture and playback");
+		assert.equal(loadedModule, "/voice-worklet.js");
+		assert.ok(workletNode);
+		const samples = new Float32Array(2048).fill(0.25);
+		workletNode.port.onmessage?.({ data: samples });
+		assert.equal(chunks.length, 1);
+
+		assert.ok(latestCtx);
+		latestCtx.state = "interrupted";
+		stateListener?.();
+		await Promise.resolve();
+		assert.equal(resumeCount, 1, "auto-resumes interrupted iOS audio context");
+
+		io.close();
+		assert.equal(stateListener, undefined);
+		assert.equal(workletNode.port.closed, true);
+		assert.equal(workletNode.port.onmessage, null);
+		assert.equal(stoppedTrack, true);
+		assert.equal(closedCtx, true);
+		assert.equal(disconnectedNodes, 3);
+	} finally {
+		g.AudioContext = prevCtx;
+		g.AudioWorkletNode = prevWorklet;
+		if (prevNav === undefined) delete g.navigator;
+		else Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+	}
+});
+
+test("createLiveAudioIO falls back to ScriptProcessor on the single context when AudioWorklet fails", async () => {
+	const g = globalThis as Record<string, unknown>;
+	const prevCtx = g.AudioContext;
+	const prevWorklet = g.AudioWorkletNode;
+	const prevNav = g.navigator;
+
+	let ctxCount = 0;
+	let scriptUsed = false;
+	let processor:
+		| {
+				onaudioprocess:
+					| ((e: { inputBuffer: { getChannelData(ch: number): Float32Array } }) => void)
+					| null;
+		  }
+		| undefined;
+
+	class FakeAudioContext {
+		sampleRate = 16000;
+		state = "running";
+		currentTime = 0;
+		destination = {};
+		audioWorklet = {
+			addModule: async () => {
+				throw new Error("worklet unsupported");
+			},
+		};
+		constructor() {
+			ctxCount += 1;
+		}
+		async resume() {}
+		async close() {}
+		createMediaStreamSource() {
+			return { connect() {}, disconnect() {} };
+		}
+		createScriptProcessor() {
+			scriptUsed = true;
+			processor = { onaudioprocess: null };
+			return Object.assign(processor, { connect() {}, disconnect() {} });
+		}
+		createGain() {
+			return { gain: { value: 1 }, connect() {}, disconnect() {} };
+		}
+		createBuffer() {
+			return { duration: 0.1, copyToChannel() {} };
+		}
+		createBufferSource() {
+			return { buffer: null, onended: null, connect() {}, disconnect() {}, start() {}, stop() {} };
+		}
+		async decodeAudioData() {
+			return { duration: 0.1, copyToChannel() {} };
+		}
+	}
+
+	g.AudioContext = FakeAudioContext;
+	g.AudioWorkletNode = class {};
+	Object.defineProperty(globalThis, "navigator", {
+		configurable: true,
+		value: {
+			mediaDevices: {
+				getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+			},
+		},
+	});
+	try {
+		const chunks: string[] = [];
+		const io = await createLiveAudioIO({
+			onPcmChunk: (b64) => chunks.push(b64),
+			onError: (msg) => {
+				throw new Error(`unexpected error: ${msg}`);
+			},
+		});
+		assert.ok(io);
+		assert.equal(ctxCount, 1);
+		assert.equal(scriptUsed, true);
+		processor?.onaudioprocess?.({
+			inputBuffer: { getChannelData: () => new Float32Array(512).fill(0.1) },
+		});
+		assert.equal(chunks.length, 1);
+		io.close();
+	} finally {
+		g.AudioContext = prevCtx;
+		g.AudioWorkletNode = prevWorklet;
+		if (prevNav === undefined) delete g.navigator;
+		else Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
 	}
 });

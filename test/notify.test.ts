@@ -258,3 +258,44 @@ test("createNotifications emits kind=error for failed routine jobs and errored t
 		rmSync(dataDir, { recursive: true, force: true });
 	}
 });
+
+test("createNotifications defaults approval delay to min(delayMs, 15s)", async () => {
+	const dataDir = tempDir();
+	const timers = new FakeTimers();
+	timers.now = Date.UTC(2026, 10, 15, 10, 0);
+	const events: NotifyEvent[] = [];
+	const emitted = (): NotifyEvent[] => events.splice(0, events.length);
+	try {
+		const bot = await openFauxBot(dataDir, {
+			now: () => timers.now,
+			notifyDelayMs: 60_000,
+			notifySetTimer: timers.setTimer,
+			notifier: { notify: (event) => events.push(event) },
+		});
+		try {
+			await updateBot(bot.harness, "pi", { notify: true });
+			const record = await botBySlug(bot.harness, "pi");
+			assert.ok(record);
+			const raised = await bot.approvals.raiseWeb({
+				bot: record,
+				conversationId: record.conversationId,
+				task: 9,
+				callId: "w-fast",
+				host: "example.com",
+				url: "https://example.com/submit",
+			});
+			assert.equal(raised.kind, "raised");
+			await timers.advance(14_999);
+			assert.deepEqual(emitted(), []);
+			await timers.advance(1);
+			const fired = emitted();
+			assert.equal(fired.length, 1);
+			assert.equal(fired[0]?.kind, "approval");
+			assert.equal(fired[0]?.target, "pi");
+		} finally {
+			await bot.close();
+		}
+	} finally {
+		rmSync(dataDir, { recursive: true, force: true });
+	}
+});

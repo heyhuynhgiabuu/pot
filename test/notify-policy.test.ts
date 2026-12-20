@@ -6,9 +6,11 @@ import path from "node:path";
 import test from "node:test";
 import {
 	createNotifyPolicy,
+	DEFAULT_APPROVAL_NOTIFY_DELAY_MS,
 	DEFAULT_NOTIFY_DELAY_MS,
 	DEFAULT_REPLY_COOLDOWN_MS,
 	type NotifyEvent,
+	parseApprovalNotifyDelayMs,
 	parseNotifyDelayMs,
 } from "../src/core/notify-policy.ts";
 import { openNotifyStore } from "../src/core/notify-store.ts";
@@ -390,5 +392,50 @@ test("replyCooldownMs suppresses repeat replies while seen is unchanged, resumes
 	policy.schedule({ kind: "reply", target: "scout", entryId: "16" });
 	await timers.advance(DELAY);
 	assert.equal(events.at(-1)?.entryId, "16");
+	policy.close();
+});
+
+test("PI_BOT_APPROVAL_NOTIFY_DELAY_MS: default 15s, whole milliseconds up to a day, else an error", () => {
+	assert.equal(parseApprovalNotifyDelayMs(undefined), DEFAULT_APPROVAL_NOTIFY_DELAY_MS);
+	assert.equal(parseApprovalNotifyDelayMs("  "), DEFAULT_APPROVAL_NOTIFY_DELAY_MS);
+	assert.equal(parseApprovalNotifyDelayMs("0"), 0);
+	assert.equal(parseApprovalNotifyDelayMs("5000"), 5000);
+	for (const bad of ["-1", "1.5", "abc", "86400001"]) {
+		assert.throws(() => parseApprovalNotifyDelayMs(bad));
+	}
+});
+
+test("approvalDelayMs fires approvals sooner than replies and still suppresses seen/resolved cards", async () => {
+	const timers = new FakeTimers();
+	const events: NotifyEvent[] = [];
+	const world = { seen: 0, pending: true };
+	const policy = createNotifyPolicy({
+		delayMs: DELAY,
+		approvalDelayMs: 15_000,
+		notifier: { notify: (event) => events.push(event) },
+		seen: () => world.seen,
+		enabled: () => true,
+		now: () => timers.now,
+		setTimer: timers.setTimer,
+	});
+	policy.schedule({ kind: "reply", target: "scout", entryId: "1" });
+	policy.schedule({
+		kind: "approval",
+		target: "scout",
+		entryId: "2",
+		stillPending: () => world.pending,
+	});
+	policy.schedule({ kind: "approval", target: "scout", entryId: "3", stillPending: () => false });
+	await timers.advance(14_999);
+	assert.deepEqual(events, [], "nothing before approvalDelayMs");
+	await timers.advance(1);
+	assert.deepEqual(events, [{ kind: "approval", target: "scout", entryId: "2" }]);
+	await timers.advance(DELAY - 15_000 - 1);
+	assert.equal(events.length, 1, "reply waits for full delayMs");
+	await timers.advance(1);
+	assert.deepEqual(events, [
+		{ kind: "approval", target: "scout", entryId: "2" },
+		{ kind: "reply", target: "scout", entryId: "1" },
+	]);
 	policy.close();
 });

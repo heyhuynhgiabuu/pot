@@ -19,7 +19,13 @@ import { ICON_SPECS, renderIcon } from "./pwa-icons.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const web = path.join(root, "web");
-const staticFiles = ["index.html", "manifest.webmanifest", "sw.js", "offline.html"];
+const staticFiles = [
+	"index.html",
+	"manifest.webmanifest",
+	"sw.js",
+	"offline.html",
+	"voice-worklet.js",
+];
 
 function manifestFromMetafile(outDir: string, metafile: Metafile): UiManifest {
 	const resolvedOut = path.resolve(outDir);

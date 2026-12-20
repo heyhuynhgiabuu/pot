@@ -1,5 +1,5 @@
 // Browser Web Audio PCM16 capture (16 kHz mono) and playback (24 kHz mono) for M8 Slice 4 Live Voice.
-// Imported ONLY inside the lazy VoiceLive chunk; zero external AudioWorklet file or blob: URL needed (CSP safe).
+// Imported ONLY inside the lazy VoiceLive chunk; prefers same-origin `/voice-worklet.js` (CSP `script-src 'self'`).
 
 type AudioTrackLike = { stop(): void };
 type MediaStreamLike = { getTracks(): AudioTrackLike[] };
@@ -24,11 +24,20 @@ type AnalyserNodeLike = AudioNodeLike & {
 	fftSize: number;
 	getFloatTimeDomainData(array: Float32Array): void;
 };
+type WorkletPortLike = {
+	onmessage: ((event: { data: Float32Array }) => void) | null;
+	close?: () => void;
+};
+type WorkletNodeLike = AudioNodeLike & { readonly port: WorkletPortLike };
+type WorkletNodeCtor = new (context: AudioContextLike, name: string) => WorkletNodeLike;
 type AudioContextLike = {
 	readonly sampleRate: number;
 	readonly state: string;
 	readonly currentTime: number;
 	readonly destination: unknown;
+	readonly audioWorklet?: { addModule(url: string): Promise<void> };
+	addEventListener?: (type: string, listener: () => void) => void;
+	removeEventListener?: (type: string, listener: () => void) => void;
 	resume(): Promise<void>;
 	close(): Promise<void>;
 	createMediaStreamSource(stream: MediaStreamLike): AudioNodeLike;
@@ -44,6 +53,7 @@ type AudioContextCtor = new (options?: { sampleRate?: number }) => AudioContextL
 type BrowserAudioGlobals = {
 	AudioContext?: AudioContextCtor;
 	webkitAudioContext?: AudioContextCtor;
+	AudioWorkletNode?: WorkletNodeCtor;
 	navigator?: {
 		mediaDevices?: {
 			getUserMedia?: (constraints: {
@@ -206,7 +216,7 @@ export async function resumeWithTimeout(
 	ctx: Pick<AudioContextLike, "state" | "resume">,
 	timeoutMs = 250,
 ): Promise<void> {
-	if (ctx.state !== "suspended") return;
+	if (ctx.state !== "suspended" && ctx.state !== "interrupted") return;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		await Promise.race([
@@ -265,53 +275,32 @@ export async function createLiveAudioIO(options: {
 		return undefined;
 	}
 
-	// Output context at native hardware rate (reusing gesture-unlocked context when provided).
-	const playbackCtx: AudioContextLike | undefined =
+	// Single AudioContext at native hardware rate avoids iOS Safari speaker/AirPods routing conflicts between contexts.
+	const audioCtx: AudioContextLike | undefined =
 		(options.playbackCtx as AudioContextLike | undefined) ??
 		(AudioCtx ? new AudioCtx() : undefined);
-	if (!playbackCtx) {
+	if (!audioCtx) {
 		for (const track of stream.getTracks()) track.stop();
 		options.onError("Live voice audio is not supported in this browser.");
 		return undefined;
 	}
-	await resumeWithTimeout(playbackCtx);
-	// Prefer native 16 kHz AudioContext so the browser's C++ sinc resampler handles anti-aliasing cleanly;
-	// if Safari leaves the new captureCtx suspended off-gesture, fall back to the running playbackCtx.
-	let captureCtx: AudioContextLike;
-	if (AudioCtx) {
-		try {
-			captureCtx = new AudioCtx({ sampleRate: 16000 });
-		} catch {
-			captureCtx = new AudioCtx();
-		}
-		await resumeWithTimeout(captureCtx);
-		if (captureCtx.state === "suspended" && playbackCtx.state === "running") {
-			void captureCtx.close().catch(() => {});
-			captureCtx = playbackCtx;
-		}
-	} else {
-		captureCtx = playbackCtx;
-	}
-	if (playbackCtx.state === "suspended") {
+	await resumeWithTimeout(audioCtx);
+	if (audioCtx.state === "suspended" || audioCtx.state === "interrupted") {
 		options.onPlaybackBlocked?.(() => {
-			void playbackCtx.resume().catch(() => {});
-			if (captureCtx !== playbackCtx && captureCtx.state === "suspended") {
-				void captureCtx.resume().catch(() => {});
-			}
+			void audioCtx.resume().catch(() => {});
 		});
 	}
 
-	const source = captureCtx.createMediaStreamSource(stream);
-	// 512 samples @ 16 kHz = 32 ms chunks (official 20–40 ms target); 2048 @ 48 kHz ≈ 42.6 ms fallback.
-	const bufferSize = captureCtx.sampleRate <= 24000 ? 512 : 2048;
-	const processor = captureCtx.createScriptProcessor(bufferSize, 1, 1);
-	const silentGain = captureCtx.createGain();
+	const source = audioCtx.createMediaStreamSource(stream);
+	// 512 samples @ <=24 kHz = 21–32 ms chunks; 2048 @ 48 kHz ≈ 42.6 ms fallback.
+	const bufferSize = audioCtx.sampleRate <= 24000 ? 512 : 2048;
+	const silentGain = audioCtx.createGain();
 	silentGain.gain.value = 0;
 
-	const playbackAnalyser = playbackCtx.createAnalyser?.();
+	const playbackAnalyser = audioCtx.createAnalyser?.();
 	if (playbackAnalyser) {
 		playbackAnalyser.fftSize = 256;
-		playbackAnalyser.connect(playbackCtx.destination);
+		playbackAnalyser.connect(audioCtx.destination);
 	}
 	const playbackBuf = new Float32Array(256);
 
@@ -322,14 +311,20 @@ export async function createLiveAudioIO(options: {
 	const detector = createSpeechActivityDetector();
 	const activeSources = new Set<AudioBufferSourceLike>();
 
-	processor.onaudioprocess = (event) => {
+	const handleStateChange = () => {
+		if (!closed && (audioCtx.state === "interrupted" || audioCtx.state === "suspended")) {
+			void audioCtx.resume().catch(() => {});
+		}
+	};
+	audioCtx.addEventListener?.("statechange", handleStateChange);
+
+	const handleFrame = (input: Float32Array) => {
 		if (closed || muted) return;
-		const input = event.inputBuffer.getChannelData(0);
-		const pcm = downsampleToPcm16(input, captureCtx.sampleRate, 16000);
+		const pcm = downsampleToPcm16(input, audioCtx.sampleRate, 16000);
 		if (pcm.length > 0) {
 			const rms = computeRms(input);
 			options.onInputLevel?.(normalizeAudioLevel(rms));
-			const chunkMs = (input.length / captureCtx.sampleRate) * 1000;
+			const chunkMs = (input.length / audioCtx.sampleRate) * 1000;
 			const active = detector.observe(rms, chunkMs);
 			if (active !== lastActive) {
 				lastActive = active;
@@ -340,9 +335,32 @@ export async function createLiveAudioIO(options: {
 		}
 	};
 
-	source.connect(processor);
-	processor.connect(silentGain);
-	silentGain.connect(captureCtx.destination);
+	let captureNode: AudioNodeLike;
+	let workletPort: WorkletPortLike | undefined;
+	const WorkletNode = g.AudioWorkletNode;
+	if (audioCtx.audioWorklet && WorkletNode) {
+		try {
+			await audioCtx.audioWorklet.addModule("/voice-worklet.js");
+			const worklet = new WorkletNode(audioCtx, "pot-pcm-capture");
+			workletPort = worklet.port;
+			worklet.port.onmessage = (event) => {
+				if (event.data instanceof Float32Array) handleFrame(event.data);
+			};
+			captureNode = worklet;
+		} catch {
+			const processor = audioCtx.createScriptProcessor(bufferSize, 1, 1);
+			processor.onaudioprocess = (event) => handleFrame(event.inputBuffer.getChannelData(0));
+			captureNode = processor;
+		}
+	} else {
+		const processor = audioCtx.createScriptProcessor(bufferSize, 1, 1);
+		processor.onaudioprocess = (event) => handleFrame(event.inputBuffer.getChannelData(0));
+		captureNode = processor;
+	}
+
+	source.connect(captureNode);
+	captureNode.connect(silentGain);
+	silentGain.connect(audioCtx.destination);
 
 	const interrupt = () => {
 		for (const node of activeSources) {
@@ -360,19 +378,21 @@ export async function createLiveAudioIO(options: {
 	return {
 		playPcm24k(base64: string) {
 			if (closed) return;
-			if (playbackCtx.state === "suspended") void playbackCtx.resume().catch(() => {});
+			if (audioCtx.state === "suspended" || audioCtx.state === "interrupted") {
+				void audioCtx.resume().catch(() => {});
+			}
 			const pcm = base64ToInt16(base64);
 			if (pcm.length === 0) return;
 			const float32 = new Float32Array(pcm.length);
 			for (let i = 0; i < pcm.length; i += 1) {
 				float32[i] = (pcm[i] ?? 0) / 0x8000;
 			}
-			const buffer = playbackCtx.createBuffer(1, float32.length, 24000);
+			const buffer = audioCtx.createBuffer(1, float32.length, 24000);
 			buffer.copyToChannel(float32, 0);
-			const node = playbackCtx.createBufferSource();
+			const node = audioCtx.createBufferSource();
 			node.buffer = buffer;
-			node.connect(playbackAnalyser ?? playbackCtx.destination);
-			const now = playbackCtx.currentTime;
+			node.connect(playbackAnalyser ?? audioCtx.destination);
+			const now = audioCtx.currentTime;
 			const startAt = Math.max(now + 0.004, nextPlayTime);
 			nextPlayTime = startAt + buffer.duration;
 			activeSources.add(node);
@@ -392,7 +412,7 @@ export async function createLiveAudioIO(options: {
 		},
 		waitForPlaybackDrain(): Promise<void> {
 			if (closed) return Promise.resolve();
-			const remainingSec = nextPlayTime - playbackCtx.currentTime;
+			const remainingSec = nextPlayTime - audioCtx.currentTime;
 			if (!Number.isFinite(remainingSec) || remainingSec <= 0) return Promise.resolve();
 			const waitMs = Math.min(5000, Math.ceil(remainingSec * 1000) + 120);
 			return new Promise((resolve) => setTimeout(resolve, waitMs));
@@ -401,16 +421,20 @@ export async function createLiveAudioIO(options: {
 			if (closed) return;
 			closed = true;
 			interrupt();
+			audioCtx.removeEventListener?.("statechange", handleStateChange);
+			if (workletPort) {
+				workletPort.onmessage = null;
+				workletPort.close?.();
+			}
 			try {
-				processor.disconnect();
+				captureNode.disconnect();
 				source.disconnect();
 				silentGain.disconnect();
 			} catch {
 				// Ignore disconnect errors on teardown.
 			}
 			for (const track of stream.getTracks()) track.stop();
-			if (captureCtx !== playbackCtx) void captureCtx.close().catch(() => {});
-			void playbackCtx.close().catch(() => {});
+			void audioCtx.close().catch(() => {});
 		},
 	};
 }
@@ -438,7 +462,7 @@ function getOrCreatePreviewContext(): AudioContextLike | undefined {
  */
 export function unlockPreviewAudio(): void {
 	const ctx = getOrCreatePreviewContext();
-	if (ctx && ctx.state === "suspended") {
+	if (ctx && (ctx.state === "suspended" || ctx.state === "interrupted")) {
 		void ctx.resume().catch(() => {});
 	}
 }
@@ -454,7 +478,7 @@ export async function playPreviewAudio(
 		options?.onEnded?.();
 		return { stop() {}, readLevel: () => 0 };
 	}
-	if (ctx.state === "suspended") await resumeWithTimeout(ctx);
+	if (ctx.state === "suspended" || ctx.state === "interrupted") await resumeWithTimeout(ctx);
 
 	let source: AudioBufferSourceLike | undefined;
 	if (mimeType.toLowerCase().includes("pcm") || mimeType.toLowerCase().includes("l16")) {

@@ -153,7 +153,10 @@ test("the sender posts only {kind,target}, encrypted, with TTL, Urgency, Topic a
 
 test("404 and 410 remove the subscription; other failures keep it and log only the host", async () => {
 	const lines: string[] = [];
-	const { dir, push, setStatus } = setup({ log: (line) => lines.push(line) });
+	const { dir, push, setStatus } = setup({
+		subject: "mailto:owner@example.org",
+		log: (line) => lines.push(line),
+	});
 	try {
 		const s = subscriber();
 		const sub = { endpoint: ENDPOINT, p256dh: b64u(s.p256dh), auth: b64u(s.auth) };
@@ -183,6 +186,7 @@ test("404 and 410 remove the subscription; other failures keep it and log only t
 test("a hung service is cut off by the timeout and does not throw", async () => {
 	const lines: string[] = [];
 	const { dir, push } = setup({
+		subject: "mailto:owner@example.org",
 		timeoutMs: 30,
 		log: (line) => lines.push(line),
 		fetch: ((_url: string, init: RequestInit) =>

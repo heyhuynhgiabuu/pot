@@ -78,7 +78,8 @@ change of mind).
 | M5 skills + team work (`ask_bot` async, group chats G1–G4 with `@name`) | done | `docs/group-chat-design.md`; not built: `@name` in a 1:1 chat, report pages, Computer screen view |
 | M6 share (S1–S6) | done | `docs/share-plan.md`; 5 personal starter presets in New bot (#218) |
 | M6 Vietnamese UI | done | `docs/i18n-design.md` (v2): zero-dep lazy Vietnamese bundle (`web/src/i18n-vi.ts`), English / Tiếng Việt switcher in Settings › General › Appearance, static 100% coverage & jargon tests |
-| M7 PWA + push | done | real-device checks open |
+| M7 PWA + push | done | iPhone 15 Pro reply push + tap verified (2026-11-20); approval/room push & rotation checks open (`docs/m7-design.md`) |
+| macOS shell (`apps/pot-mac`) | done (v1) | Swift 6 layered `PotCore` + `PotKit` (`WKWebView`, Menu Bar, `pot login` auto-sign-in, `host-bridge` v1); sliding 30-day sessions, 15 s approval push delay, immutable chunk cache, single-context `AudioWorklet` |
 | M8 voice | done | `docs/m8-design.md`: Slices 1–4 complete (Antigravity inline dictation, server/local STT via Groq/OpenAI/Gemini/`whisper-cli`/`hex`, and two-way Live Voice via OpenAI Realtime WebRTC + Gemini Live WS) |
 | M9 Telegram | removed (2026-12-08) | removed due to Vietnam ISP blocks, BotFather/SMS friction, and zero real-world usage; phone access uses PWA + Web Push + Tailscale Serve |
 | M10 connectors, vault, app catalog, Google apps, App Packs (Tier 1 + Tier 2) | done | `docs/app-packs-and-extensions-design.md`; real-account checks open |
@@ -227,6 +228,7 @@ endpoint. Today: at most 15 tools (4 coding + 8 core server + 3 context-gated; `
   reusing `model-auth.json`, browser fallback), never auto-submit, `Auto`/`Tiếng Việt`/`English` language selector,
   lazy UI chunk ("ok nghe hợp lý đó, triển khai đi").
 
+- 2026-12-20 — Enforce CVE-patched Node LTS floor (`>=24.24.0 <25 || >=26.15.1`, blocking pre-2026-12-09 24.x, 25.x, and Node 26.0–26.15.0 affected by CVE-2026-143945) in `engines.node`, `scripts/bootstrap.sh`, `scripts/install.sh`, `scripts/update.sh`, and CI matrix (`node: ['24', '26']`); keep `@types/node` on 24.
 - 2026-12-05 — Browser Automation & Live Handoff (`docs/browser-design.md`, D1–D4): zero-dep Raw CDP
   (`--remote-debugging-pipe`) behind `BrowserEngine`, 1 new server tool `browser` (max 14 → 15 tools), reuse installed
   Chrome/Chromium, build sequentially Slice 1 → Slice 2 → Slice 3 → Slice 4 ("ok nghe hợp lý chốt").

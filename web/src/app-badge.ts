@@ -1,4 +1,5 @@
 // App Badging API wrapper: updates or clears the installed OS app badge safely when supported.
+import { notifyHostBadge } from "./host-bridge.ts";
 
 /** Minimal navigator subset for the App Badging API. */
 export type BadgeNavigator = {
@@ -14,6 +15,7 @@ export function syncAppBadge(
 		: undefined,
 ): void {
 	const safe = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+	notifyHostBadge(safe);
 	try {
 		if (safe > 0) {
 			if (typeof nav?.setAppBadge === "function") {
