@@ -204,12 +204,7 @@ export class Auth {
 	/** Whether `value` is an unexpired v2 cookie signed with our key whose session is still in the store. */
 	verifySession(value: string | undefined): boolean {
 		const parsed = this.parse(value);
-		if (!parsed) return false;
-		const now = this.now();
-		const id = sessionId(parsed.nonce);
-		if (!this.store.has(id, now)) return false;
-		this.lastSeen.set(id, Math.max(this.lastSeen.get(id) ?? 0, now));
-		return true;
+		return parsed !== undefined && this.store.has(sessionId(parsed.nonce), this.now());
 	}
 
 	/**
