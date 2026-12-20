@@ -138,7 +138,7 @@ endpoint. Today: at most 15 tools (4 coding + 8 core server + 3 context-gated; `
   dropped); `pi-bot trace` and Settings › Computer › Run trace (`GET /api/traces`, `GET /api/traces/:id`) read it back
   in plain words under Layer-2 closed projection.
 - Website sends need an owner Allow card in every permission mode.
-- Pinned versions: pi-durable family `1.10.0`, gondolin `0.14.0`; run `npm run test:vm` before any bump. A long VM
+- Pinned versions: pi-durable family `1.10.0`, gondolin `0.15.0`; run `npm run test:vm` before any bump. A long VM
   boot relies on pi-env counting the launcher's early newlines as life (pi-env code, not its docs):
   `test/sandbox/boot-heartbeat.test.ts` must stay green on every pi-env bump.
 - Each bot VM disk carries a `<slug>.raw.meta.json` (`0600`) base-image version stamp (`src/sandbox/vm-disk.ts`), warns
