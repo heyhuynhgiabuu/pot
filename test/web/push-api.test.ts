@@ -246,24 +246,31 @@ test("createPush logs a placeholder VAPID subject warning once on subscribe, sil
 			auth: randomBytes(16).toString("base64url"),
 		};
 	};
-	const warnings: string[] = [];
-	const pushDefault = createPush({
-		stateDir: tempDir(),
-		subject: DEFAULT_PUSH_SUBJECT,
-		log: (line) => warnings.push(line),
-	});
-	assert.equal(warnings.length, 0, "silent with zero subscriptions");
-	pushDefault.subscribe(makeSub("one"));
-	pushDefault.subscribe(makeSub("two"));
-	assert.equal(warnings.length, 1, "warned once");
-	assert.match(warnings[0] ?? "", /PI_BOT_PUSH_SUBJECT/);
+	const dirDefault = tempDir();
+	const dirReal = tempDir();
+	try {
+		const warnings: string[] = [];
+		const pushDefault = createPush({
+			stateDir: dirDefault,
+			subject: DEFAULT_PUSH_SUBJECT,
+			log: (line) => warnings.push(line),
+		});
+		assert.equal(warnings.length, 0, "silent with zero subscriptions");
+		pushDefault.subscribe(makeSub("one"));
+		pushDefault.subscribe(makeSub("two"));
+		assert.equal(warnings.length, 1, "warned once");
+		assert.match(warnings[0] ?? "", /PI_BOT_PUSH_SUBJECT/);
 
-	const realWarnings: string[] = [];
-	const pushReal = createPush({
-		stateDir: tempDir(),
-		subject: "mailto:owner@example.org",
-		log: (line) => realWarnings.push(line),
-	});
-	pushReal.subscribe(makeSub("three"));
-	assert.equal(realWarnings.length, 0);
+		const realWarnings: string[] = [];
+		const pushReal = createPush({
+			stateDir: dirReal,
+			subject: "mailto:owner@example.org",
+			log: (line) => realWarnings.push(line),
+		});
+		pushReal.subscribe(makeSub("three"));
+		assert.equal(realWarnings.length, 0);
+	} finally {
+		rmSync(dirDefault, { recursive: true, force: true });
+		rmSync(dirReal, { recursive: true, force: true });
+	}
 });

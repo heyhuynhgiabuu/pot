@@ -462,7 +462,7 @@ function getOrCreatePreviewContext(): AudioContextLike | undefined {
  */
 export function unlockPreviewAudio(): void {
 	const ctx = getOrCreatePreviewContext();
-	if (ctx && ctx.state === "suspended") {
+	if (ctx && (ctx.state === "suspended" || ctx.state === "interrupted")) {
 		void ctx.resume().catch(() => {});
 	}
 }
@@ -478,7 +478,7 @@ export async function playPreviewAudio(
 		options?.onEnded?.();
 		return { stop() {}, readLevel: () => 0 };
 	}
-	if (ctx.state === "suspended") await resumeWithTimeout(ctx);
+	if (ctx.state === "suspended" || ctx.state === "interrupted") await resumeWithTimeout(ctx);
 
 	let source: AudioBufferSourceLike | undefined;
 	if (mimeType.toLowerCase().includes("pcm") || mimeType.toLowerCase().includes("l16")) {

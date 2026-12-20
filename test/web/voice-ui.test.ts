@@ -1474,7 +1474,7 @@ test("createLiveAudioIO uses a single AudioContext with AudioWorklet when availa
 	let disconnectedNodes = 0;
 	let stateListener: (() => void) | undefined;
 	let workletNode:
-		| { port: { onmessage: ((e: { data: Float32Array }) => void) | null } }
+		| { port: { onmessage: ((e: { data: Float32Array }) => void) | null; closed: boolean } }
 		| undefined;
 
 	class FakeAudioContext {
@@ -1600,6 +1600,8 @@ test("createLiveAudioIO uses a single AudioContext with AudioWorklet when availa
 
 		io.close();
 		assert.equal(stateListener, undefined);
+		assert.equal(workletNode.port.closed, true);
+		assert.equal(workletNode.port.onmessage, null);
 		assert.equal(stoppedTrack, true);
 		assert.equal(closedCtx, true);
 		assert.equal(disconnectedNodes, 3);

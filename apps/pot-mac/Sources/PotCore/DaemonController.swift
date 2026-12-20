@@ -87,6 +87,8 @@ public enum DaemonController {
 		guard var components = URLComponents(url: serverURL, resolvingAgainstBaseURL: false) else {
 			return nil
 		}
+		components.user = nil
+		components.password = nil
 		components.path = "/signin"
 		components.fragment = nil
 		components.queryItems = [URLQueryItem(name: "token", value: clean)]

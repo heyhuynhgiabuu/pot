@@ -165,6 +165,10 @@ struct PotCoreTests {
 		#expect(signIn?.absoluteString == "http://127.0.0.1:8787/signin?token=\(token)")
 		let trimmedSignIn = DaemonController.buildSignInURL(serverURL: URL(string: "http://127.0.0.1:8787")!, token: "  \(token)\n")
 		#expect(trimmedSignIn?.absoluteString == "http://127.0.0.1:8787/signin?token=\(token)")
+		#expect(
+			DaemonController.buildSignInURL(serverURL: URL(string: "http://user:pass@127.0.0.1:8787")!, token: token)?.absoluteString
+				== "http://127.0.0.1:8787/signin?token=\(token)"
+		)
 		#expect(DaemonController.buildSignInURL(serverURL: URL(string: "https://remote.example")!, token: token) == nil)
 	}
 
