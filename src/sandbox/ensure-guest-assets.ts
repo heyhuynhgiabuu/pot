@@ -43,7 +43,12 @@ export async function ensureGuestAssetsCli(
 		const checkCustom =
 			deps.hasCustomImage ??
 			(async () => {
-				const active = await inspectActiveGuestImage();
+				const customEnv: NodeJS.ProcessEnv = { ...process.env };
+				if (deps.guestDir === undefined) delete customEnv.GONDOLIN_GUEST_DIR;
+				else customEnv.GONDOLIN_GUEST_DIR = deps.guestDir;
+				if (deps.potVmImageDir === undefined) delete customEnv.POT_VM_IMAGE_DIR;
+				else customEnv.POT_VM_IMAGE_DIR = deps.potVmImageDir;
+				const active = await inspectActiveGuestImage({ env: customEnv });
 				return active?.source === "pot-custom"
 					? { imagePath: active.imagePath, buildId: active.buildId }
 					: undefined;

@@ -2,7 +2,7 @@
 // `<dataDir>/workspace/<slug>`, listed and read for the owner's browser. The bot writes there, so everything in it is
 // UNTRUSTED: names, symlinks, sizes and bytes. Nothing here follows a symlink out of the workspace or throws on an
 // entry it cannot read.
-import { constants } from "node:fs";
+import { constants, lstatSync, realpathSync, type Stats } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -131,10 +131,93 @@ export type LibraryHandle = {
 
 const STREAM_CHUNK_BYTES = 64 * 1024;
 
+type OpenedVerifiedFd = {
+	handle: Awaited<ReturnType<typeof open>>;
+	opened: Stats;
+};
+
 /**
- * Open one regular file in the library strictly once with full symlink-refusal and TOCTOU verification:
- * walks every parent segment with `lstat`, verifies `realpath` containment, opens with `O_RDONLY | O_NOFOLLOW`,
- * and verifies `(dev, ino)` and `<= LIBRARY_MAX_FILE_BYTES`.
+ * Open a regular file under `realRoot` without trusting pre-open leaf `lstat`:
+ * walks every parent segment with `lstat`, opens directly with `O_RDONLY | O_NOFOLLOW`, then verifies the open
+ * descriptor post-open (`/proc/self/fd/<fd>` on Linux; zero-yield sync parent/realpath/dev+ino re-check on macOS).
+ */
+async function openVerifiedWorkspaceFd(
+	realRoot: string,
+	segments: readonly string[],
+	maxBytes: number,
+	notFound: () => LibraryError,
+	tooLargeMessage: string,
+): Promise<OpenedVerifiedFd> {
+	const parents: Array<{ dirPath: string; dev: number; ino: number }> = [];
+	let cursor = realRoot;
+	try {
+		for (let i = 0; i < segments.length - 1; i++) {
+			cursor = path.join(cursor, segments[i] as string);
+			const dirInfo = await lstat(cursor);
+			if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw notFound();
+			parents.push({ dirPath: cursor, dev: dirInfo.dev, ino: dirInfo.ino });
+		}
+	} catch (error) {
+		throw error instanceof LibraryError ? error : notFound();
+	}
+	const target = path.join(realRoot, ...segments);
+	if (!target.startsWith(realRoot + path.sep)) throw notFound();
+	let handle: Awaited<ReturnType<typeof open>>;
+	try {
+		handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+	} catch {
+		throw notFound();
+	}
+	try {
+		const opened = await handle.stat();
+		if (!opened.isFile()) throw notFound();
+		if (process.platform === "linux") {
+			const fdReal = await realpath(`/proc/self/fd/${handle.fd}`);
+			if (!fdReal.startsWith(realRoot + path.sep)) throw notFound();
+			const postLeaf = await lstat(fdReal);
+			if (
+				!postLeaf.isFile() ||
+				postLeaf.isSymbolicLink() ||
+				postLeaf.dev !== opened.dev ||
+				postLeaf.ino !== opened.ino
+			) {
+				throw notFound();
+			}
+		} else {
+			// macOS lacks /proc/self/fd; re-verify synchronously with zero await yields so no JS task can interleave.
+			for (const parent of parents) {
+				const dirInfo = lstatSync(parent.dirPath);
+				if (
+					!dirInfo.isDirectory() ||
+					dirInfo.isSymbolicLink() ||
+					dirInfo.dev !== parent.dev ||
+					dirInfo.ino !== parent.ino
+				) {
+					throw notFound();
+				}
+			}
+			const postReal = realpathSync(target);
+			if (!postReal.startsWith(realRoot + path.sep)) throw notFound();
+			const postLeaf = lstatSync(target);
+			if (
+				!postLeaf.isFile() ||
+				postLeaf.isSymbolicLink() ||
+				postLeaf.dev !== opened.dev ||
+				postLeaf.ino !== opened.ino
+			) {
+				throw notFound();
+			}
+		}
+		if (opened.size > maxBytes) throw new LibraryError("too-large", tooLargeMessage);
+		return { handle, opened };
+	} catch (error) {
+		await handle.close().catch(() => {});
+		throw error instanceof LibraryError ? error : notFound();
+	}
+}
+
+/**
+ * Open one regular file in the library strictly once with full symlink-refusal and post-open FD containment verification.
  */
 export async function openLibraryFile(
 	roots: LibraryRoots,
@@ -152,46 +235,18 @@ export async function openLibraryFile(
 		throw new LibraryError("bad-path", "path leaves the workspace");
 	}
 	let realRoot: string;
-	let realFile: string;
-	let info: Awaited<ReturnType<typeof lstat>>;
 	try {
 		realRoot = await realpath(resolvedRoot);
-		let cursor = realRoot;
-		for (let i = 0; i < segments.length - 1; i++) {
-			cursor = path.join(cursor, segments[i] as string);
-			const dirInfo = await lstat(cursor);
-			if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw notFound();
-		}
-		const target = path.join(realRoot, ...segments);
-		info = await lstat(target);
-		if (!info.isFile() || info.isSymbolicLink()) throw notFound();
-		realFile = await realpath(target);
 	} catch (error) {
 		throw error instanceof LibraryError ? error : notFound();
 	}
-	if (!realFile.startsWith(realRoot + path.sep)) throw notFound();
-	if (info.size > LIBRARY_MAX_FILE_BYTES) {
-		throw new LibraryError("too-large", "that file is too big to open here (over 20 MiB)");
-	}
-	let handle: Awaited<ReturnType<typeof open>>;
-	try {
-		handle = await open(realFile, constants.O_RDONLY | constants.O_NOFOLLOW);
-	} catch {
-		throw notFound();
-	}
-	let opened: Awaited<ReturnType<typeof handle.stat>>;
-	try {
-		opened = await handle.stat();
-		if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) {
-			throw notFound();
-		}
-		if (opened.size > LIBRARY_MAX_FILE_BYTES) {
-			throw new LibraryError("too-large", "that file is too big to open here (over 20 MiB)");
-		}
-	} catch (error) {
-		await handle.close().catch(() => {});
-		throw error;
-	}
+	const { handle, opened } = await openVerifiedWorkspaceFd(
+		realRoot,
+		segments,
+		LIBRARY_MAX_FILE_BYTES,
+		notFound,
+		"that file is too big to open here (over 20 MiB)",
+	);
 	let closed = false;
 	let closePromise: Promise<void> | undefined;
 	const close = (): Promise<void> => {
@@ -293,37 +348,37 @@ export async function statLibraryFile(roots: LibraryRoots, relative: string): Pr
 	if (!lexical.startsWith(resolvedRoot + path.sep))
 		throw new LibraryError("bad-path", "path leaves the workspace");
 	let realRoot: string;
-	let realFile: string;
 	let info: Awaited<ReturnType<typeof lstat>>;
 	try {
-		info = await lstat(lexical);
-		if (!info.isFile()) throw notFound();
 		realRoot = await realpath(resolvedRoot);
-		realFile = await realpath(lexical);
+		let cursor = realRoot;
+		for (let i = 0; i < segments.length - 1; i++) {
+			cursor = path.join(cursor, segments[i] as string);
+			const dirInfo = await lstat(cursor);
+			if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw notFound();
+		}
+		const target = path.join(realRoot, ...segments);
+		info = await lstat(target);
+		if (!info.isFile() || info.isSymbolicLink()) throw notFound();
+		const realFile = await realpath(target);
+		if (!realFile.startsWith(realRoot + path.sep)) throw notFound();
 	} catch (error) {
 		throw error instanceof LibraryError ? error : notFound();
 	}
-	if (!realFile.startsWith(realRoot + path.sep)) throw notFound();
 	if (info.size > LIBRARY_MAX_FILE_BYTES)
 		throw new LibraryError("too-large", "that file is too big to open here (over 20 MiB)");
 	return {
 		size: info.size,
 		mtimeMs: Math.floor(info.mtimeMs),
 		open: async () => {
-			let handle: Awaited<ReturnType<typeof open>>;
+			const { handle, opened } = await openVerifiedWorkspaceFd(
+				realRoot,
+				segments,
+				LIBRARY_MAX_FILE_BYTES,
+				notFound,
+				"that file is too big to open here (over 20 MiB)",
+			);
 			try {
-				handle = await open(realFile, constants.O_RDONLY | constants.O_NOFOLLOW);
-			} catch {
-				throw notFound();
-			}
-			try {
-				const opened = await handle.stat();
-				if (!opened.isFile()) throw notFound();
-				// The entry was swapped (a parent turned symlink) after the checks above: the opened file is not the one
-				// that was vetted.
-				if (opened.dev !== info.dev || opened.ino !== info.ino) throw notFound();
-				if (opened.size > LIBRARY_MAX_FILE_BYTES)
-					throw new LibraryError("too-large", "that file is too big to open here (over 20 MiB)");
 				const bytes = Buffer.alloc(opened.size);
 				let read = 0;
 				while (read < bytes.length) {
@@ -362,10 +417,17 @@ export async function resolveContainedWorkspaceFile(
 	let realFile: string;
 	let info: Awaited<ReturnType<typeof lstat>>;
 	try {
-		info = await lstat(lexical);
-		if (!info.isFile()) throw notFound();
 		realRoot = await realpath(resolvedRoot);
-		realFile = await realpath(lexical);
+		let cursor = realRoot;
+		for (let i = 0; i < segments.length - 1; i++) {
+			cursor = path.join(cursor, segments[i] as string);
+			const dirInfo = await lstat(cursor);
+			if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw notFound();
+		}
+		const target = path.join(realRoot, ...segments);
+		info = await lstat(target);
+		if (!info.isFile() || info.isSymbolicLink()) throw notFound();
+		realFile = await realpath(target);
 	} catch (error) {
 		throw error instanceof LibraryError ? error : notFound();
 	}
@@ -415,35 +477,15 @@ export async function stageContainedWorkspaceFile(
 	if (!lexical.startsWith(resolvedRoot + path.sep)) {
 		throw new LibraryError("bad-path", "path leaves the workspace");
 	}
-	let info: Awaited<ReturnType<typeof lstat>>;
-	let realFile: string;
-	try {
-		info = await lstat(lexical);
-		if (!info.isFile() || info.isSymbolicLink()) throw notFound();
-		realFile = await realpath(lexical);
-	} catch (error) {
-		throw error instanceof LibraryError ? error : notFound();
-	}
-	if (!realFile.startsWith(realRoot + path.sep)) throw notFound();
-	if (info.size > LIBRARY_MAX_FILE_BYTES) {
-		throw new LibraryError("too-large", "that file is too big to upload (over 20 MiB)");
-	}
-
-	let srcHandle: Awaited<ReturnType<typeof open>>;
-	try {
-		srcHandle = await open(realFile, constants.O_RDONLY | constants.O_NOFOLLOW);
-	} catch {
-		throw notFound();
-	}
+	const { handle: srcHandle } = await openVerifiedWorkspaceFd(
+		realRoot,
+		segments,
+		LIBRARY_MAX_FILE_BYTES,
+		notFound,
+		"that file is too big to upload (over 20 MiB)",
+	);
 	let dstHandle: Awaited<ReturnType<typeof open>> | undefined;
 	try {
-		const opened = await srcHandle.stat();
-		if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) {
-			throw notFound();
-		}
-		if (opened.size > LIBRARY_MAX_FILE_BYTES) {
-			throw new LibraryError("too-large", "that file is too big to upload (over 20 MiB)");
-		}
 		dstHandle = await open(
 			destFilePath,
 			constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,

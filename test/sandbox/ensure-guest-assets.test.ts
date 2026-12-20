@@ -28,6 +28,7 @@ test("ensureGuestAssetsCli skips download when guest assets are already present"
 	let ensured = false;
 	const code = await ensureGuestAssetsCli(
 		{
+			hasCustomImage: async () => undefined,
 			hasGuestAssets: () => true,
 			ensureGuestAssets: async () => {
 				ensured = true;
@@ -47,6 +48,7 @@ test("ensureGuestAssetsCli downloads guest assets when absent and prints destina
 	let ensured = false;
 	const code = await ensureGuestAssetsCli(
 		{
+			hasCustomImage: async () => undefined,
 			hasGuestAssets: () => false,
 			ensureGuestAssets: async () => {
 				ensured = true;
@@ -99,4 +101,22 @@ test("an invalid POT_VM_IMAGE_DIR fails closed without downloading stock assets"
 		/POT_VM_IMAGE_DIR \(\/tmp\/invalid-pot-image\) does not hold a valid guest image/,
 	);
 	assert.deepEqual(lines, []);
+});
+
+test("ensureGuestAssetsCli skips stock download when a custom pot image is installed", async () => {
+	const lines: string[] = [];
+	const code = await ensureGuestAssetsCli(
+		{
+			hasCustomImage: async () => ({
+				imagePath: "/tmp/pot-custom/current",
+				buildId: "build-custom-1",
+			}),
+			hasGuestAssets: () => false,
+			ensureGuestAssets: async () => assert.fail("must not download stock image"),
+			getAssetDirectory: () => "/tmp/gondolin",
+		},
+		(line) => lines.push(line),
+	);
+	assert.equal(code, 0);
+	assert.match(lines[0] ?? "", /Pot custom VM image already present at \/tmp\/pot-custom\/current/);
 });

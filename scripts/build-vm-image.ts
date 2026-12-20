@@ -45,7 +45,7 @@ export function installGuestImage(
 	mkdirSync(parent, { recursive: true });
 	if (existsSync(staging)) rmSync(staging, { recursive: true, force: true });
 	try {
-		cpSync(sourceDir, staging, { recursive: true });
+		cpSync(sourceDir, staging, { recursive: true, preserveTimestamps: true });
 		if (!verify(staging)) {
 			throw new Error("Staged image failed verification before install");
 		}

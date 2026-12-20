@@ -10,6 +10,7 @@ import { cloneOrCopyFile } from "../../src/sandbox/lib.ts";
 import {
 	buildPotImageConfig,
 	getPotImageInstallDir,
+	hasActiveGuestImageSync,
 	inspectActiveGuestImage,
 	POT_IMAGE_EXTRA_PACKAGES,
 	readImageManifest,
@@ -145,20 +146,51 @@ test("resolveGuestImage honors GONDOLIN_GUEST_DIR > verified pot-custom > stock 
 		assert.equal(missingOverride, undefined);
 		assert.deepEqual(readImageManifest(path.join(root, "nope")), {});
 
-		// 7. Round-trip installGuestImage -> getPotImageInstallDir -> resolveGuestImage with POT_VM_IMAGE_DIR.
+		// 7. Round-trip installGuestImage -> getPotImageInstallDir -> resolveGuestImage with POT_VM_IMAGE_DIR
+		// (even when deps.cacheDir is also set: env.POT_VM_IMAGE_DIR takes precedence).
 		const builtDir = path.join(root, "built");
 		const overrideTarget = path.join(root, "custom-override");
 		writeManifest(builtDir, "installed-build-1", "ddd444", "aarch64");
+		writeFileSync(path.join(builtDir, "vmlinuz-virt"), "k");
+		writeFileSync(path.join(builtDir, "initramfs.cpio.lz4"), "i");
 		assert.equal(getPotImageInstallDir({ POT_VM_IMAGE_DIR: overrideTarget }), overrideTarget);
 		installGuestImage(builtDir, overrideTarget, () => true);
 		const fromInstalled = await resolveGuestImage({
 			...baseDeps,
-			cacheDir: undefined,
 			env: { POT_VM_IMAGE_DIR: overrideTarget },
 		});
 		assert.equal(fromInstalled.source, "pot-custom");
 		assert.equal(fromInstalled.imagePath, overrideTarget);
 		assert.equal(fromInstalled.buildId, "installed-build-1");
+
+		// 7b. hasActiveGuestImageSync accepts valid custom image without stock, and fails closed on bad/wrong-arch override.
+		assert.equal(
+			hasActiveGuestImageSync({
+				arch: "aarch64",
+				env: { POT_VM_IMAGE_DIR: overrideTarget },
+				loadGuestAssets: (dir) => fakeAssets(dir),
+				hasGuestAssets: () => false,
+			}),
+			true,
+		);
+		assert.equal(
+			hasActiveGuestImageSync({
+				arch: "aarch64",
+				env: { POT_VM_IMAGE_DIR: path.join(root, "missing") },
+				loadGuestAssets: (dir) => fakeAssets(dir),
+				hasGuestAssets: () => true,
+			}),
+			false,
+		);
+		assert.equal(
+			hasActiveGuestImageSync({
+				arch: "aarch64",
+				env: { POT_VM_IMAGE_DIR: path.join(root, "wrong-arch") },
+				loadGuestAssets: (dir) => fakeAssets(dir),
+				hasGuestAssets: () => true,
+			}),
+			false,
+		);
 
 		// 8. Staging directory is cleaned up when install verification fails.
 		assert.throws(
@@ -172,9 +204,17 @@ test("resolveGuestImage honors GONDOLIN_GUEST_DIR > verified pot-custom > stock 
 		const wrongArchDir = path.join(root, "wrong-arch");
 		writeManifest(wrongArchDir, "x86-build", "eee555", "x86_64");
 		assert.equal(
+			hasActiveGuestImageSync({
+				arch: "aarch64",
+				env: { POT_VM_IMAGE_DIR: wrongArchDir },
+				loadGuestAssets: (dir) => fakeAssets(dir),
+				hasGuestAssets: () => true,
+			}),
+			false,
+		);
+		assert.equal(
 			await inspectActiveGuestImage({
 				...baseDeps,
-				cacheDir: undefined,
 				env: { POT_VM_IMAGE_DIR: wrongArchDir },
 			}),
 			undefined,
@@ -183,7 +223,6 @@ test("resolveGuestImage honors GONDOLIN_GUEST_DIR > verified pot-custom > stock 
 			() =>
 				resolveGuestImage({
 					...baseDeps,
-					cacheDir: undefined,
 					env: { POT_VM_IMAGE_DIR: wrongArchDir },
 				}),
 			/architecture x86_64 does not match host aarch64/,

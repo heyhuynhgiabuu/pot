@@ -197,3 +197,32 @@ test("openLibraryFile: stream emits error when file shrinks concurrently after s
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("libraryFileApi: closes fd cleanly when client disconnects mid-request (no hang/leak)", async () => {
+	await withServer(async (h) => {
+		assert.equal((await h.post("/api/bots", { slug: "scribe", role: "Scribe." })).status, 201);
+		const root = h.bot.workspaceFor("scribe");
+		mkdirSync(root, { recursive: true });
+		writeFileSync(path.join(root, "big.mp4"), makeFakeMp4(2 * 1024 * 1024));
+		await new Promise<void>((resolve, reject) => {
+			const req = http.request(
+				`${h.web.url}${fileUrl("big.mp4")}`,
+				{ method: "GET", headers: { Cookie: h.cookie, Range: "bytes=0-" } },
+				(res) => {
+					res.once("data", () => {
+						req.destroy();
+						resolve();
+					});
+					res.once("error", () => resolve());
+				},
+			);
+			req.once("error", (err) => {
+				if ((err as NodeJS.ErrnoException).code === "ECONNRESET") resolve();
+				else reject(err);
+			});
+			req.end();
+		});
+		const follow = await fetchRaw(h, "HEAD", fileUrl("big.mp4"));
+		assert.equal(follow.status, 200);
+	});
+});

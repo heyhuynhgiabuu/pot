@@ -185,6 +185,65 @@ function candidateCustomDirs(
 }
 
 /**
+ * Lightweight synchronous preflight check matching `resolveGuestImage` precedence without SHA-256 hashing.
+ * Fails closed (`false`) when an explicit override (`GONDOLIN_GUEST_DIR` or `POT_VM_IMAGE_DIR`) is missing,
+ * incomplete, or built for another architecture.
+ */
+export function hasActiveGuestImageSync(deps: GuestImageDeps = {}): boolean {
+	const env = deps.env ?? process.env;
+	const arch = deps.arch ?? getDefaultArch();
+	const load = deps.loadGuestAssets ?? loadGuestAssets;
+
+	const envDir = env.GONDOLIN_GUEST_DIR?.trim();
+	if (envDir) {
+		const resolved = path.resolve(envDir);
+		if (!existsSync(path.join(resolved, "manifest.json"))) return false;
+		if (!manifestMatchesArch(readImageManifest(resolved), arch)) return false;
+		try {
+			const assets = load(resolved);
+			return (
+				existsSync(assets.kernelPath) &&
+				existsSync(assets.initrdPath) &&
+				existsSync(assets.rootfsPath)
+			);
+		} catch {
+			return false;
+		}
+	}
+
+	const overrideDir = env.POT_VM_IMAGE_DIR?.trim();
+	const explicitOverride = Boolean(overrideDir);
+	const cacheDir = overrideDir
+		? path.resolve(overrideDir)
+		: (deps.cacheDir ?? getPotImageCacheDir(env));
+	for (const candidate of candidateCustomDirs(cacheDir, arch, explicitOverride)) {
+		if (!existsSync(path.join(candidate, "manifest.json"))) {
+			if (explicitOverride) return false;
+			continue;
+		}
+		if (!manifestMatchesArch(readImageManifest(candidate), arch)) {
+			if (explicitOverride) return false;
+			continue;
+		}
+		try {
+			const assets = load(candidate);
+			if (
+				existsSync(assets.kernelPath) &&
+				existsSync(assets.initrdPath) &&
+				existsSync(assets.rootfsPath)
+			) {
+				return true;
+			}
+			if (explicitOverride) return false;
+		} catch {
+			if (explicitOverride) return false;
+		}
+	}
+
+	return (deps.hasGuestAssets ?? hasGuestAssets)();
+}
+
+/**
  * Inspect the currently installed guest image without downloading anything (used by `pot vm status`).
  * Returns `undefined` when no valid image is installed locally.
  */
@@ -206,9 +265,10 @@ export async function inspectActiveGuestImage(
 	}
 
 	const overrideDir = env.POT_VM_IMAGE_DIR?.trim();
-	const explicitOverride = Boolean(overrideDir) && deps.cacheDir === undefined;
-	const cacheDir =
-		deps.cacheDir ?? (overrideDir ? path.resolve(overrideDir) : getPotImageCacheDir(env));
+	const explicitOverride = Boolean(overrideDir);
+	const cacheDir = overrideDir
+		? path.resolve(overrideDir)
+		: (deps.cacheDir ?? getPotImageCacheDir(env));
 	for (const candidate of candidateCustomDirs(cacheDir, arch, explicitOverride)) {
 		if (!existsSync(path.join(candidate, "manifest.json"))) {
 			if (explicitOverride) return undefined;
@@ -269,9 +329,10 @@ export async function resolveGuestImage(deps: GuestImageDeps = {}): Promise<Reso
 	}
 
 	const overrideDir = env.POT_VM_IMAGE_DIR?.trim();
-	const explicitOverride = Boolean(overrideDir) && deps.cacheDir === undefined;
-	const cacheDir =
-		deps.cacheDir ?? (overrideDir ? path.resolve(overrideDir) : getPotImageCacheDir(env));
+	const explicitOverride = Boolean(overrideDir);
+	const cacheDir = overrideDir
+		? path.resolve(overrideDir)
+		: (deps.cacheDir ?? getPotImageCacheDir(env));
 	for (const candidate of candidateCustomDirs(cacheDir, arch, explicitOverride)) {
 		if (!existsSync(path.join(candidate, "manifest.json"))) {
 			if (explicitOverride) {

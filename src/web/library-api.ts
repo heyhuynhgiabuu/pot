@@ -152,11 +152,12 @@ export function parseByteRange(header: string | undefined, size: number): ByteRa
  * with `..`, NUL or a backslash; 404 for an unknown bot, a missing file, a symlink, or anything that resolves outside
  * the workspace; 413 over 20 MiB. Writes its own response.
  *
- * The type comes from the BYTES, never the name: PNG/JPEG/GIF/WebP/PDF (<= 5 MiB) and safe video/audio (<= 20 MiB) are
- * served `inline` with their real type, UTF-8 text without NUL (<= 5 MiB) as `text/plain; charset=utf-8` inline,
- * everything else as `application/octet-stream` attachment. A name ending `.html`/`.htm`/`.svg`/`.xhtml` is always an
- * attachment (octet-stream). Every response carries the sandbox CSP, `nosniff`, CORP same-origin, `Accept-Ranges: bytes`,
- * `Cache-Control: no-store`, and an ETag from size + mtime (`If-None-Match` → 304, `If-Range` gated).
+ * The type comes from the first 64 KiB of BYTES, never the name: PNG/JPEG/GIF/WebP/PDF (<= 5 MiB) and safe video/audio
+ * (<= 20 MiB) are served `inline` with their real type, UTF-8 text without NUL in that 64 KiB prefix (<= 5 MiB) as
+ * `text/plain; charset=utf-8` inline, everything else as `application/octet-stream` attachment. A name ending
+ * `.html`/`.htm`/`.svg`/`.xhtml` is always an attachment (octet-stream). Every response carries the sandbox CSP,
+ * `nosniff`, CORP same-origin, `Accept-Ranges: bytes`, `Cache-Control: no-store`, and an ETag from size + mtime
+ * (`If-None-Match` → 304, `If-Range` gated).
  */
 export async function libraryFileApi(
 	bot: BotHarness,
@@ -177,6 +178,7 @@ export async function libraryFileApi(
 	}
 	let handedOff = false;
 	try {
+		if (res.destroyed || res.closed) return undefined;
 		const etag = `"${handle.size.toString(16)}-${handle.mtimeMs.toString(16)}"`;
 		const common = {
 			"Content-Security-Policy": "default-src 'none'; sandbox",
@@ -191,6 +193,7 @@ export async function libraryFileApi(
 			return undefined;
 		}
 		const prefix = await handle.readPrefix(64 * 1024);
+		if (res.destroyed || res.closed) return undefined;
 		const name = url.searchParams.get("path")?.split("/").filter(Boolean).pop() || "file";
 		const sniffed = sniffFile(prefix, { prefix: prefix.length < handle.size });
 		const alwaysAttachment = ALWAYS_ATTACHMENT.test(name);
