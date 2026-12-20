@@ -1,6 +1,8 @@
 // Login-shell PATH helper so a Finder-launched Pot.app finds Homebrew, Node, ~/.local/bin, and tailscale.
 // Inspired by upstream apps/p4-mac/PiKit/Sources/Pi/LoginEnvironment.swift.
+#if os(macOS)
 import Darwin
+#endif
 import Foundation
 
 /// Resolves and merges PATH entries cleanly without duplicates.
@@ -62,6 +64,7 @@ public enum LoginEnvironment {
 		return extracted.isEmpty ? nil : extracted
 	}
 
+	#if os(macOS)
 	/// Read the login shell's `PATH` with a hard timeout (terminating slow/hanging shells) and sentinel markers.
 	public static func readLoginShellPath(
 		shell: String = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh",
@@ -176,6 +179,7 @@ public enum LoginEnvironment {
 		}
 		return extractMarkedPath(from: raw)
 	}
+	#endif
 
 	/// Locate the first executable file named `binary` across `pathEnv`.
 	public static func findExecutable(

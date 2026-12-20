@@ -262,4 +262,359 @@ struct PotCoreTests {
 		#expect(HostBridgeWire.encodeHostMessageJSON(.open(target: "../evil")) == nil)
 		#expect(HostBridgeWire.encodeHostMessageJSON(.open(target: "https://evil.example")) == nil)
 	}
+
+	@Test("RemoteServer validates HTTPS origins, one-time sign-in links, and safe display URLs")
+	func remoteServerParsingAndSafety() {
+		#expect(RemoteServer.parseHttpsOrigin("https://pot.example.com")?.absoluteString == "https://pot.example.com")
+		#expect(RemoteServer.parseHttpsOrigin("https://127.0.0.1:8443")?.absoluteString == "https://127.0.0.1:8443")
+		#expect(RemoteServer.parseHttpsOrigin("https://bücher.example")?.absoluteString == "https://xn--bcher-kva.example")
+		#expect(RemoteServer.parseHttpsOrigin("  https://POT.EXAMPLE.COM:443/  ")?.absoluteString == "https://pot.example.com")
+		#expect(RemoteServer.parseHttpsOrigin("https://pot.example.com:8443")?.absoluteString == "https://pot.example.com:8443")
+		#expect(RemoteServer.parseHttpsOrigin("https://[::1]:8443")?.absoluteString == "https://[::1]:8443")
+		#expect(RemoteServer.parseHttpsOrigin("https://[FD00::1]/")?.absoluteString == "https://[fd00::1]")
+		#expect(RemoteServer.parseHttpsOrigin("https://[2001:DB8:0::1]:443/")?.absoluteString == "https://[2001:db8::1]")
+		#expect(RemoteServer.parseHttpsOrigin("https://[0:0:0:0:0:0:0:1]:8443")?.absoluteString == "https://[::1]:8443")
+		#expect(RemoteServer.parseHttpsOrigin("https://[2001:0:0:1:0:0:0:1]")?.absoluteString == "https://[2001:0:0:1::1]")
+		#expect(RemoteServer.parseHttpsOrigin("https://[2001:0:0:1:0:0:1:1]")?.absoluteString == "https://[2001::1:0:0:1:1]")
+		#expect(RemoteServer.parseHttpsOrigin("https://[2001:db8:0:1:1:1:1:1]")?.absoluteString == "https://[2001:db8:0:1:1:1:1:1]")
+		#expect(RemoteServer.parseHttpsOrigin("https://[::ffff:127.0.0.1]")?.absoluteString == "https://[::ffff:7f00:1]")
+		#expect(
+			PotServerInfo.hasSameCanonicalOrigin(
+				URL(string: "https://[2001:DB8:0::1]:443/a")!,
+				URL(string: "https://[2001:db8::1]/b")!
+			)
+		)
+		#expect(ServerTarget.remote(origin: URL(string: "https://pot.example.com:443")!).displayHost == "pot.example.com")
+		#expect(ServerTarget.remote(origin: URL(string: "https://[::1]:8443")!).displayHost == "[::1]:8443")
+		#expect(ServerTarget.local.displayHost == nil)
+
+		for badOrigin in [
+			"",
+			"   ",
+			"http://pot.example.com",
+			"https:pot.example.com",
+			"https://pot.example.com/app",
+			"https://pot.example.com/foo/../",
+			"https://pot.example.com//",
+			"https://pot.example.com/.",
+			"https://pot.example.com\\evil",
+			"https://pot.example.com?",
+			"https://pot.example.com#",
+			"https://pot.example.com?x=1",
+			"https://pot.example.com#frag",
+			"https://user:pass@pot.example.com",
+			"https://@evil.com",
+			"https://:@evil.com",
+			"https://pot.example.com:",
+			"https://pot.example.com:0",
+			"https://pot.example.com:00",
+			"https://pot.example.com:0443",
+			"https://pot.example.com:65536",
+			"https://pot.example.com:٤٤٣",
+			"https://[::1]:0",
+			"https://[not-ipv6]",
+			"https://[1234567]",
+			"https://[1::2::3]",
+			"https://[1:2:3]",
+			"https://[fe80::1%en0]",
+			"https://[::ffff:256.0.0.1]",
+			"https://::1:8443",
+			"https://0177.0.0.1",
+			"https://127.0.0.01",
+			"https://127.0.0.0x",
+			"https://127.0.0.1.",
+			"https://1.2.3.4.",
+			"https://1.2.3.256",
+			"https://999.999.999.999",
+			"https://2130706433",
+			"https://0x7f000001",
+			"https://0x",
+			"https://0X",
+			"https://1.2.3.0x",
+			"https://0x1.0x",
+			"https://foo.123",
+			"https://foo.0123",
+			"https://foo.0x123",
+			"https://foo.0x",
+			"https://０１７７.０.０.１",
+			"https://２１３０７０６４３３",
+			"https://０ｘ７ｆ０００００１",
+			"https://1。2",
+			"https://a.com\r\nb.com",
+			"https://example.com\u{0000}",
+			"https://example.com\u{007F}",
+			"https://example.com\u{0085}",
+			"\u{200B}https://pot.example.com",
+			"https://pot.example.com:443\u{200B}",
+			"https://pot.example.com/\u{200B}",
+			"https://ex%61mple.com",
+			"https://evil\u{FF05}40pot.example.com",
+			"https://pot.example.com\u{FF05}2fadmin",
+			"https://pot.example.com\u{FF05}3ffoo=bar",
+			"https://pot.example.com\u{FF05}23frag",
+			"https://a\u{FF05}2561.com",
+			"https://a\u{FF05}00.com",
+			"https://a\u{FF05}61.com",
+			"https://192.0.2.\u{FF05}31",
+			"https://a\u{FE6A}40b.com",
+			"https://a\u{FE6A}2fb.com",
+			"https://a\u{FF05}\u{FF14}\u{FF10}b.com",
+			"https://a b.com",
+			"connect to https://pot.example.com",
+		] {
+			#expect(RemoteServer.parseHttpsOrigin(badOrigin) == nil, "expected nil for \(badOrigin.debugDescription)")
+		}
+
+		let token = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_ab"
+		let bare = RemoteServer.parseConnectionInput("https://POT.EXAMPLE.COM:443/")
+		#expect(bare == ParsedRemoteConnection(origin: URL(string: "https://pot.example.com")!, signInURL: nil))
+
+		let full = RemoteServer.parseConnectionInput("https://POT.EXAMPLE.COM:8443/signin?token=\(token)")
+		#expect(full?.origin.absoluteString == "https://pot.example.com:8443")
+		// Preserves base64url token case while canonicalizing scheme and host.
+		#expect(full?.signInURL?.absoluteString == "https://pot.example.com:8443/signin?token=\(token)")
+
+		for badInput in [
+			"http://pot.example.com/signin?token=\(token)",
+			"https://pot.example.com//signin?token=\(token)",
+			"https://pot.example.com/other?token=\(token)",
+			"https://pot.example.com/signin?token=\(token)&extra=1",
+			"https://pot.example.com/signin?token=\(token)?bad",
+			"https://pot.example.com/signin?token=\(token)#frag",
+			"https://pot.example.com/signin?token=short",
+			"https://pot.example.com/signin?token=AbCdEfGhIjKlMnOp%20QrStUvWxYz012345",
+			"https://user:pass@pot.example.com/signin?token=\(token)",
+			"https://@pot.example.com/signin?token=\(token)",
+			"https://pot.example.com/signin?token=\(token)\u{0000}",
+			"\u{0085}https://pot.example.com/signin?token=\(token)",
+			"\u{200B}https://pot.example.com/signin?token=\(token)",
+			"https://pot.example.com\u{FF05}2fadmin/signin?token=\(token)",
+			"https://evil\u{FF05}40pot.example.com/signin?token=\(token)",
+			"paste https://pot.example.com/signin?token=\(token)",
+		] {
+			#expect(RemoteServer.parseConnectionInput(badInput) == nil, "expected nil for \(badInput.debugDescription)")
+		}
+
+		let origin = URL(string: "https://pot.example.com")!
+		#expect(RemoteServer.safeDisplayURL(webViewURL: nil, canonicalOrigin: origin) == origin)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "https://pot.example.com/signin?token=\(token)")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "https://pot.example.com/?foo=bar")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "https://pot.example.com/#/signin?token=\(token)")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "https://pot.example.com/#TOKEN=\(token)")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "https://pot.example.com/#%74oken=\(token)")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "https://pot.example.com/page#%2574oken=\(token)")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "https://pot.example.com/#%74oken%3Dsecret%FF")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "https://pot.example.com/#%25252574oken=secret")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "https://pot.example.com//signin")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "javascript:alert(1)")!,
+				canonicalOrigin: nil
+			) == nil
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "data:text/html,hi")!,
+				canonicalOrigin: nil
+			) == nil
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "https://other.example.com/page")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "https://user:pass@pot.example.com/page")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		#expect(
+			RemoteServer.safeDisplayURL(
+				webViewURL: URL(string: "about:blank")!,
+				canonicalOrigin: origin
+			) == origin
+		)
+		let chatURL = URL(string: "https://pot.example.com/#/bots/pi")!
+		#expect(RemoteServer.safeDisplayURL(webViewURL: chatURL, canonicalOrigin: origin) == chatURL)
+	}
+
+	@Test("ServerTargetStore persists canonical origin only, cleans corruption, and fails closed on invalid POT_REMOTE_URL")
+	func serverTargetStorePersistenceAndEnv() {
+		final class MemoryBox: @unchecked Sendable {
+			private let lock = NSLock()
+			var data: [String: String] = [:]
+			func get(_ key: String) -> String? {
+				lock.lock()
+				defer { lock.unlock() }
+				return data[key]
+			}
+			func set(_ value: String?, _ key: String) {
+				lock.lock()
+				defer { lock.unlock() }
+				data[key] = value
+			}
+		}
+		let box = MemoryBox()
+		let store = ServerTargetStore(read: { box.get($0) }, write: { box.set($0, $1) })
+
+		#expect(store.resolve(environment: [:]) == .resolved(.local))
+
+		let origin = URL(string: "https://pot.example.com")!
+		store.save(.remote(origin: origin))
+		#expect(store.resolve(environment: [:]) == .resolved(.remote(origin: origin)))
+		#expect(box.get(ServerTargetStore.remoteOriginKey) == "https://pot.example.com")
+
+		// Never persist a URL with query/token.
+		store.save(.remote(origin: URL(string: "https://pot.example.com/signin?token=secretsecretsecret")!))
+		#expect(store.resolve(environment: [:]) == .resolved(.local))
+		#expect(box.get(ServerTargetStore.remoteOriginKey) == nil)
+
+		// Corrupt stored origin in remote mode falls back to local and clears corrupt value.
+		box.set("remote", ServerTargetStore.modeKey)
+		box.set("http://bad.example.com", ServerTargetStore.remoteOriginKey)
+		#expect(store.resolve(environment: [:]) == .resolved(.local))
+		#expect(box.get(ServerTargetStore.remoteOriginKey) == nil)
+
+		// Valid remote saved, then switching to local keeps lastRemoteOrigin for quick reconnect.
+		store.save(.remote(origin: origin))
+		store.save(.local)
+		#expect(store.resolve(environment: [:]) == .resolved(.local))
+		#expect(store.lastRemoteOrigin() == origin)
+
+		// Valid POT_REMOTE_URL overrides defaults without mutating them.
+		let envOrigin = URL(string: "https://vps.example.com:8443")!
+		#expect(store.resolve(environment: ["POT_REMOTE_URL": "https://VPS.EXAMPLE.COM:8443/"]) == .resolved(.remote(origin: envOrigin)))
+		#expect(store.lastRemoteOrigin() == origin)
+
+		// Invalid POT_REMOTE_URL fails closed (never falls back to .local).
+		for badEnv in [
+			"http://insecure.example.com",
+			"https://pot.example.com/signin?token=abc",
+			"\u{0085}https://pot.example.com",
+			"https://pot.example.com\u{0085}",
+			"\u{200B}https://pot.example.com",
+			"https://pot.example.com\u{200B}",
+			"\u{0085}",
+			"\u{200B}",
+		] {
+			if case .invalidEnvironment = store.resolve(environment: ["POT_REMOTE_URL": badEnv]) {
+				// expected
+			} else {
+				Issue.record("expected invalidEnvironment for POT_REMOTE_URL=\(badEnv.debugDescription)")
+			}
+		}
+		// ASCII whitespace-only falls through to stored defaults.
+		#expect(store.resolve(environment: ["POT_REMOTE_URL": "   "]) == .resolved(.local))
+	}
+
+	@Test("WindowState remote mode separates origin from one-time signInURL and keeps awaitingSignIn uncovered")
+	func windowStateRemoteModeLifecycle() {
+		let origin = URL(string: "https://pot.example.com")!
+		let tok1 = URL(string: "https://pot.example.com/signin?token=firstTokenValue12345")!
+		let tok2 = URL(string: "https://pot.example.com/signin?token=secondTokenValue1234")!
+		let evil = URL(string: "https://evil.example/signin?token=evilTokenValue123456")!
+		var state = WindowState(phase: .connecting, mode: .remote)
+
+		// Missing origin fails cleanly.
+		#expect(state.handle(.connectTarget(mode: .remote, origin: nil)) == [])
+		if case .failed = state.phase {} else {
+			Issue.record("expected failed when remote origin is nil, got \(state.phase)")
+		}
+
+		// Connect with one-time signInURL keeps serverURL strictly as canonical origin.
+		#expect(state.handle(.connectTarget(mode: .remote, origin: origin, initialURL: tok1)) == [.loadURL(tok1)])
+		#expect(state.mode == .remote)
+		#expect(state.serverURL == origin)
+		#expect(state.phase == .loading)
+
+		// Local daemon events are ignored in remote mode.
+		#expect(state.handle(.serverOnline(URL(string: "http://127.0.0.1:8787")!)) == [])
+		#expect(state.handle(.serverOffline) == [])
+		#expect(state.handle(.serverStopping) == [])
+		#expect(state.handle(.startRequested) == [])
+		#expect(state.handle(.startFailed("local err")) == [])
+		#expect(state.serverURL == origin)
+		#expect(state.phase == .loading)
+
+		// Cross-origin or userinfo initialURL falls back to canonical origin.
+		#expect(state.handle(.connectTarget(mode: .remote, origin: origin, initialURL: evil)) == [.loadURL(origin)])
+		#expect(state.serverURL == origin)
+		let userinfoURL = URL(string: "https://user:pass@pot.example.com/signin?token=firstTokenValue12345")!
+		#expect(state.handle(.connectTarget(mode: .remote, origin: origin, initialURL: userinfoURL)) == [.loadURL(origin)])
+		#expect(state.serverURL == origin)
+
+		// Invalid POT_REMOTE_URL diagnostic is preserved when Retry is clicked with no serverURL.
+		var envError = WindowState(phase: .failed("POT_REMOTE_URL invalid"), mode: .remote, serverURL: nil)
+		#expect(envError.handle(.retryRequested) == [])
+		#expect(envError.phase == .failed("POT_REMOTE_URL invalid"))
+
+		// Repeated 401/sign-out always uncovers the server's sign-in form without auth-retry lockout.
+		#expect(state.handle(.pageSignedOut) == [.clearCover])
+		#expect(state.phase == .awaitingSignIn)
+		#expect(state.phase.isShown)
+		#expect(state.handle(.bridgeReady) == [.clearCover])
+		#expect(state.phase == .ready)
+		#expect(state.handle(.pageSignedOut) == [.clearCover])
+		#expect(state.phase == .awaitingSignIn)
+		#expect(state.handle(.pageSignedOut) == [.clearCover])
+		#expect(state.phase == .awaitingSignIn)
+
+		// Failure during POST /signin from awaitingSignIn surfaces failed cover; Retry reloads canonical origin.
+		#expect(state.handle(.signInFailed("Network offline")) == [])
+		#expect(state.phase == .failed("Network offline"))
+		#expect(state.handle(.retryRequested) == [.reloadRoot(serverURL: origin)])
+		#expect(state.phase == .loading)
+
+		// Reconnecting to the same origin with a fresh one-time signInURL loads tok2 and preserves serverURL == origin.
+		#expect(state.handle(.connectTarget(mode: .remote, origin: origin, initialURL: tok2)) == [.loadURL(tok2)])
+		#expect(state.serverURL == origin)
+		#expect(state.phase == .loading)
+	}
 }
