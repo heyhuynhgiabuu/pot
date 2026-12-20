@@ -295,7 +295,23 @@ export async function liveVoiceBridgeApi(
 	) {
 		throw new HttpError(400, '"request" must be a non-empty string (at most 4000 chars)');
 	}
-	const result = await runBotHarnessBridge(bot, slug, body.request);
+	const readOptionalId = (key: "sessionId" | "turnId" | "callId"): string | undefined => {
+		const raw = body[key];
+		if (raw === undefined) return undefined;
+		if (typeof raw !== "string" || raw.length > 256) {
+			throw new HttpError(400, `"${key}" must be a string (at most 256 chars)`);
+		}
+		const trimmed = raw.trim();
+		return trimmed === "" ? undefined : trimmed;
+	};
+	const sessionId = readOptionalId("sessionId");
+	const turnId = readOptionalId("turnId");
+	const callId = readOptionalId("callId");
+	const result = await runBotHarnessBridge(bot, slug, body.request, {
+		...(sessionId ? { sessionId } : {}),
+		...(turnId ? { turnId } : {}),
+		...(callId ? { callId } : {}),
+	});
 	return { status: 200, json: result };
 }
 

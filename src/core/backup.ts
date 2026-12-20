@@ -68,6 +68,7 @@ const STATE_SECRET_FILES = [
 	"sessions.json",
 	"vapid.json",
 	"push-subscriptions.json",
+	"push-outbox.sqlite",
 	"device.id",
 ] as const;
 
@@ -192,6 +193,12 @@ export async function createBackup(options: BackupOptions): Promise<BackupResult
 		await backupSqliteFile(srcDbPath, path.join(stageStateDir, "pibot.sqlite"));
 		files.push("state/pibot.sqlite");
 
+		const srcNotifyDbPath = path.join(dataDir, "state", "notify.sqlite");
+		if (isRegularContainedFile(srcNotifyDbPath, dataRealRoot)) {
+			await backupSqliteFile(srcNotifyDbPath, path.join(stageStateDir, "notify.sqlite"));
+			files.push("state/notify.sqlite");
+		}
+
 		let backedUpTrace = false;
 		const srcTracePath = path.join(dataDir, "state", "trace.sqlite");
 		if (includeTrace && isRegularContainedFile(srcTracePath, dataRealRoot)) {
@@ -295,6 +302,20 @@ export async function createBackup(options: BackupOptions): Promise<BackupResult
 
 		if (includeSecrets) {
 			const secretEntries = collectSecretEntries(srcStateDir, dataRealRoot);
+			const srcPushOutboxPath = path.join(srcStateDir, "push-outbox.sqlite");
+			if (isRegularContainedFile(srcPushOutboxPath, dataRealRoot)) {
+				const tmpOutbox = path.join(stageDir, ".push-outbox.sqlite.tmp");
+				try {
+					await backupSqliteFile(srcPushOutboxPath, tmpOutbox);
+					secretEntries.push({
+						relPath: "state/push-outbox.sqlite",
+						dataBase64: readFileSync(tmpOutbox).toString("base64"),
+					});
+					secretEntries.sort((a, b) => a.relPath.localeCompare(b.relPath));
+				} finally {
+					rmSync(tmpOutbox, { force: true });
+				}
+			}
 			const envelope = encryptSecrets({ files: secretEntries }, options.passphrase as string);
 			const encPath = path.join(stageDir, "secrets.enc");
 			writeFileSync(encPath, `${JSON.stringify(envelope, null, 2)}\n`, { mode: 0o600 });
@@ -344,6 +365,13 @@ export async function restoreBackup(options: RestoreOptions): Promise<RestoreRes
 		throw new Error("Backup is missing state/pibot.sqlite.");
 	}
 	verifySqliteIntegrity(snapshotDb);
+	if (manifest.files.includes("state/notify.sqlite")) {
+		const snapshotNotifyDb = path.join(backupDir, "state", "notify.sqlite");
+		if (!isRegularContainedFile(snapshotNotifyDb, backupRealRoot)) {
+			throw new Error("Backup is missing state/notify.sqlite.");
+		}
+		verifySqliteIntegrity(snapshotNotifyDb);
+	}
 
 	let decryptedSecrets: SecretEntry[] | undefined;
 	const secretsEncPath = path.join(backupDir, "secrets.enc");
@@ -603,6 +631,8 @@ async function acquireTargetLocks(targetDir: string): Promise<() => void> {
 function collectSecretEntries(srcStateDir: string, dataRealRoot: string): SecretEntry[] {
 	const entries: SecretEntry[] = [];
 	for (const fileName of STATE_SECRET_FILES) {
+		// SQLite WAL secret files are snapshotted online-safely via `backupSqliteFile` in `createBackup`.
+		if (fileName === "push-outbox.sqlite") continue;
 		const src = path.join(srcStateDir, fileName);
 		if (!isRegularContainedFile(src, dataRealRoot)) continue;
 		try {

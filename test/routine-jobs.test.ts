@@ -1098,28 +1098,34 @@ for (const overdue of [false, true])
 				const scheduled = await readScheduled();
 				assert.ok(scheduled?.startBy);
 				const deadline = scheduled.startBy;
-				const sleepingPast = async (at: number) => {
-					const task = await f.bot().harness.getTask(scheduled.task as TaskId, ctx);
-					return task?.state.status === "sleeping" && (task.state.until ?? 0) > at;
-				};
-				await f.wait(() => sleepingPast(f.timers.now));
-				await f.timers.advance(deadline - f.timers.now - 100);
-				await f.wait(() => sleepingPast(deadline));
-				await f.timers.advance(101);
-				f.release();
+				// Signal-driven queue sleeps on `JobSlotFreedSignal` (bounded by `startBy` / optional `queuePollMs`).
 				await f.wait(async () => {
-					const { jobs, root } = f.bot();
-					return (await jobs.ops.read(root.id, blocker))?.status === "done";
+					const task = await f.bot().harness.getTask(scheduled.task as TaskId, ctx);
+					return task?.state.status === "sleeping";
 				});
-				assert.ok(await sleepingPast(f.timers.now));
 				if (overdue) {
+					// Advance past deadline while slot is still occupied, then reopen overdue.
 					await f.reopen(async () => {
-						f.timers.now += 5 * 60_000;
+						f.timers.now = deadline + 5 * 60_000;
 					});
 				} else {
+					// Advance near deadline while blocker still holds the slot, reopen, verify routine stays queued,
+					// then move past deadline and free the slot: signal wakeup after restart expires it via waitedForSlot.
+					await f.timers.advance(deadline - f.timers.now - 100);
+					assert.equal((await readScheduled())?.status, "queued");
 					await f.reopen();
-					assert.ok(await sleepingPast(f.timers.now));
-					await f.timers.advance(1000);
+					await f.wait(async () => f.calls() === 2);
+					assert.equal(
+						(await readScheduled())?.status,
+						"queued",
+						"routine stays queued across restart",
+					);
+					f.timers.now = deadline + 1;
+					f.release();
+					await f.wait(async () => {
+						const { jobs, root } = f.bot();
+						return (await jobs.ops.read(root.id, blocker))?.status === "done";
+					});
 				}
 				await f.wait(async () => (await readScheduled())?.status !== "queued");
 				const job = await readScheduled();

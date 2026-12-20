@@ -1,9 +1,7 @@
 // The owner's "seen" markers (M7b1, docs/m7-design.md N1): per target (bot slug or room id) the newest conversation log
-// entry id the owner has looked at, from any device. One small JSON file `<stateDir>/seen.json` (0600, written to a
-// temp file and renamed, like credentials.ts), not a session doc: it changes on every chat view and needs no history.
-// A marker only moves forward.
-import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
+// entry id the owner has looked at, from any device. Backed by `<stateDir>/notify.sqlite` (0600, WAL), with one-time
+// import of legacy `seen.json`. A marker only moves forward.
+import { type NotifyDb, openNotifyDb } from "./notify-db.ts";
 
 export type SeenStore = {
 	/** The newest entry id seen in `target`, or undefined. */
@@ -14,29 +12,20 @@ export type SeenStore = {
 	drop(target: string): void;
 	/** Subscribe to live marker advances and drops (non-persisted); returns an unsubscribe function. */
 	subscribe(listener: (target: string, entryId: number | undefined) => void): () => void;
+	/** Close the underlying SQLite handle if owned by this store. */
+	close?(): void;
 };
 
-/** Open the store over `<stateDir>/seen.json`; a missing or garbled file is an empty store. */
-export function openSeenStore(stateDir: string): SeenStore {
-	const file = path.join(stateDir, "seen.json");
-	const marks = new Map<string, number>();
+/** Open the store over `<stateDir>/notify.sqlite` (or a shared `NotifyDb`); a missing or garbled legacy file is empty. */
+export function openSeenStore(
+	stateDir: string,
+	sharedDb?: NotifyDb,
+	now: () => number = Date.now,
+): SeenStore {
+	const ownsDb = sharedDb === undefined;
+	const db = sharedDb ?? openNotifyDb(stateDir, now);
+	const marks = db.loadSeen();
 	const listeners = new Set<(target: string, entryId: number | undefined) => void>();
-	try {
-		const value: unknown = JSON.parse(readFileSync(file, "utf8"));
-		if (value && typeof value === "object" && !Array.isArray(value)) {
-			for (const [target, id] of Object.entries(value))
-				if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) marks.set(target, id);
-		}
-	} catch {
-		// first start, or a damaged file: nothing was seen yet
-	}
-
-	const save = (): void => {
-		const temp = `${file}.${process.pid}.tmp`;
-		writeFileSync(temp, `${JSON.stringify(Object.fromEntries(marks))}\n`, { mode: 0o600 });
-		renameSync(temp, file);
-		chmodSync(file, 0o600);
-	};
 
 	const notify = (target: string, entryId: number | undefined): void => {
 		for (const listener of [...listeners]) {
@@ -53,13 +42,13 @@ export function openSeenStore(stateDir: string): SeenStore {
 		advance(target, entryId) {
 			if (entryId <= (marks.get(target) ?? 0)) return false;
 			marks.set(target, entryId);
-			save();
+			db.setSeen(target, entryId, now());
 			notify(target, entryId);
 			return true;
 		},
 		drop(target) {
 			if (marks.delete(target)) {
-				save();
+				db.deleteSeen(target);
 				notify(target, undefined);
 			}
 		},
@@ -68,6 +57,9 @@ export function openSeenStore(stateDir: string): SeenStore {
 			return () => {
 				listeners.delete(listener);
 			};
+		},
+		close() {
+			if (ownsDb) db.close();
 		},
 	};
 }

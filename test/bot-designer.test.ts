@@ -525,11 +525,15 @@ test("a stored confirmation finishing during startup notifies the owner", async 
 			assert.ok(entry, "the stored confirmation finished and its reply is in the chat");
 			const entryId = String(entry.id);
 			const pending = openNotifyStore(bot.stateDir);
-			await until(
-				() => pending.load().some((row) => row.entryId === entryId && row.kind === "reply"),
-				1000,
-				"a notification timer for the finished confirmation",
-			);
+			try {
+				await until(
+					() => pending.load().some((row) => row.entryId === entryId && row.kind === "reply"),
+					1000,
+					"a notification timer for the finished confirmation",
+				);
+			} finally {
+				pending.close?.();
+			}
 			await timers.advance(0);
 			assert.deepEqual(events, [{ kind: "reply", target: "pi", entryId }]);
 		} finally {

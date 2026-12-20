@@ -127,39 +127,42 @@ test("notify-policy defers both reply and approval during quiet hours, flushes o
 			setTimer: timers.setTimer,
 			store: openNotifyStore(dir),
 		});
+		try {
+			policy.schedule({ kind: "reply", target: "pi", entryId: "10" });
+			policy.schedule({ kind: "approval", target: "pi", entryId: "11" });
+			policy.schedule({ kind: "reply", target: "pi", entryId: "12" });
 
-		policy.schedule({ kind: "reply", target: "pi", entryId: "10" });
-		policy.schedule({ kind: "approval", target: "pi", entryId: "11" });
-		policy.schedule({ kind: "reply", target: "pi", entryId: "12" });
+			// Initial 3-min delay passes -> deferred until 07:00 (00:00Z), nothing emitted yet.
+			await timers.advance(3 * 60_000);
+			assert.deepEqual(events, []);
 
-		// Initial 3-min delay passes -> deferred until 07:00 (00:00Z), nothing emitted yet.
-		await timers.advance(3 * 60_000);
-		assert.deepEqual(events, []);
+			// Owner reads entry 10 in the app overnight -> entry 10 will not ping in the morning.
+			world.seen = 10;
 
-		// Owner reads entry 10 in the app overnight -> entry 10 will not ping in the morning.
-		world.seen = 10;
+			// Just before 07:00 (06:59): still quiet.
+			const endAt = Date.UTC(2026, 10, 16, 0, 0);
+			await timers.advance(endAt - timers.now - 60_000);
+			assert.deepEqual(events, []);
 
-		// Just before 07:00 (06:59): still quiet.
-		const endAt = Date.UTC(2026, 10, 16, 0, 0);
-		await timers.advance(endAt - timers.now - 60_000);
-		assert.deepEqual(events, []);
+			// At 07:00: deferred approval (11) and reply (12) flush; seen reply (10) stays silent.
+			await timers.advance(60_000);
+			assert.deepEqual(events, [
+				{ kind: "approval", target: "pi", entryId: "11" },
+				{ kind: "reply", target: "pi", entryId: "12" },
+			]);
 
-		// At 07:00: deferred approval (11) and reply (12) flush; seen reply (10) stays silent.
-		await timers.advance(60_000);
-		assert.deepEqual(events, [
-			{ kind: "approval", target: "pi", entryId: "11" },
-			{ kind: "reply", target: "pi", entryId: "12" },
-		]);
-
-		// Disabling quiet hours flushes an already-deferred item immediately on refresh().
-		timers.now = Date.UTC(2026, 10, 16, 16, 0); // 23:00
-		policy.schedule({ kind: "approval", target: "pi", entryId: "20" });
-		await timers.advance(3 * 60_000);
-		assert.equal(events.length, 2);
-		world.quietHours = { enabled: false, start: "22:00", end: "07:00" };
-		policy.refresh();
-		await new Promise((resolve) => setImmediate(resolve));
-		assert.deepEqual(events[2], { kind: "approval", target: "pi", entryId: "20" });
+			// Disabling quiet hours flushes an already-deferred item immediately on refresh().
+			timers.now = Date.UTC(2026, 10, 16, 16, 0); // 23:00
+			policy.schedule({ kind: "approval", target: "pi", entryId: "20" });
+			await timers.advance(3 * 60_000);
+			assert.equal(events.length, 2);
+			world.quietHours = { enabled: false, start: "22:00", end: "07:00" };
+			policy.refresh();
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.deepEqual(events[2], { kind: "approval", target: "pi", entryId: "20" });
+		} finally {
+			policy.close();
+		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -270,7 +273,7 @@ test("quiet hours deferral and settings survive harness restart and flush after 
 			await saveQuietHours(first.harness, { enabled: true, start: "22:00", end: "07:00" });
 			await updateBot(first.harness, "pi", { notify: true });
 			first.notifications.reply("pi", 42);
-			// Advance past 60s delay -> deferred until 07:00 (00:00Z), saved in pending-notify.json
+			// Advance past 60s delay -> deferred until 07:00 (00:00Z), saved in notify.sqlite
 			await timers.advance(60_000);
 			assert.deepEqual(events, []);
 		} finally {

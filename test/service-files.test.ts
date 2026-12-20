@@ -339,3 +339,61 @@ exit 0
 		rmSync(temp, { recursive: true, force: true });
 	}
 });
+
+test("service-cli.ts install --dry-run forwards validated push/notify env vars and rejects invalid values", () => {
+	if (process.platform !== "darwin" && process.platform !== "linux") return;
+	const repoRoot = path.resolve(".");
+	const temp = mkdtempSync(path.join(os.tmpdir(), "pibot-service-env-"));
+	try {
+		const runInstall = (extraEnv: Record<string, string>) =>
+			spawnSync(
+				process.execPath,
+				[path.join(repoRoot, "scripts", "service-cli.ts"), "install", "--dry-run"],
+				{
+					encoding: "utf8",
+					env: {
+						...process.env,
+						HOME: path.join(temp, "home"),
+						PI_BOT_DATA: path.join(temp, "data"),
+						...extraEnv,
+					},
+				},
+			);
+
+		const ok = runInstall({
+			PI_BOT_PUSH_SUBJECT: "mailto:owner@example.org",
+			PI_BOT_PUSH_HOSTS: "push.example.org, *.relay.example.org",
+			PI_BOT_NOTIFY_DELAY_MS: "0",
+			PI_BOT_APPROVAL_NOTIFY_DELAY_MS: "5000",
+		});
+		assert.equal(ok.status, 0, ok.stderr);
+		const assertEnvEntry = (key: string, value: string) => {
+			const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+			const pattern =
+				process.platform === "darwin"
+					? new RegExp(`<key>${key}</key>\\s*<string>${escaped}</string>`)
+					: new RegExp(`Environment="${key}=${escaped}"`);
+			assert.match(ok.stdout, pattern);
+		};
+		assertEnvEntry("PI_BOT_PUSH_SUBJECT", "mailto:owner@example.org");
+		assertEnvEntry("PI_BOT_PUSH_HOSTS", "push.example.org,*.relay.example.org");
+		assertEnvEntry("PI_BOT_NOTIFY_DELAY_MS", "0");
+		assertEnvEntry("PI_BOT_APPROVAL_NOTIFY_DELAY_MS", "5000");
+
+		const badEnvs: Record<string, string>[] = [
+			{ PI_BOT_PUSH_SUBJECT: "http://not-https.example.org" },
+			{ PI_BOT_PUSH_SUBJECT: "https://example.org/a b" },
+			{ PI_BOT_PUSH_SUBJECT: "https://example.org\nExecStart=/bin/evil" },
+			{ PI_BOT_PUSH_HOSTS: "127.0.0.1" },
+			{ PI_BOT_NOTIFY_DELAY_MS: "-1" },
+			{ PI_BOT_APPROVAL_NOTIFY_DELAY_MS: "not-a-number" },
+		];
+		for (const badEnv of badEnvs) {
+			const bad = runInstall(badEnv);
+			assert.equal(bad.status, 1, `expected failure for ${JSON.stringify(badEnv)}`);
+			assert.match(bad.stderr, /Error:/);
+		}
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
+	}
+});

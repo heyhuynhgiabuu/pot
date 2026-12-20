@@ -327,7 +327,12 @@ export async function openBotHarness(options: {
 		| "setTimer"
 	>;
 	/** Web Push transport overrides (tests: fake fetch, a local endpoint via `testAllowEndpoint`). */
-	push?: Partial<Pick<PushOptions, "fetch" | "testAllowEndpoint" | "timeoutMs" | "log">>;
+	push?: Partial<
+		Pick<
+			PushOptions,
+			"fetch" | "testAllowEndpoint" | "timeoutMs" | "log" | "retryDelaysMs" | "setTimer"
+		>
+	>;
 	/** Web search/fetch overrides (tests: fake fetch and DNS resolver). */
 	web?: Partial<
 		Pick<
@@ -460,29 +465,9 @@ export async function openBotHarness(options: {
 	});
 	install(jobs.extension);
 	// Approvals (M3b): wraps bash so a refused send becomes a card (docs/m3-design.md "M3b — approvals"). No tool.
-	// Notifications (M7b1): the seen markers and the "needs you" timers; a bot's finished run and a raised card feed it.
-	const push = createPush({
-		stateDir,
-		extraHosts: parsePushHosts(process.env.PI_BOT_PUSH_HOSTS),
-		subject: parsePushSubject(process.env.PI_BOT_PUSH_SUBJECT),
-		...options.push,
-	});
-	const rawApprovalDelay = process.env.PI_BOT_APPROVAL_NOTIFY_DELAY_MS?.trim();
-	const approvalNotifyDelayMs =
-		options.approvalNotifyDelayMs !== undefined
-			? options.approvalNotifyDelayMs
-			: rawApprovalDelay
-				? parseApprovalNotifyDelayMs(rawApprovalDelay)
-				: undefined;
-	const notifications = createNotifications({
-		stateDir,
-		notifier: push.notifier,
-		delayMs: options.notifyDelayMs ?? parseNotifyDelayMs(process.env.PI_BOT_NOTIFY_DELAY_MS),
-		...(approvalNotifyDelayMs !== undefined ? { approvalDelayMs: approvalNotifyDelayMs } : {}),
-		...(options.now ? { now: options.now } : {}),
-		...(options.notifier ? { notifier: options.notifier } : {}),
-		...(options.notifySetTimer ? { setTimer: options.notifySetTimer } : {}),
-	});
+	// Notifications (M7b1) and Web Push (M7b2) open after `acquireDiskLock` so a failing or contending process
+	// never touches `notify.sqlite`/`push-outbox.sqlite` or arms retry timers.
+	let notifications: Notifications;
 	// One judge for every gate, so its short verdict cache spans Computer, connector and poll checks.
 	const ruleJudge = createRuleJudge({
 		models: observedModels,
@@ -643,6 +628,42 @@ export async function openBotHarness(options: {
 		}
 	}
 
+	let push: ReturnType<typeof createPush>;
+	try {
+		push = createPush({
+			stateDir,
+			extraHosts: parsePushHosts(process.env.PI_BOT_PUSH_HOSTS),
+			subject: parsePushSubject(process.env.PI_BOT_PUSH_SUBJECT),
+			...options.push,
+		});
+		try {
+			const rawApprovalDelay = process.env.PI_BOT_APPROVAL_NOTIFY_DELAY_MS?.trim();
+			const approvalNotifyDelayMs =
+				options.approvalNotifyDelayMs !== undefined
+					? options.approvalNotifyDelayMs
+					: rawApprovalDelay
+						? parseApprovalNotifyDelayMs(rawApprovalDelay)
+						: undefined;
+			notifications = createNotifications({
+				stateDir,
+				notifier: push.notifier,
+				onForget: (target) => push.forgetTarget(target),
+				delayMs: options.notifyDelayMs ?? parseNotifyDelayMs(process.env.PI_BOT_NOTIFY_DELAY_MS),
+				...(approvalNotifyDelayMs !== undefined ? { approvalDelayMs: approvalNotifyDelayMs } : {}),
+				...(options.now ? { now: options.now } : {}),
+				...(options.notifier ? { notifier: options.notifier } : {}),
+				...(options.notifySetTimer ? { setTimer: options.notifySetTimer } : {}),
+			});
+		} catch (error) {
+			await push.close().catch(() => {});
+			throw error;
+		}
+	} catch (error) {
+		releaseLock?.();
+		await envs.close().catch(() => {});
+		throw error;
+	}
+
 	let harness: HarnessType;
 	// Rows age out even while the switch is off: the recorder's own cleanup only runs in its flushes, so a trace that
 	// is never opened would keep them forever (run-trace.ts). One best-effort pass, before anything opens the file.
@@ -707,6 +728,8 @@ export async function openBotHarness(options: {
 			ctx,
 		);
 	} catch (error) {
+		notifications.close();
+		await push.close().catch(() => {});
 		await runTrace?.close().catch(() => {});
 		releaseLock?.();
 		await envs.close();
@@ -743,6 +766,7 @@ export async function openBotHarness(options: {
 	let failureLog: { close(): Promise<void> } | undefined;
 	const close = async (): Promise<void> => {
 		notifications.close();
+		const pushClosed = push.close().catch(() => {});
 		await failureLog?.close().catch(() => {});
 		try {
 			await usage.close().catch(() => {});
@@ -754,6 +778,7 @@ export async function openBotHarness(options: {
 				await envs.close().catch(() => {}); // must not mask a harness close error
 			} finally {
 				await providerQuota.idle().catch(() => {});
+				await pushClosed;
 				// Last: every span of the run has settled before the recorder's final flush, and its file closes either way.
 				await runTrace?.close().catch(() => {});
 				releaseLock?.(); // idempotent
@@ -898,6 +923,7 @@ export async function openBotHarness(options: {
 		// Anything failing after open leaves an open Session behind; close harness then the bot envs
 		// (in a finally, so it always runs); neither close error may mask the original one.
 		notifications.close();
+		const pushClosed = push.close().catch(() => {});
 		await failureLog?.close().catch(() => {});
 		try {
 			await usage.close().catch(() => {});
@@ -907,6 +933,7 @@ export async function openBotHarness(options: {
 			// A harness close error must not mask the original one.
 		} finally {
 			await envs.close().catch(() => {}); // the env close error must not mask it either
+			await pushClosed;
 			await runTrace?.close().catch(() => {}); // and neither may a trace flush of the run that failed to open
 			releaseLock?.();
 		}

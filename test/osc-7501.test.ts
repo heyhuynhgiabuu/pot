@@ -170,8 +170,8 @@ test("formatOsc7501 validates syntax, id/app/state, blocked-only kind, never emi
 
 test("SeenStore.subscribe fires on advance/drop, ignores stale advances, and catches listener errors", () => {
 	const dir = tempDir();
+	const store = openSeenStore(dir);
 	try {
-		const store = openSeenStore(dir);
 		const seen: { target: string; entryId: number | undefined }[] = [];
 		const unsubBad = store.subscribe(() => {
 			throw new Error("boom");
@@ -194,6 +194,7 @@ test("SeenStore.subscribe fires on advance/drop, ignores stale advances, and cat
 			{ target: "pi", entryId: undefined },
 		]);
 	} finally {
+		store.close?.();
 		rmSync(dir, { recursive: true, force: true });
 	}
 });

@@ -150,23 +150,85 @@ test("PI_BOT_NOTIFY_DELAY_MS: default 3 minutes, whole milliseconds up to a day,
 
 test("the seen marker never moves backwards, and survives a reopen as a 0600 file", () => {
 	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-seen-"));
-	const store = openSeenStore(dir);
-	assert.equal(store.get("scout"), undefined);
-	assert.equal(store.advance("scout", 10), true);
-	assert.equal(store.advance("scout", 4), false);
-	assert.equal(store.advance("scout", 10), false);
-	assert.equal(store.get("scout"), 10);
-	assert.equal(store.advance("room:r1", 3), true);
-	const file = path.join(dir, "seen.json");
-	assert.equal(statSync(file).mode & 0o777, 0o600);
-	const again = openSeenStore(dir);
-	assert.equal(again.get("scout"), 10);
-	assert.equal(again.get("room:r1"), 3);
-	again.drop("room:r1");
-	assert.equal(openSeenStore(dir).get("room:r1"), undefined);
-	writeFileSync(file, "{ not json");
-	assert.equal(openSeenStore(dir).get("scout"), undefined, "a garbled file is an empty store");
-	assert.match(readFileSync(file, "utf8"), /not json/, "and is left alone until the next write");
+	const legacyDir = mkdtempSync(path.join(os.tmpdir(), "pibot-seen-legacy-"));
+	try {
+		const store = openSeenStore(dir);
+		assert.equal(store.get("scout"), undefined);
+		assert.equal(store.advance("scout", 10), true);
+		assert.equal(store.advance("scout", 4), false);
+		assert.equal(store.advance("scout", 10), false);
+		assert.equal(store.get("scout"), 10);
+		assert.equal(store.advance("room:r1", 3), true);
+		store.close?.();
+		const file = path.join(dir, "notify.sqlite");
+		assert.equal(statSync(file).mode & 0o777, 0o600);
+		const again = openSeenStore(dir);
+		assert.equal(again.get("scout"), 10);
+		assert.equal(again.get("room:r1"), 3);
+		again.drop("room:r1");
+		again.close?.();
+		const afterDrop = openSeenStore(dir);
+		assert.equal(afterDrop.get("room:r1"), undefined);
+		afterDrop.close?.();
+
+		// A garbled legacy seen.json in a fresh dir opens as an empty store and is left alone.
+		const legacyFile = path.join(legacyDir, "seen.json");
+		writeFileSync(legacyFile, "{ not json");
+		const legacyStore = openSeenStore(legacyDir);
+		assert.equal(legacyStore.get("scout"), undefined, "a garbled file is an empty store");
+		legacyStore.close?.();
+		assert.match(
+			readFileSync(legacyFile, "utf8"),
+			/not json/,
+			"and is left alone until the next write",
+		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(legacyDir, { recursive: true, force: true });
+	}
+});
+
+test("legacy seen.json and pending-notify.json migrate once into notify.sqlite and never resurrect after drain", () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-notify-migrate-"));
+	try {
+		writeFileSync(path.join(dir, "seen.json"), JSON.stringify({ scout: 42, "room:r1": 7 }));
+		writeFileSync(
+			path.join(dir, "pending-notify.json"),
+			JSON.stringify([
+				{ kind: "reply", target: "scout", entryId: "99", deadline: 100_000 },
+				{ kind: "reply", target: "scout", entryId: "99", deadline: 123_456 },
+				{ kind: "error", target: "pi", entryId: "100", deadline: 200_000 },
+			]),
+		);
+		const seen1 = openSeenStore(dir);
+		assert.equal(seen1.get("scout"), 42);
+		assert.equal(seen1.get("room:r1"), 7);
+		seen1.drop("scout");
+		seen1.close?.();
+
+		const store1 = openNotifyStore(dir);
+		assert.deepEqual(store1.load(), [
+			{ kind: "reply", target: "scout", entryId: "99", deadline: 123_456 },
+			{ kind: "error", target: "pi", entryId: "100", deadline: 200_000 },
+		]);
+		store1.save([]);
+		store1.close?.();
+
+		const seen2 = openSeenStore(dir);
+		assert.equal(
+			seen2.get("scout"),
+			undefined,
+			"dropped seen marker must not re-import legacy seen.json",
+		);
+		assert.equal(seen2.get("room:r1"), 7);
+		seen2.close?.();
+
+		const store2 = openNotifyStore(dir);
+		assert.deepEqual(store2.load(), [], "drained pending_notifies must not re-import legacy JSON");
+		store2.close?.();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("forget (a deleted bot) cancels its waits; an entry scheduled again after it notifies afresh", async () => {
@@ -233,18 +295,15 @@ test("error events and blockedKind persist in notify-store and forward on restor
 		});
 		policy1.close();
 
-		// Inject a corrupted row (bad blockedKind) to verify validation on load.
-		const file = path.join(dir, "pending-notify.json");
-		const saved = JSON.parse(readFileSync(file, "utf8")) as unknown[];
-		saved.push({
-			kind: "approval",
-			target: "pi",
-			entryId: "11",
-			approval: { conversation: 1, id: "a2" },
-			blockedKind: "bogus",
-			deadline: timers1.now + DELAY,
-		});
-		writeFileSync(file, JSON.stringify(saved));
+		// Inject a corrupted row (bad blockedKind) directly in SQLite to verify validation on load.
+		const { DatabaseSync } = await import("node:sqlite");
+		const rawDb = new DatabaseSync(path.join(dir, "notify.sqlite"));
+		rawDb
+			.prepare(
+				"INSERT INTO pending_notifies (key, target, kind, entry_id, deadline, deferred, blocked_kind, approval_conversation, approval_id) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)",
+			)
+			.run("approval:pi:11", "pi", "approval", "11", timers1.now + DELAY, "bogus", 1, "a2");
+		rawDb.close();
 
 		const timers2 = new FakeTimers();
 		timers2.now = timers1.now;
@@ -259,13 +318,16 @@ test("error events and blockedKind persist in notify-store and forward on restor
 			now: () => timers2.now,
 			setTimer: timers2.setTimer,
 		});
-		policy2.restore();
-		await timers2.advance(DELAY);
-		assert.deepEqual(events, [
-			{ kind: "error", target: "scout", entryId: "9" },
-			{ kind: "approval", target: "pi", entryId: "10", blockedKind: "auth" },
-		]);
-		policy2.close();
+		try {
+			policy2.restore();
+			await timers2.advance(DELAY);
+			assert.deepEqual(events, [
+				{ kind: "error", target: "scout", entryId: "9" },
+				{ kind: "approval", target: "pi", entryId: "10", blockedKind: "auth" },
+			]);
+		} finally {
+			policy2.close();
+		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -320,17 +382,20 @@ test("quiet-hours wakeup coalesces multiple deferred replies per target to the n
 			now: () => timers.now,
 			setTimer: timers.setTimer,
 		});
-		policy2.restore();
+		try {
+			policy2.restore();
 
-		// Advance to quiet-hours end: scout gets ONE reply (newest #12), plus approval #13 & error #14; other gets #5.
-		await timers.advance(wakeAt - timers.now);
-		assert.deepEqual(events, [
-			{ kind: "reply", target: "scout", entryId: "12" },
-			{ kind: "reply", target: "other", entryId: "5" },
-			{ kind: "error", target: "scout", entryId: "14" },
-			{ kind: "approval", target: "scout", entryId: "13" },
-		]);
-		policy2.close();
+			// Advance to quiet-hours end: scout gets ONE reply (newest #12), plus approval #13 & error #14; other gets #5.
+			await timers.advance(wakeAt - timers.now);
+			assert.deepEqual(events, [
+				{ kind: "reply", target: "scout", entryId: "12" },
+				{ kind: "reply", target: "other", entryId: "5" },
+				{ kind: "error", target: "scout", entryId: "14" },
+				{ kind: "approval", target: "scout", entryId: "13" },
+			]);
+		} finally {
+			policy2.close();
+		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
