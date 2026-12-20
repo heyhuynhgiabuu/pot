@@ -147,6 +147,7 @@ test("the sender posts only {kind,target}, encrypted, with TTL, Urgency, Topic a
 		assert.notEqual(topicFor("a"), topicFor("b"));
 		assert.equal(topicFor("a"), topicFor("a"));
 	} finally {
+		await push.close();
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -179,6 +180,7 @@ test("404 and 410 remove the subscription; other failures keep it and log only t
 		await push.idle();
 		assert.equal(push.count(), 1);
 	} finally {
+		await push.close();
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -208,28 +210,33 @@ test("a hung service is cut off by the timeout and does not throw", async () => 
 		assert.doesNotMatch(lines[0] as string, /xyz|\/fcm/);
 	} finally {
 		clearInterval(keepAlive);
+		await push.close();
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
-test("the VAPID key is made once (0600), reused after a restart, and subscriptions persist (0600)", () => {
+test("the VAPID key is made once (0600), reused after a restart, and subscriptions persist (0600)", async () => {
 	const { dir, push } = setup();
+	let again: ReturnType<typeof createPush> | undefined;
 	try {
 		const s = subscriber();
 		push.subscribe({ endpoint: ENDPOINT, p256dh: b64u(s.p256dh), auth: b64u(s.auth) });
 		for (const file of ["vapid.json", "push-subscriptions.json"])
 			assert.equal(statSync(path.join(dir, file)).mode & 0o777, 0o600, file);
-		const again = createPush({ stateDir: dir, log: () => {} });
+		again = createPush({ stateDir: dir, log: () => {} });
 		assert.equal(again.publicKey, push.publicKey);
 		assert.equal(again.count(), 1);
 		assert.equal(f(push.publicKey).length, 65);
 	} finally {
+		await again?.close();
+		await push.close();
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
 test("a stored endpoint that is not allowed is never fetched (re-checked at send time)", async () => {
 	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-push-"));
+	let push: ReturnType<typeof createPush> | undefined;
 	try {
 		const s = subscriber();
 		const bad = {
@@ -241,7 +248,7 @@ test("a stored endpoint that is not allowed is never fetched (re-checked at send
 		const good = { ...bad, endpoint: ENDPOINT };
 		writeFileSync(path.join(dir, "push-subscriptions.json"), JSON.stringify([bad, good]));
 		const urls: string[] = [];
-		const push = createPush({
+		push = createPush({
 			stateDir: dir,
 			log: () => {},
 			fetch: (async (url: string) => {
@@ -253,6 +260,7 @@ test("a stored endpoint that is not allowed is never fetched (re-checked at send
 		await push.idle();
 		assert.deepEqual(urls, [ENDPOINT]);
 	} finally {
+		await push?.close();
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -305,6 +313,7 @@ test("push payload forwards blockedKind and badgeCount without leaking secrets, 
 		assert.deepEqual(second, { kind: "error", target: "pi" });
 		assert.doesNotMatch(JSON.stringify(second), /INTERNAL_DB_ERR/);
 	} finally {
+		await push.close();
 		rmSync(dir, { recursive: true, force: true });
 	}
 });

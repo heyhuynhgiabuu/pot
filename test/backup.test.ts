@@ -260,7 +260,7 @@ test("encrypted --include-secrets writes 0600 secrets.enc without plaintext leak
 		assert.equal(existsSync(encPath), true);
 		assert.equal(statSync(encPath).mode & 0o777, 0o600);
 
-		// No plaintext secret bytes anywhere in the snapshot directory.
+		// Keep plaintext secret bytes out of every snapshot file (push-outbox.sqlite is only inside secrets.enc).
 		for (const rel of collectAllFiles(backupDir)) {
 			const content = readFileSync(path.join(backupDir, rel), "utf8");
 			assert.equal(content.includes(secretToken), false, `secret leaked in ${rel}`);
@@ -466,6 +466,99 @@ test("restoreBackup rolls back preRestoreDir to targetDir if the final swap rena
 			"original-user-data",
 			"original targetDir must be restored intact after failed swap",
 		);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("backup/restore handles notify.sqlite integrity checks and encrypts push-outbox.sqlite only with includeSecrets", async () => {
+	const root = makeTempDir("pibot-backup-notify-");
+	const dataDir = path.join(root, "data");
+	const plainBackupDir = path.join(root, "snap-plain");
+	const secretBackupDir = path.join(root, "snap-secret");
+	const restoredPlainDir = path.join(root, "restored-plain");
+	const restoredSecretDir = path.join(root, "restored-secret");
+	const endpointToken = "secret-push-endpoint-token-xyz";
+	const endpoint = `https://fcm.googleapis.com/fcm/send/${endpointToken}`;
+
+	const { openNotifyDb, openPushOutboxDb } = await import("../src/core/notify-db.ts");
+	const bot = await openFauxBot(dataDir);
+	await bot.close();
+
+	const notifyDb = openNotifyDb(path.join(dataDir, "state"));
+	try {
+		notifyDb.setSeen("alpha", 15, 1_700_000_000_000);
+	} finally {
+		notifyDb.close();
+	}
+
+	const outboxDb = openPushOutboxDb(path.join(dataDir, "state"));
+	try {
+		outboxDb.enqueuePush({
+			id: "row-1",
+			dedupeKey: "reply:alpha:15",
+			target: "alpha",
+			endpoint,
+			topic: "topic-alpha",
+			payloadJson: '{"kind":"reply","target":"alpha"}',
+			now: 1_700_000_000_000,
+		});
+	} finally {
+		outboxDb.close();
+	}
+
+	try {
+		await createBackup({ dataDir, destDir: plainBackupDir, includeSecrets: false });
+		assert.equal(existsSync(path.join(plainBackupDir, "state", "notify.sqlite")), true);
+		assert.equal(existsSync(path.join(plainBackupDir, "state", "push-outbox.sqlite")), false);
+		assert.equal(
+			readFileSync(path.join(plainBackupDir, "state", "notify.sqlite")).includes(
+				Buffer.from(endpointToken),
+			),
+			false,
+		);
+
+		await restoreBackup({ backupDir: plainBackupDir, targetDir: restoredPlainDir });
+		const restoredNotify = openNotifyDb(path.join(restoredPlainDir, "state"));
+		try {
+			assert.equal(restoredNotify.loadSeen().get("alpha"), 15);
+		} finally {
+			restoredNotify.close();
+		}
+		assert.equal(existsSync(path.join(restoredPlainDir, "state", "push-outbox.sqlite")), false);
+
+		// Corrupting state/notify.sqlite inside the snapshot must fail closed before restore.
+		writeFileSync(path.join(plainBackupDir, "state", "notify.sqlite"), "not-a-sqlite-db");
+		await assert.rejects(
+			() => restoreBackup({ backupDir: plainBackupDir, targetDir: path.join(root, "bad-restore") }),
+			/file is not a database|integrity|SQLITE/i,
+		);
+
+		// With includeSecrets: true, push-outbox.sqlite is stored ONLY inside secrets.enc and restored cleanly.
+		await createBackup({
+			dataDir,
+			destDir: secretBackupDir,
+			includeSecrets: true,
+			passphrase: "correct-horse-battery",
+		});
+		assert.equal(existsSync(path.join(secretBackupDir, "state", "push-outbox.sqlite")), false);
+		for (const rel of collectAllFiles(secretBackupDir)) {
+			const buf = readFileSync(path.join(secretBackupDir, rel));
+			assert.equal(buf.includes(Buffer.from(endpointToken)), false, `endpoint leaked in ${rel}`);
+		}
+
+		await restoreBackup({
+			backupDir: secretBackupDir,
+			targetDir: restoredSecretDir,
+			passphrase: "correct-horse-battery",
+		});
+		const restoredOutbox = openPushOutboxDb(path.join(restoredSecretDir, "state"));
+		try {
+			assert.equal(restoredOutbox.outboxStats().pending, 1);
+			assert.equal(restoredOutbox.duePushRows(1_700_000_000_000)[0]?.endpoint, endpoint);
+		} finally {
+			restoredOutbox.close();
+		}
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

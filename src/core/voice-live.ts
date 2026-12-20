@@ -11,7 +11,7 @@ import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
 import {
 	AssistantEntry,
 	type ConversationId,
-	LiveDoc,
+	type SettledSubmissionRecord,
 	UserEntry,
 } from "@earendil-works/pi-durable";
 import {
@@ -58,7 +58,6 @@ export const OPENAI_REALTIME_CALLS_URL = "https://api.openai.com/v1/realtime/cal
 /** OpenAI TTS REST endpoint for short prebuilt voice sample previews. */
 export const OPENAI_TTS_PREVIEW_URL = "https://api.openai.com/v1/audio/speech";
 
-const BRIDGE_POLL_MS = 120;
 const BRIDGE_TIMEOUT_MS = 90_000;
 const MAX_CONTEXT_CHARS = 160;
 const MAX_TOOL_REPLY_CHARS = 2400;
@@ -527,11 +526,47 @@ export async function persistLiveTurn(
 	}, ctx);
 }
 
+/** Optional caller-supplied identifiers for deterministic voice bridge submission idempotency. */
+export type VoiceBridgeIdempotency = {
+	sessionId?: string;
+	turnId?: string;
+	callId?: string;
+};
+
+/** Deterministic submission idempotency key for a spoken voice bridge request (prevents duplicate turns on reconnect). */
+export function voiceBridgeRequestId(
+	slug: string,
+	requestText: string,
+	idempotency?: VoiceBridgeIdempotency,
+): string {
+	const turnId = idempotency?.turnId?.trim() ?? "";
+	const callId = idempotency?.callId?.trim() ?? "";
+	const idKind = turnId ? "turn" : callId ? "call" : "";
+	const idValue = turnId || callId;
+	// Only deduplicate deterministically when a caller provides a per-turn or per-call id; otherwise mint a fresh id
+	// so distinct spoken repetitions ("Check my email") never collide onto an older settled submission.
+	if (!idValue) return `live:${randomUUID()}`;
+	const digest = createHash("sha256")
+		.update(
+			JSON.stringify([
+				slug,
+				(idempotency?.sessionId ?? "").trim(),
+				idKind,
+				idValue,
+				requestText.trim(),
+			]),
+		)
+		.digest("hex")
+		.slice(0, 32);
+	return `live:${digest}`;
+}
+
 /** Delegate a spoken action request to the bot's real durable harness and wait for its answer or approval card. */
 export async function runBotHarnessBridge(
 	bot: BotHarness,
 	slug: string,
 	requestText: string,
+	idempotency?: VoiceBridgeIdempotency,
 ): Promise<{ ok: true; reply: string; pendingApproval?: string } | { ok: false; error: string }> {
 	const trimmed = requestText.trim();
 	if (!trimmed) return { ok: false, error: "Empty request." };
@@ -565,7 +600,7 @@ export async function runBotHarnessBridge(
 	const submission = await conversation.submit(
 		{
 			type: "input",
-			requestId: `live:${randomUUID()}`,
+			requestId: voiceBridgeRequestId(slug, trimmed, idempotency),
 			content: input.content,
 			entry: input.entry,
 			whenBusy: "followUp",
@@ -573,55 +608,130 @@ export async function runBotHarnessBridge(
 		ctx,
 	);
 
-	const deadline = Date.now() + BRIDGE_TIMEOUT_MS;
-	while (Date.now() < deadline) {
-		const live = await bot.harness.snapshot(LiveDoc, record.conversationId, ctx);
+	// Event-driven wait: wake immediately when the submission settles or a new pending approval card commits.
+	let resolveApproval!: (summary: string) => void;
+	const approvalRaised = new Promise<{ kind: "approval"; summary: string }>((resolve) => {
+		resolveApproval = (summary) => resolve({ kind: "approval", summary });
+	});
+	const checkPendingApproval = async () => {
 		const pendingNow = (await listApprovals(bot.harness, record.conversationId)).filter(
 			(a) => a.status === "pending" && !beforeApprovals.has(a.id),
 		);
-		if (pendingNow.length > 0 && live?.run === undefined) {
-			const card = pendingNow[0];
-			const summary = card?.host || "this action";
+		if (pendingNow.length > 0) {
+			resolveApproval(pendingNow[0]?.host || "this action");
+		}
+	};
+	const observer = bot.harness.observeCommits({
+		advance: (publication) => {
+			const touchedApproval = publication.changes.some(
+				(change) =>
+					change.type === "document" &&
+					change.conversationId === record.conversationId &&
+					change.record.kind === "pibot.approval",
+			);
+			if (touchedApproval) void checkPendingApproval().catch(() => {});
+		},
+		end: () => {},
+	});
+	let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+	const timedOut = new Promise<{ kind: "timeout" }>((resolve) => {
+		timeoutTimer = setTimeout(() => resolve({ kind: "timeout" }), BRIDGE_TIMEOUT_MS);
+		timeoutTimer.unref?.();
+	});
+	const settled = submission.wait(ctx).then(
+		(settledRecord) => ({ kind: "settled" as const, record: settledRecord }),
+		() => ({ kind: "settled" as const, record: undefined }),
+	);
+	void checkPendingApproval().catch(() => {});
+	let outcome:
+		| { kind: "settled"; record: SettledSubmissionRecord | undefined }
+		| { kind: "approval"; summary: string }
+		| { kind: "timeout" };
+	try {
+		outcome = await Promise.race([settled, approvalRaised, timedOut]);
+	} finally {
+		observer.detach();
+		if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
+	}
+	if (outcome.kind === "approval") {
+		return {
+			ok: true,
+			reply: `An approval card is waiting on screen for ${outcome.summary}. Ask the user to click Allow or Deny on screen.`,
+			pendingApproval: outcome.summary,
+		};
+	}
+	if (outcome.kind === "timeout") {
+		return {
+			ok: false,
+			error: "The bot is still working on that request. Check the chat timeline for progress.",
+		};
+	}
+	if (outcome.record === undefined) {
+		return { ok: false, error: "Request did not complete." };
+	}
+	const pendingNow = (await listApprovals(bot.harness, record.conversationId)).filter(
+		(a) => a.status === "pending" && !beforeApprovals.has(a.id),
+	);
+	if (outcome.record.type === "input" && outcome.record.status === "unanswered") {
+		if (pendingNow.length > 0) {
+			const summary = pendingNow[0]?.host || "this action";
 			return {
 				ok: true,
 				reply: `An approval card is waiting on screen for ${summary}. Ask the user to click Allow or Deny on screen.`,
 				pendingApproval: summary,
 			};
 		}
-		if (live?.run === undefined) {
-			const afterPage = await conversation.entries(
-				{ minEntryId: (beforeEntryId + 1) as never },
-				30,
-				undefined,
-				ctx,
-			);
-			const answers = afterPage.items.filter((e) => AssistantEntry.is(e));
-			if (answers.length > 0) {
-				const last = answers.at(-1);
-				const text = last ? messageText(last.model?.[0]) : "";
-				if (pendingNow.length > 0) {
-					const summary = pendingNow[0]?.host || "this action";
-					return {
-						ok: true,
-						reply:
-							`${text.slice(0, MAX_TOOL_REPLY_CHARS)} (An approval card is also waiting on screen for ${summary}.)`.trim(),
-						pendingApproval: summary,
-					};
-				}
-				return {
-					ok: true,
-					reply: (text || "Done.").slice(0, MAX_TOOL_REPLY_CHARS),
-				};
-			}
-			// Wait a tick if submission was just admitted and run hasn't started yet.
-			if (submission.id === undefined) break;
-		}
-		await new Promise((resolve) => setTimeout(resolve, BRIDGE_POLL_MS));
+		return { ok: false, error: outcome.record.reason || "Request could not be answered." };
 	}
-	return {
-		ok: false,
-		error: "The bot is still working on that request. Check the chat timeline for progress.",
+	const formatAnswer = (text: string) => {
+		if (pendingNow.length > 0) {
+			const summary = pendingNow[0]?.host || "this action";
+			return {
+				ok: true as const,
+				reply:
+					`${text.slice(0, MAX_TOOL_REPLY_CHARS)} (An approval card is also waiting on screen for ${summary}.)`.trim(),
+				pendingApproval: summary,
+			};
+		}
+		return {
+			ok: true as const,
+			reply: (text || "Done.").slice(0, MAX_TOOL_REPLY_CHARS),
+		};
 	};
+	// Prefer the submission's exact answer entry so duplicate idempotent replays return the original reply.
+	if (outcome.record.type === "input" && outcome.record.status === "done") {
+		const exactPage = await conversation.entries(
+			{ minEntryId: outcome.record.answer, maxEntryId: outcome.record.answer },
+			1,
+			undefined,
+			ctx,
+		);
+		const exact = exactPage.items[0];
+		if (exact && AssistantEntry.is(exact)) {
+			return formatAnswer(messageText(exact.model?.[0]));
+		}
+		const afterPage = await conversation.entries(
+			{ minEntryId: (beforeEntryId + 1) as never },
+			30,
+			undefined,
+			ctx,
+		);
+		const answers = afterPage.items.filter((e) => AssistantEntry.is(e));
+		if (answers.length > 0) {
+			// `conversation.entries` defaults to `order: "descending"` (newest first): index 0 is the final answer.
+			const last = answers[0];
+			return formatAnswer(last ? messageText(last.model?.[0]) : "");
+		}
+	}
+	if (pendingNow.length > 0) {
+		const summary = pendingNow[0]?.host || "this action";
+		return {
+			ok: true,
+			reply: `An approval card is waiting on screen for ${summary}. Ask the user to click Allow or Deny on screen.`,
+			pendingApproval: summary,
+		};
+	}
+	return { ok: true, reply: "Done." };
 }
 
 type VoicePreviewData = { audioBase64: string; mimeType: string; voice: string };
@@ -929,6 +1039,7 @@ export async function startLiveVoiceBridge(options: {
 		return { close() {} };
 	}
 
+	const liveSessionId = randomUUID();
 	const [model, recentContext] = await Promise.all([
 		deps.createUpstreamSocket && !deps.fetch
 			? Promise.resolve(geminiLiveModel(deps))
@@ -1191,7 +1302,10 @@ export async function startLiveVoiceBridge(options: {
 			const label = `Checking with ${record?.name || options.slug}…`;
 			sendState("working");
 			options.client.sendJson({ type: "tool", status: "running", label });
-			const result = await runBotHarnessBridge(options.bot, options.slug, request);
+			const result = await runBotHarnessBridge(options.bot, options.slug, request, {
+				sessionId: liveSessionId,
+				callId: id,
+			});
 			if (closed) return;
 			if (result.ok) {
 				options.client.sendJson({

@@ -4,6 +4,8 @@ import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseApprovalNotifyDelayMs, parseNotifyDelayMs } from "../src/core/notify-policy.ts";
+import { parsePushHosts, parsePushSubject } from "../src/core/push.ts";
 import {
 	installServiceFiles,
 	LAUNCHD_LABEL,
@@ -83,6 +85,29 @@ function installAndStartService(isDryRun: boolean): never {
 			process.exit(1);
 		}
 		extraEnv.PI_BOT_PUBLIC_URL = cleanPublic;
+	}
+	const validatedEnv: readonly [string, (raw: string) => string | undefined][] = [
+		["PI_BOT_PUSH_SUBJECT", (raw) => parsePushSubject(raw)],
+		[
+			"PI_BOT_PUSH_HOSTS",
+			(raw) => {
+				const parsed = parsePushHosts(raw);
+				return parsed.length > 0 ? parsed.join(",") : undefined;
+			},
+		],
+		["PI_BOT_NOTIFY_DELAY_MS", (raw) => String(parseNotifyDelayMs(raw))],
+		["PI_BOT_APPROVAL_NOTIFY_DELAY_MS", (raw) => String(parseApprovalNotifyDelayMs(raw))],
+	];
+	for (const [key, parse] of validatedEnv) {
+		const raw = process.env[key]?.trim();
+		if (!raw) continue;
+		try {
+			const value = parse(raw);
+			if (value !== undefined) extraEnv[key] = value;
+		} catch (error) {
+			console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+			process.exit(1);
+		}
 	}
 	const result = installServiceFiles({
 		platform: activePlatform,

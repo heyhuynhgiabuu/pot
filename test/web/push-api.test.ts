@@ -228,9 +228,14 @@ test("PI_BOT_PUSH_HOSTS and PI_BOT_PUSH_SUBJECT parsing", () => {
 		assert.throws(() => parsePushHosts(bad), bad);
 	assert.equal(parsePushSubject("mailto:me@mine.org"), "mailto:me@mine.org");
 	assert.equal(parsePushSubject("https://mine.org/contact"), "https://mine.org/contact");
+	assert.equal(parsePushSubject("https://mine.org"), "https://mine.org");
 	assert.match(parsePushSubject(undefined), /^mailto:/);
 	assert.throws(() => parsePushSubject("http://x.org"));
 	assert.throws(() => parsePushSubject("me@mine.org"));
+	assert.throws(() => parsePushSubject("https://mine.org/a b"));
+	assert.throws(() => parsePushSubject("https://mine.org\nExecStart=/bin/evil"));
+	assert.throws(() => parsePushSubject("https://mine.org/\x00foo"));
+	assert.throws(() => parsePushSubject("https://exa<mple.org"));
 });
 
 test("createPush logs a placeholder VAPID subject warning once on subscribe, silent with a real subject", async () => {
@@ -248,9 +253,11 @@ test("createPush logs a placeholder VAPID subject warning once on subscribe, sil
 	};
 	const dirDefault = tempDir();
 	const dirReal = tempDir();
+	let pushDefault: ReturnType<typeof createPush> | undefined;
+	let pushReal: ReturnType<typeof createPush> | undefined;
 	try {
 		const warnings: string[] = [];
-		const pushDefault = createPush({
+		pushDefault = createPush({
 			stateDir: dirDefault,
 			subject: DEFAULT_PUSH_SUBJECT,
 			log: (line) => warnings.push(line),
@@ -262,7 +269,7 @@ test("createPush logs a placeholder VAPID subject warning once on subscribe, sil
 		assert.match(warnings[0] ?? "", /PI_BOT_PUSH_SUBJECT/);
 
 		const realWarnings: string[] = [];
-		const pushReal = createPush({
+		pushReal = createPush({
 			stateDir: dirReal,
 			subject: "mailto:owner@example.org",
 			log: (line) => realWarnings.push(line),
@@ -270,6 +277,8 @@ test("createPush logs a placeholder VAPID subject warning once on subscribe, sil
 		pushReal.subscribe(makeSub("three"));
 		assert.equal(realWarnings.length, 0);
 	} finally {
+		await pushDefault?.close();
+		await pushReal?.close();
 		rmSync(dirDefault, { recursive: true, force: true });
 		rmSync(dirReal, { recursive: true, force: true });
 	}

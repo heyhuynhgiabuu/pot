@@ -155,6 +155,10 @@ export async function startOpenAiWebRtcCall(options: {
 	}
 
 	let closed = false;
+	const sessionId =
+		typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+			? crypto.randomUUID()
+			: `oa-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 	let muted = false;
 	let pendingEnd = false;
 	let audioPlaying = false;
@@ -345,6 +349,8 @@ export async function startOpenAiWebRtcCall(options: {
 				const res = await apiCall<LiveBridgeResponse>("POST", "/api/voice/live/bridge", {
 					bot: options.slug,
 					request,
+					sessionId,
+					callId,
 				});
 				if (closed) return;
 				if (res.ok) {

@@ -29,6 +29,7 @@ import type {
 import {
 	AgentDoc,
 	defineExtension,
+	defineSignal,
 	defineTask,
 	defineTool,
 	hook,
@@ -74,10 +75,15 @@ import { SPEND_LIMIT_NOTE, WEEKLY_LIMIT_NOTE } from "./usage.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const KIND = "pibot.job-run";
+const JobSlotFreedSignal = defineSignal({
+	name: "pibot.job-slot-freed",
+	version: 1,
+	schema: obj({ freedAt: num() }),
+});
 type Input = { parent: number; id: string };
 type State =
 	| { phase: "wake" }
-	| { phase: "queued" }
+	| { phase: "queued"; waitSeq?: number }
 	| { phase: "setup" }
 	| { phase: "dispatch" }
 	| {
@@ -142,8 +148,61 @@ export function createJobs(options: JobsOptions) {
 	const now = options.now ?? Date.now;
 	const deadlineMs = options.deadlineMs ?? 60 * 60_000;
 	const checkInMs = options.checkInMs ?? 10 * 60_000;
-	const poll = options.queuePollMs ?? 1000;
+	const explicitPollMs = options.queuePollMs;
 	const parentOf = (input: Input) => input.parent as ConversationId;
+	async function wakeQueuedJobs(): Promise<void> {
+		if (!harness) return;
+		const sleeping: { id: TaskId; conversationId: ConversationId; waitSeq: number }[] = [];
+		const busyConversations = new Set<number>();
+		await harness.commit(async (tx) => {
+			for (const status of ["pending", "running", "sleeping", "waiting", "completing"] as const) {
+				let cursor: Cursor | undefined;
+				do {
+					const page = await tx.scanTasks({ kind: KIND, status }, 100, cursor);
+					for (const item of page.items) {
+						if (!("checkpoint" in item.state)) {
+							// `completing` tasks have no checkpoint yet still hold a slot until terminal.
+							busyConversations.add(Number(item.conversationId));
+							continue;
+						}
+						const cp = item.state.checkpoint as { phase?: string; waitSeq?: number };
+						if (cp.phase !== "queued" && cp.phase !== "wake") {
+							busyConversations.add(Number(item.conversationId));
+						} else if (
+							status === "sleeping" &&
+							cp.phase === "queued" &&
+							typeof cp.waitSeq === "number" &&
+							cp.waitSeq > 0
+						) {
+							sleeping.push({
+								id: item.id,
+								conversationId: item.conversationId,
+								waitSeq: cp.waitSeq,
+							});
+						}
+					}
+					cursor = page.next;
+				} while (cursor !== undefined);
+			}
+		}, ctx);
+		// Wake FIFO up to `globalCap` distinct idle conversations instead of waking busy bots that will immediately re-sleep.
+		sleeping.sort((a, b) => Number(a.id) - Number(b.id));
+		const maxWake = Math.max(1, options.globalCap);
+		const seenConversations = new Set<number>();
+		const toWake: typeof sleeping = [];
+		for (const item of sleeping) {
+			if (toWake.length >= maxWake) break;
+			const convNum = Number(item.conversationId);
+			if (busyConversations.has(convNum) || seenConversations.has(convNum)) continue;
+			seenConversations.add(convNum);
+			toWake.push(item);
+		}
+		for (const item of toWake) {
+			await harness
+				.signal(item.id, JobSlotFreedSignal, `slot:${item.waitSeq}`, { freedAt: now() }, ctx)
+				.catch(() => {});
+		}
+	}
 	const task = defineTask<Input, State, null>({
 		name: KIND,
 		version: 1,
@@ -199,8 +258,12 @@ export function createJobs(options: JobsOptions) {
 						} while (cursor !== undefined);
 					}
 					const busy = sameBot || count >= options.globalCap;
-					// A timer wake in queued follows a capacity wait; a first attempt on an idle bot may catch up.
-					const waitedForSlot = running.state.wake?.reason === "time";
+					const waitSeq = running.state.checkpoint.waitSeq ?? 0;
+					// A wake in queued after sleeping follows a capacity wait; a first attempt on an idle bot may catch up.
+					const waitedForSlot =
+						running.state.wake?.reason === "time" ||
+						running.state.wake?.reason === "signal" ||
+						waitSeq > 0;
 					if ((busy || waitedForSlot) && job?.startBy !== undefined && now() >= job.startBy)
 						return {
 							status: "running",
@@ -211,8 +274,21 @@ export function createJobs(options: JobsOptions) {
 								error: "bot busy too long",
 							},
 						};
-					if (busy)
-						return { status: "sleeping", until: now() + poll, checkpoint: { phase: "queued" } };
+					if (busy) {
+						const nextSeq = waitSeq + 1;
+						const fallbackPollMs = 30_000;
+						const pollWindow = explicitPollMs ?? fallbackPollMs;
+						const until =
+							job?.startBy !== undefined
+								? Math.min(job.startBy, now() + pollWindow)
+								: now() + pollWindow;
+						return {
+							status: "sleeping",
+							signals: [JobSlotFreedSignal.key(`slot:${nextSeq}`)],
+							until,
+							checkpoint: { phase: "queued", waitSeq: nextSeq },
+						};
+					}
 					return { status: "running", checkpoint: { phase: "setup" } };
 				}, context);
 			},
@@ -1157,19 +1233,31 @@ export function createJobs(options: JobsOptions) {
 			harness = opened;
 			opened.observeCommits({
 				advance: (publication) => {
-					if (
-						publication.changes.some(
-							(change) =>
-								change.type === "task" &&
-								change.value.kind === KIND &&
-								change.value.state.status === "terminal" &&
+					let anyTerminal = false;
+					let needsRevive = false;
+					for (const change of publication.changes) {
+						if (
+							change.type === "task" &&
+							change.value.kind === KIND &&
+							change.value.state.status === "terminal"
+						) {
+							anyTerminal = true;
+							if (
 								change.value.state.outcome.status !== "completed" &&
-								change.value.state.outcome.status !== "aborted",
-						)
-					)
+								change.value.state.outcome.status !== "aborted"
+							) {
+								needsRevive = true;
+							}
+						}
+					}
+					if (anyTerminal) {
+						void wakeQueuedJobs().catch(() => {});
+					}
+					if (needsRevive) {
 						void jobs
 							.revive()
 							.catch((error) => process.stderr.write(`pi-bot jobs: ${String(error)}\n`));
+					}
 				},
 				end: () => {},
 			});
@@ -1271,6 +1359,7 @@ export function createJobs(options: JobsOptions) {
 							});
 						}, ctx);
 				}
+				await wakeQueuedJobs().catch(() => {});
 				return repaired;
 			} finally {
 				unlock();

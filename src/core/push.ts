@@ -7,6 +7,12 @@ import { createECDH, createHash } from "node:crypto";
 import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { PushPayload } from "../shared/program-status.ts";
+import {
+	openPushOutboxDb,
+	type PushOutboxDb,
+	type PushOutboxRow,
+	type PushOutboxStats,
+} from "./notify-db.ts";
 import type { Notifier, NotifyEvent } from "./notify-policy.ts";
 import {
 	encryptPayload,
@@ -22,6 +28,8 @@ export const MAX_ENDPOINT_CHARS = 2048;
 export const PUSH_TTL_SECONDS = 1800;
 export const PUSH_TIMEOUT_MS = 10_000;
 export const DEFAULT_PUSH_SUBJECT = "mailto:pi-bot-owner@example.com";
+/** Default exponential backoff delays (ms) for transient push delivery failures (max 5 total attempts). */
+export const DEFAULT_PUSH_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000, 600_000];
 
 /** The push services' hosts: `*.x` = any subdomain of x (at least one label), else the exact name. */
 export const DEFAULT_PUSH_HOSTS: readonly string[] = [
@@ -50,13 +58,29 @@ export function parsePushHosts(raw: string | undefined): string[] {
 	return out;
 }
 
+function hasControlChar(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if (code < 0x20 || code === 0x7f) return true;
+	}
+	return false;
+}
+
 /** `PI_BOT_PUSH_SUBJECT`: a `mailto:` or `https:` URL (RFC 8292 `sub`); unset = the placeholder. */
 export function parsePushSubject(raw: string | undefined): string {
 	const text = raw?.trim();
 	if (!text) return DEFAULT_PUSH_SUBJECT;
-	if (!/^mailto:[^\s@]+@[^\s@]+$/.test(text) && !/^https:\/\/[^\s/]+/.test(text))
-		throw new Error("PI_BOT_PUSH_SUBJECT must be a mailto: or https: URL");
-	return text;
+	if (hasControlChar(text)) throw new Error("PI_BOT_PUSH_SUBJECT must be a mailto: or https: URL");
+	if (/^mailto:[^\s@]+@[^\s@]+$/.test(text)) return text;
+	if (/^https:\/\//.test(text) && !/\s/.test(text)) {
+		try {
+			const parsed = new URL(text);
+			if (parsed.protocol === "https:" && parsed.hostname !== "") return text;
+		} catch {
+			// Fall through to the shared validation error below.
+		}
+	}
+	throw new Error("PI_BOT_PUSH_SUBJECT must be a mailto: or https: URL");
 }
 
 /** Is `host` one of `patterns`? Whole-name match only, so `fcm.googleapis.com.evil.com` never matches. */
@@ -83,6 +107,10 @@ export type PushOptions = {
 	/** One line of diagnostics: host only, never an endpoint path, key or payload. */
 	log?: (line: string) => void;
 	now?: () => number;
+	/** Backoff delays (ms) for transient push failures; default `[5_000, 30_000, 120_000, 600_000]`. */
+	retryDelaysMs?: readonly number[];
+	/** Injectable timer for outbox retry scheduling (default unref'd `setTimeout`). */
+	setTimer?: (fn: () => void, ms: number) => () => void;
 	/** Optional provider for the closed numeric OS app badge count attached to push payloads. */
 	getBadgeCount?: () => Promise<number>;
 };
@@ -112,6 +140,16 @@ export type Push = {
 	setBadgeCountProvider(fn: (() => Promise<number>) | undefined): void;
 	/** Resolves when the sends started so far are done (tests). */
 	idle(): Promise<void>;
+	/** Drain any due rows in the durable SQLite push outbox immediately. */
+	drainOutbox(): Promise<void>;
+	/** Current counts of pending, delivered, and dead-lettered outbox rows. */
+	outboxStats(): PushOutboxStats;
+	/** List dead-lettered push deliveries, newest first. */
+	listDeadLetters(limit?: number): PushOutboxRow[];
+	/** Drop all outbox rows for a deleted bot or room target. */
+	forgetTarget(target: string): void;
+	/** Stop timers, wait for in-flight HTTP deliveries to persist their final status, and close the outbox DB. */
+	close(): Promise<void>;
 };
 
 function writePrivate(file: string, value: unknown): void {
@@ -160,6 +198,12 @@ export function topicFor(target: string): string {
 	return createHash("sha256").update(target).digest("base64url").slice(0, 22);
 }
 
+function defaultPushTimer(fn: () => void, ms: number): () => void {
+	const timer = setTimeout(fn, ms);
+	timer.unref?.();
+	return () => clearTimeout(timer);
+}
+
 export function createPush(options: PushOptions): Push {
 	const hosts = [...DEFAULT_PUSH_HOSTS, ...(options.extraHosts ?? [])];
 	const subject = options.subject ?? DEFAULT_PUSH_SUBJECT;
@@ -167,12 +211,26 @@ export function createPush(options: PushOptions): Push {
 	const timeoutMs = options.timeoutMs ?? PUSH_TIMEOUT_MS;
 	const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
 	const now = options.now ?? Date.now;
+	const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_PUSH_RETRY_DELAYS_MS;
+	const setTimer = options.setTimer ?? defaultPushTimer;
 	const keys = loadVapid(options.stateDir);
 	const file = path.join(options.stateDir, "push-subscriptions.json");
 	let subs = loadSubscriptions(file);
+	const outboxDb: PushOutboxDb = openPushOutboxDb(options.stateDir);
+	const OUTBOX_PRUNE_AGE_MS = 7 * 24 * 60 * 60_000;
+	try {
+		outboxDb.pruneFinished(OUTBOX_PRUNE_AGE_MS, now());
+	} catch (error) {
+		outboxDb.close();
+		throw error;
+	}
 	const inflight = new Set<Promise<void>>();
 	let badgeCountProvider = options.getBadgeCount;
 	let warnedPlaceholderSubject = false;
+	let closed = false;
+	let closePromise: Promise<void> | undefined;
+	let cancelRetryTimer: (() => void) | undefined;
+	let drainTail: Promise<void> = Promise.resolve();
 
 	const warnIfPlaceholderSubject = (): void => {
 		if (warnedPlaceholderSubject || subject !== DEFAULT_PUSH_SUBJECT) return;
@@ -200,14 +258,60 @@ export function createPush(options: PushOptions): Push {
 		return hostMatches(url.hostname.toLowerCase(), hosts) ? url : undefined;
 	};
 
-	const deliver = async (sub: Subscription, payload: string, topic: string): Promise<void> => {
-		const url = allowed(sub.endpoint); // re-checked: an env change since the subscribe drops the host
-		if (!url) return;
+	const armRetryTimer = (): void => {
+		cancelRetryTimer?.();
+		cancelRetryTimer = undefined;
+		if (closed) return;
+		const nextAt = outboxDb.nextPushAttemptAt();
+		if (nextAt === undefined) return;
+		const delay = Math.max(0, nextAt - now());
+		cancelRetryTimer = setTimer(() => {
+			cancelRetryTimer = undefined;
+			if (!closed) void drainOutbox().catch(() => {});
+		}, delay);
+	};
+
+	const deliverOutboxRow = async (row: PushOutboxRow): Promise<void> => {
+		if (closed) return;
+		const sub = subs.find((s) => s.endpoint === row.endpoint);
+		const url = sub ? allowed(sub.endpoint) : undefined;
+		const currentNow = now();
+		if (!sub || !url) {
+			outboxDb.markPushDead(
+				row.id,
+				row.attempts + 1,
+				"subscription missing or host disallowed",
+				currentNow,
+			);
+			return;
+		}
+		const recordFailure = (errorLabel: string, permanent: boolean): void => {
+			const attempts = row.attempts + 1;
+			if (permanent || attempts > retryDelaysMs.length) {
+				outboxDb.markPushDead(row.id, attempts, errorLabel, now());
+			} else {
+				const delay = retryDelaysMs[attempts - 1] ?? 600_000;
+				outboxDb.markPushRetry(row.id, attempts, now() + delay, errorLabel, now());
+			}
+		};
 		try {
+			const badgeCount = await resolveBadgeCount();
+			// Re-check after the async badge read so shutdown, unsubscribe, or key rotation uses current state.
+			const currentSub = subs.find((s) => s.endpoint === row.endpoint);
+			if (closed || !currentSub) return;
+			let payloadToSend = row.payloadJson;
+			if (badgeCount !== undefined) {
+				try {
+					const parsed = JSON.parse(row.payloadJson) as PushPayload;
+					payloadToSend = JSON.stringify({ ...parsed, badgeCount });
+				} catch {
+					// Keep persisted payloadJson as-is if unparseable.
+				}
+			}
 			const body = encryptPayload(
-				Buffer.from(payload),
-				fromB64u(sub.p256dh) as Buffer,
-				fromB64u(sub.auth) as Buffer,
+				Buffer.from(payloadToSend),
+				fromB64u(currentSub.p256dh) as Buffer,
+				fromB64u(currentSub.auth) as Buffer,
 			);
 			// The parsed, normalised form is what was checked, so it is what is sent (no parser differential).
 			const response = await send(url.href, {
@@ -220,20 +324,49 @@ export function createPush(options: PushOptions): Push {
 					"Content-Type": "application/octet-stream",
 					TTL: String(PUSH_TTL_SECONDS),
 					Urgency: "normal",
-					Topic: topic,
+					Topic: row.topic,
 				},
 				body,
 			});
 			void response.body?.cancel().catch(() => {}); // the answer is never read: free the socket
-			if (response.status === 404 || response.status === 410) {
+			if (response.status >= 200 && response.status < 300) {
+				outboxDb.markPushDelivered(row.id, now());
+			} else if (response.status === 404 || response.status === 410) {
 				subs = subs.filter((s) => s.endpoint !== sub.endpoint);
 				save();
-			} else if (response.status < 200 || response.status >= 300) {
+				outboxDb.markPushDead(row.id, row.attempts + 1, `HTTP ${response.status}`, now());
+				outboxDb.dropPushEndpoint(sub.endpoint);
+			} else {
 				log(`pi-bot push: ${url.hostname} answered ${response.status}`);
+				const permanent =
+					response.status >= 400 &&
+					response.status < 500 &&
+					response.status !== 408 &&
+					response.status !== 429;
+				recordFailure(`HTTP ${response.status}`, permanent);
 			}
 		} catch (error) {
-			log(`pi-bot push: ${url.hostname}: ${error instanceof Error ? error.name : "failed"}`);
+			const label = error instanceof Error ? error.name : "failed";
+			log(`pi-bot push: ${url.hostname}: ${label}`);
+			recordFailure(label, false);
 		}
+	};
+
+	const drainOutbox = (): Promise<void> => {
+		const run = drainTail.then(async () => {
+			if (closed) return;
+			const ts = now();
+			outboxDb.pruneFinished(OUTBOX_PRUNE_AGE_MS, ts);
+			const due = outboxDb.duePushRows(ts);
+			if (due.length > 0) {
+				await Promise.allSettled(due.map((row) => deliverOutboxRow(row)));
+			}
+			armRetryTimer();
+		});
+		drainTail = run.catch(() => {});
+		inflight.add(run);
+		void run.finally(() => inflight.delete(run));
+		return run;
 	};
 
 	const resolveBadgeCount = async (): Promise<number | undefined> => {
@@ -247,28 +380,52 @@ export function createPush(options: PushOptions): Push {
 	};
 
 	const notify = (event: NotifyEvent): void => {
+		if (closed) return;
 		try {
 			const targets = [...subs];
 			if (targets.length === 0) return;
 			const topic = topicFor(event.target);
-			const run = (async () => {
-				const badgeCount = await resolveBadgeCount();
-				// Only closed status fields: no text, no bot name, no entry, no URLs/hosts/errors (docs/m7-design.md M7b2).
-				const body: PushPayload = {
-					kind: event.kind,
+			const dedupeKey = `${event.kind}:${event.target}:${event.entryId}`;
+			// Only closed status fields: no text, no bot name, no entry, no URLs/hosts/errors (docs/m7-design.md M7b2).
+			// Enqueue synchronously BEFORE any async `resolveBadgeCount()` so a crash or immediate `push.close()` cannot lose it.
+			const body: PushPayload = {
+				kind: event.kind,
+				target: event.target,
+				...(event.blockedKind !== undefined ? { blockedKind: event.blockedKind } : {}),
+			};
+			const payloadJson = JSON.stringify(body);
+			const ts = now();
+			for (const sub of targets) {
+				const id = createHash("sha256")
+					.update(`${dedupeKey}\0${sub.endpoint}`)
+					.digest("hex")
+					.slice(0, 24);
+				outboxDb.enqueuePush({
+					id,
+					dedupeKey,
 					target: event.target,
-					...(event.blockedKind !== undefined ? { blockedKind: event.blockedKind } : {}),
-					...(badgeCount !== undefined ? { badgeCount } : {}),
-				};
-				const payload = JSON.stringify(body);
-				await Promise.allSettled(targets.map((sub) => deliver(sub, payload, topic)));
-			})().catch(() => {});
-			inflight.add(run);
-			void run.finally(() => inflight.delete(run));
+					endpoint: sub.endpoint,
+					topic,
+					payloadJson,
+					now: ts,
+				});
+			}
+			void drainOutbox().catch(() => {});
 		} catch {
 			// fail-silent: a push problem must not reach the server
 		}
 	};
+
+	// Recover any pending outbox deliveries persisted before a restart.
+	try {
+		if (outboxDb.nextPushAttemptAt() !== undefined) {
+			armRetryTimer();
+		}
+	} catch (error) {
+		cancelRetryTimer?.();
+		outboxDb.close();
+		throw error;
+	}
 
 	return {
 		publicKey: keys.publicKey,
@@ -296,8 +453,10 @@ export function createPush(options: PushOptions): Push {
 			if (existing < 0 && subs.length >= MAX_SUBSCRIPTIONS)
 				throw new PushError(409, `at most ${MAX_SUBSCRIPTIONS} devices can subscribe`);
 			const entry = { endpoint, p256dh: p256dh as string, auth: auth as string, createdAt: now() };
-			if (existing < 0) subs = [...subs, entry];
-			else subs = subs.map((s, i) => (i === existing ? entry : s));
+			if (existing < 0) {
+				outboxDb.clearDeadForEndpoint(endpoint);
+				subs = [...subs, entry];
+			} else subs = subs.map((s, i) => (i === existing ? entry : s));
 			save();
 			warnIfPlaceholderSubject();
 		},
@@ -305,6 +464,7 @@ export function createPush(options: PushOptions): Push {
 			const before = subs.length;
 			subs = subs.filter((s) => s.endpoint !== endpoint);
 			if (subs.length === before) return false;
+			outboxDb.dropPushEndpoint(endpoint);
 			save();
 			return true;
 		},
@@ -315,6 +475,22 @@ export function createPush(options: PushOptions): Push {
 		},
 		idle: async () => {
 			while (inflight.size > 0) await Promise.allSettled([...inflight]);
+		},
+		drainOutbox,
+		outboxStats: () => outboxDb.outboxStats(),
+		listDeadLetters: (limit) => outboxDb.listDeadLetters(limit),
+		forgetTarget: (target) => outboxDb.forgetTarget(target),
+		close: () => {
+			closed = true;
+			cancelRetryTimer?.();
+			cancelRetryTimer = undefined;
+			if (!closePromise) {
+				closePromise = (async () => {
+					while (inflight.size > 0) await Promise.allSettled([...inflight]);
+					outboxDb.close();
+				})();
+			}
+			return closePromise;
 		},
 	};
 }

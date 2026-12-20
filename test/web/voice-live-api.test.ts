@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import test from "node:test";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { PRIMARY_SLUG } from "../../src/core/bots.ts";
 import { modelAuthPath } from "../../src/core/credentials.ts";
 import type { LiveSocketLike } from "../../src/core/voice-live.ts";
@@ -457,6 +458,67 @@ test("GET /api/voice/live/ws: early client disconnect during async bridge setup 
 		);
 	} finally {
 		releaseDiscovery();
+		await web.close();
+		await bot.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("POST /api/voice/live/bridge validates optional sessionId/turnId/callId and deduplicates identical callId replays", async () => {
+	const dir = tempDir();
+	const bot = await openFauxBot(dir, {
+		responses: [fauxAssistantMessage("First idempotent answer.")],
+	});
+	const auth = new Auth(loadOwnerKey(bot.stateDir), new SessionStore(bot.stateDir));
+	const web = await startWebServer({
+		bot,
+		auth,
+		host: "127.0.0.1",
+		port: 0,
+		log: () => {},
+	});
+	const cookie = await signIn(web);
+	const origin = `http://127.0.0.1:${web.port}`;
+	try {
+		for (const key of ["sessionId", "turnId", "callId"] as const) {
+			const badType = await fetch(`${origin}/api/voice/live/bridge`, {
+				method: "POST",
+				headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
+				body: JSON.stringify({ bot: PRIMARY_SLUG, request: "Hi", [key]: 123 }),
+			});
+			assert.equal(badType.status, 400, `${key} non-string`);
+
+			const tooLong = await fetch(`${origin}/api/voice/live/bridge`, {
+				method: "POST",
+				headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
+				body: JSON.stringify({ bot: PRIMARY_SLUG, request: "Hi", [key]: "x".repeat(257) }),
+			});
+			assert.equal(tooLong.status, 400, `${key} > 256 chars`);
+		}
+
+		const payload = {
+			bot: PRIMARY_SLUG,
+			request: "Remember this",
+			sessionId: "oa-sess-1",
+			callId: "call-1",
+		};
+		const first = await fetch(`${origin}/api/voice/live/bridge`, {
+			method: "POST",
+			headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
+			body: JSON.stringify(payload),
+		});
+		assert.equal(first.status, 200);
+		assert.deepEqual(await first.json(), { ok: true, reply: "First idempotent answer." });
+
+		const replay = await fetch(`${origin}/api/voice/live/bridge`, {
+			method: "POST",
+			headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
+			body: JSON.stringify(payload),
+		});
+		assert.equal(replay.status, 200);
+		assert.deepEqual(await replay.json(), { ok: true, reply: "First idempotent answer." });
+		assert.equal(bot.faux.state.callCount, 1, "duplicate callId replay must not run a second turn");
+	} finally {
 		await web.close();
 		await bot.close();
 		rmSync(dir, { recursive: true, force: true });

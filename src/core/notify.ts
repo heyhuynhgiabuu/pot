@@ -20,6 +20,7 @@ import { AssistantEntry } from "@earendil-works/pi-durable";
 import type { BlockedKind } from "../shared/program-status.ts";
 import { readApproval } from "./approval-store.ts";
 import { botBySlug, botForConversation } from "./bots.ts";
+import { openNotifyDb } from "./notify-db.ts";
 import {
 	createNotifyPolicy,
 	DEFAULT_APPROVAL_NOTIFY_DELAY_MS,
@@ -44,7 +45,7 @@ export function roomTarget(roomId: string): string {
 }
 
 export type NotificationsOptions = {
-	/** Where `seen.json` lives (`<dataDir>/state`). */
+	/** Where `notify.sqlite` (and legacy `seen.json`) lives (`<dataDir>/state`). */
 	stateDir: string;
 	delayMs?: number;
 	approvalDelayMs?: number;
@@ -52,6 +53,8 @@ export type NotificationsOptions = {
 	notifier?: Notifier;
 	setTimer?: (fn: () => void, ms: number) => () => void;
 	now?: () => number;
+	/** Optional callback invoked when a target (bot or room) is forgotten (e.g. to clear push outbox rows). */
+	onForget?: (target: string) => void;
 };
 
 export type Notifications = {
@@ -80,8 +83,9 @@ export type Notifications = {
 export function createNotifications(options: NotificationsOptions): Notifications {
 	let harness: Harness | undefined;
 	const now = options.now ?? Date.now;
-	const seen = openSeenStore(options.stateDir);
-
+	const notifyDb = openNotifyDb(options.stateDir, now);
+	let seen: SeenStore;
+	let policy: ReturnType<typeof createNotifyPolicy>;
 	// A room has no switch of its own: it notifies when any member bot's switch is on.
 	const enabled = async (target: string): Promise<boolean> => {
 		if (!harness) return false;
@@ -95,32 +99,39 @@ export function createNotifications(options: NotificationsOptions): Notification
 		return (await botBySlug(harness, target))?.notify === true;
 	};
 	const delayMs = options.delayMs ?? DEFAULT_NOTIFY_DELAY_MS;
-	const policy = createNotifyPolicy({
-		delayMs,
-		approvalDelayMs: options.approvalDelayMs ?? Math.min(delayMs, DEFAULT_APPROVAL_NOTIFY_DELAY_MS),
-		replyCooldownMs: options.replyCooldownMs ?? DEFAULT_REPLY_COOLDOWN_MS,
-		notifier: options.notifier ?? noopNotifier,
-		seen: (target) => seen.get(target),
-		enabled,
-		approvalPending: async ({ conversation, id }) => {
-			if (!harness) return false;
-			const approval = await readApproval(harness, conversation as unknown as ConversationId, id);
-			return (
-				approval?.status === "pending" && (approval.expiresAt === 0 || approval.expiresAt > now())
-			);
-		},
-		quietUntil: async (at) => {
-			if (!harness) return undefined;
-			const [quietHours, zone] = await Promise.all([
-				getQuietHours(harness),
-				getOwnerTimezone(harness),
-			]);
-			return quietHoursEnd(at, zone, quietHours);
-		},
-		store: openNotifyStore(options.stateDir),
-		now,
-		...(options.setTimer ? { setTimer: options.setTimer } : {}),
-	});
+	try {
+		seen = openSeenStore(options.stateDir, notifyDb, now);
+		policy = createNotifyPolicy({
+			delayMs,
+			approvalDelayMs:
+				options.approvalDelayMs ?? Math.min(delayMs, DEFAULT_APPROVAL_NOTIFY_DELAY_MS),
+			replyCooldownMs: options.replyCooldownMs ?? DEFAULT_REPLY_COOLDOWN_MS,
+			notifier: options.notifier ?? noopNotifier,
+			seen: (target) => seen.get(target),
+			enabled,
+			approvalPending: async ({ conversation, id }) => {
+				if (!harness) return false;
+				const approval = await readApproval(harness, conversation as unknown as ConversationId, id);
+				return (
+					approval?.status === "pending" && (approval.expiresAt === 0 || approval.expiresAt > now())
+				);
+			},
+			quietUntil: async (at) => {
+				if (!harness) return undefined;
+				const [quietHours, zone] = await Promise.all([
+					getQuietHours(harness),
+					getOwnerTimezone(harness),
+				]);
+				return quietHoursEnd(at, zone, quietHours);
+			},
+			store: openNotifyStore(options.stateDir, notifyDb),
+			now,
+			...(options.setTimer ? { setTimer: options.setTimer } : {}),
+		});
+	} catch (error) {
+		notifyDb.close();
+		throw error;
+	}
 	const schedule = (candidate: NotifyCandidate): void => policy.schedule(candidate);
 	const routineEntryArrived = async (entry: EntryRecord): Promise<void> => {
 		if (!harness) return;
@@ -214,10 +225,12 @@ export function createNotifications(options: NotificationsOptions): Notification
 		forget: (target) => {
 			policy.forget(target);
 			seen.drop(target);
+			options.onForget?.(target);
 		},
 		close: () => {
 			observation?.detach();
 			policy.close();
+			notifyDb.close();
 		},
 	};
 }

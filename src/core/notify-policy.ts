@@ -66,10 +66,16 @@ export type PendingNotify = Omit<NotifyCandidate, "stillPending"> & {
 	deferred?: true;
 };
 
-/** Persistence for pending waits (including decisions whose checks are still in flight). */
+/** Persistence for pending waits, notified dedupe keys, and reply cooldowns. */
 export type PendingNotifyStore = {
 	load(): PendingNotify[];
 	save(rows: PendingNotify[]): void;
+	hasNotified?(key: string): boolean;
+	markNotified?(key: string, target: string, now: number, maxKept: number): void;
+	getReplyCooldown?(target: string): { at: number; seen: number } | undefined;
+	setReplyCooldown?(target: string, at: number, seen: number): void;
+	forgetTarget?(target: string): void;
+	close?(): void;
 };
 
 export type NotifyPolicyOptions = {
@@ -126,6 +132,19 @@ export function createNotifyPolicy(options: NotifyPolicyOptions): NotifyPolicy {
 	let closed = false;
 
 	const save = (): void => options.store?.save([...waiting.values()].map(({ row }) => row));
+	const isNotified = (key: string): boolean =>
+		notified.has(key) || (options.store?.hasNotified?.(key) ?? false);
+	const recordNotified = (key: string, target: string): void => {
+		notified.add(key);
+		if (notified.size > NOTIFIED_KEPT) notified.delete(notified.values().next().value as string);
+		options.store?.markNotified?.(key, target, now(), NOTIFIED_KEPT);
+	};
+	const readReplyCooldown = (target: string): { at: number; seen: number } | undefined =>
+		lastReply.get(target) ?? options.store?.getReplyCooldown?.(target);
+	const writeReplyCooldown = (target: string, at: number, seen: number): void => {
+		lastReply.set(target, { at, seen });
+		options.store?.setReplyCooldown?.(target, at, seen);
+	};
 
 	/**
 	 * Coalesce deferred `"reply"` waits for the same `target` so waking from Quiet Hours sends at most one `"reply"`
@@ -157,7 +176,7 @@ export function createNotifyPolicy(options: NotifyPolicyOptions): NotifyPolicy {
 	const arm = (row: PendingNotify, stillPending?: NotifyCandidate["stillPending"]): boolean => {
 		const { kind, target, entryId, deadline, approval, blockedKind } = row;
 		const key = `${kind}:${target}:${entryId}`;
-		if (closed || waiting.has(key) || notified.has(key)) return false;
+		if (closed || waiting.has(key) || isNotified(key)) return false;
 		if (
 			kind === "reply" &&
 			row.deferred &&
@@ -173,9 +192,9 @@ export function createNotifyPolicy(options: NotifyPolicyOptions): NotifyPolicy {
 				if (!current() || !unseen() || !(await options.enabled(target)) || !current()) return;
 				if (approval && !(await options.approvalPending?.(approval))) return;
 				if (stillPending && !(await stillPending())) return;
-				if (!current() || !unseen() || notified.has(key)) return;
+				if (!current() || !unseen() || isNotified(key)) return;
 				const deferTo = options.quietUntil ? await options.quietUntil(now()) : undefined;
-				if (options.quietUntil && (!current() || !unseen() || notified.has(key))) return;
+				if (options.quietUntil && (!current() || !unseen() || isNotified(key))) return;
 				if (deferTo !== undefined && deferTo > now()) {
 					if (kind === "reply" && !coalesceDeferredReplies(target, key, Number(entryId))) {
 						return;
@@ -209,27 +228,25 @@ export function createNotifyPolicy(options: NotifyPolicyOptions): NotifyPolicy {
 							Number(other.row.entryId) > entryNum &&
 							other.row.deadline <= currentNow
 						) {
-							notified.add(key);
+							recordNotified(key, target);
 							return;
 						}
 					}
 					const currentSeen = options.seen(target) ?? 0;
 					if (replyCooldownMs > 0) {
-						const prev = lastReply.get(target);
+						const prev = readReplyCooldown(target);
 						if (
 							prev !== undefined &&
 							currentSeen <= prev.seen &&
 							currentNow - prev.at < replyCooldownMs
 						) {
-							notified.add(key);
+							recordNotified(key, target);
 							return;
 						}
 					}
-					lastReply.set(target, { at: currentNow, seen: currentSeen });
+					writeReplyCooldown(target, currentNow, currentSeen);
 				}
-				notified.add(key);
-				if (notified.size > NOTIFIED_KEPT)
-					notified.delete(notified.values().next().value as string);
+				recordNotified(key, target);
 				options.notifier.notify({
 					kind,
 					target,
@@ -289,12 +306,14 @@ export function createNotifyPolicy(options: NotifyPolicyOptions): NotifyPolicy {
 			for (const key of notified)
 				if (key.split(":").slice(1, -1).join(":") === target) notified.delete(key);
 			lastReply.delete(target);
+			options.store?.forgetTarget?.(target);
 		},
 		close() {
 			closed = true;
 			for (const wait of waiting.values()) wait.cancel();
 			waiting.clear();
 			lastReply.clear();
+			options.store?.close?.();
 		},
 	};
 }
