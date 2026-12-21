@@ -667,7 +667,7 @@ export async function openBotHarness(options: {
 				...(options.notifySetTimer ? { setTimer: options.notifySetTimer } : {}),
 			});
 			try {
-				messageSearch = createMessageSearch({ stateDir, now: options.now });
+				messageSearch = createMessageSearch({ stateDir });
 			} catch (error) {
 				notifications.close();
 				throw error;

@@ -859,7 +859,12 @@ export function TurnView(props: {
 			) : null}
 			{commentary.map((item) =>
 				item.type === "commentary" ? (
-					<div className="answer" key={item.key}>
+					<div
+						className="answer"
+						key={item.key}
+						id={item.entryId !== undefined ? `entry-${item.entryId}` : undefined}
+						tabIndex={item.entryId !== undefined ? -1 : undefined}
+					>
 						<Markdown text={item.text} />
 					</div>
 				) : null,

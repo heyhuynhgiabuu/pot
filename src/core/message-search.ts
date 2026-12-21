@@ -38,7 +38,6 @@ export type { SearchMessageHit, SearchMessagesResponse, SearchScope };
 /** Options for `createMessageSearch`. */
 export type MessageSearchOptions = {
 	stateDir: string;
-	now?: () => number;
 };
 
 /** Cross-bot and group-chat derived full-text message search index. */

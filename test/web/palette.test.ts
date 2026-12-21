@@ -324,4 +324,15 @@ test("findEntryTarget matches #entry-, merged data-entry-ids, #ask-, and #job-ca
 		}),
 		{ kind: "too-far" },
 	);
+
+	// CommandPalette search effect must depend on hasMessageSearch (not the unstable callback reference),
+	// and useRoomOpenEntry must pass log.needsRefetch so SSE gap reconnects never raise false not-found notices.
+	const root = path.resolve(import.meta.dirname, "../..");
+	const paletteSrc = readFileSync(path.join(root, "web", "src", "CommandPalette.tsx"), "utf8");
+	assert.match(paletteSrc, /\[trimmedQuery, hasMessageSearch\]/);
+	assert.match(paletteSrc, /hit\.kind === "bot" && item\.hit\.authorKind === "bot" \? null/);
+	const roomHookSrc = readFileSync(path.join(root, "web", "src", "useRoomOpenCard.ts"), "utf8");
+	assert.match(roomHookSrc, /needsRefetch,\s*settledNonce:/);
+	const roomChatSrc = readFileSync(path.join(root, "web", "src", "RoomChat.tsx"), "utf8");
+	assert.match(roomChatSrc, /needsRefetch: log\.needsRefetch,/);
 });

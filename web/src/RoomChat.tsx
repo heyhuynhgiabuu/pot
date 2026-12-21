@@ -298,6 +298,7 @@ export function RoomChat(props: {
 		container: scroller,
 		openEntry: props.openEntry,
 		loaded: log.loaded,
+		needsRefetch: log.needsRefetch,
 		count: log.entries.length,
 		hasOlder: log.nextBefore !== undefined,
 		loadingOlder,

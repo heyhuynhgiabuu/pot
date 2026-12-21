@@ -481,7 +481,7 @@ export async function restoreBackup(options: RestoreOptions): Promise<RestoreRes
 		const notices: string[] = [];
 		if (!restoredSecrets) {
 			notices.push(
-				"Secrets were not restored. Sign in to AI accounts, Vault, and passkeys again after starting Pot.",
+				"Secrets were not restored. Sign in to AI accounts and Vault again, and add your passkeys again after starting Pot.",
 			);
 		}
 		notices.push("Bot VM disks are recreated automatically on next start.");

@@ -80,6 +80,7 @@ export function CommandPalette(props: {
 	const skipRestoreFocus = useRef(false);
 	const onUnauthorized = useRef(props.onUnauthorized);
 	onUnauthorized.current = props.onUnauthorized;
+	const hasMessageSearch = props.onSelectMessage !== undefined;
 	const trimmedQuery = query.trim();
 	const groups = paletteGroups(bots ?? [], query, busyOf);
 	// With group chats the Bots group gains their rows and Actions its two (the bots-only groups stay as they were).
@@ -129,7 +130,7 @@ export function CommandPalette(props: {
 	}, [here]);
 
 	useEffect(() => {
-		if (!props.onSelectMessage || trimmedQuery.length < 2) return;
+		if (!hasMessageSearch || trimmedQuery.length < 2) return;
 		const controller = new AbortController();
 		const timer = setTimeout(() => {
 			void api
@@ -152,14 +153,14 @@ export function CommandPalette(props: {
 			clearTimeout(timer);
 			controller.abort();
 		};
-	}, [trimmedQuery, props.onSelectMessage]);
+	}, [trimmedQuery, hasMessageSearch]);
 
 	// A new search starts again at the first row (the first row is active when the palette opens).
 	const updateQuery = (next: string): void => {
 		setQuery(next);
 		setActive(0);
 		const trimmed = next.trim();
-		if (!props.onSelectMessage || trimmed.length < 2) {
+		if (!hasMessageSearch || trimmed.length < 2) {
 			setMessageSearch({ status: "idle" });
 		} else {
 			setMessageSearch({ status: "loading", query: trimmed });
@@ -287,7 +288,9 @@ export function CommandPalette(props: {
 											<>
 												<span className="palette-msg-meta">
 													<span className="palette-msg-target">{item.hit.targetName}</span>
-													<span className="palette-tag">{messageAuthorLabel(item.hit)}</span>
+													{item.hit.kind === "bot" && item.hit.authorKind === "bot" ? null : (
+														<span className="palette-tag">{messageAuthorLabel(item.hit)}</span>
+													)}
 													{item.hit.at !== undefined ? (
 														<span className="palette-msg-time tnum">
 															{relativeTime(item.hit.at, now)}

@@ -100,7 +100,8 @@ export type Step = {
 };
 
 export type TurnItem =
-	{ type: "commentary"; key: string; text: string } | { type: "step"; key: string; step: Step };
+	| { type: "commentary"; key: string; entryId?: number; text: string }
+	| { type: "step"; key: string; step: Step };
 
 export type Turn = {
 	type: "turn";
@@ -1042,7 +1043,12 @@ function fillTurn(
 		if (segment.text.trim() === "" && !segment.card) return;
 		if (index < lastCall) {
 			flush();
-			turn.items.push({ type: "commentary", key: `c${segment.id}-${index}`, text: segment.text });
+			turn.items.push({
+				type: "commentary",
+				key: `c${segment.id}-${index}`,
+				entryId: segment.id,
+				text: segment.text,
+			});
 		} else {
 			answers.push({
 				id: segment.id,

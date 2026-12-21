@@ -49,6 +49,7 @@ export function useRoomOpenEntry(options: {
 	container: React.RefObject<HTMLElement | null>;
 	openEntry: OpenRoomEntry | undefined;
 	loaded: boolean;
+	needsRefetch: boolean;
 	count: number;
 	hasOlder: boolean;
 	loadingOlder: boolean;
@@ -64,6 +65,7 @@ export function useRoomOpenEntry(options: {
 		container,
 		openEntry,
 		loaded,
+		needsRefetch,
 		count,
 		hasOlder,
 		loadingOlder,
@@ -113,7 +115,7 @@ export function useRoomOpenEntry(options: {
 		const step = nextEntryJumpStep({
 			nonce: openEntry.nonce,
 			loaded,
-			needsRefetch: false,
+			needsRefetch,
 			settledNonce: opened.current,
 			triedLoadNonce: triedLoad.current,
 			found: target !== null,
@@ -156,5 +158,5 @@ export function useRoomOpenEntry(options: {
 			notFoundRef.current?.();
 			settledRef.current?.(openEntry.nonce);
 		}
-	}, [openEntry, loaded, count, hasOlder, loadingOlder, error, loadOlder, container]);
+	}, [openEntry, loaded, needsRefetch, count, hasOlder, loadingOlder, error, loadOlder, container]);
 }
