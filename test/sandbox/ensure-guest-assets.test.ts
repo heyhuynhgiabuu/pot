@@ -150,3 +150,100 @@ test("ensureGuestAssetsCli ignores process.env.POT_VM_IMAGE_DIR when deps omits 
 		rmSync(emptyCache, { recursive: true, force: true });
 	}
 });
+
+test("ensureGuestAssetsCli downloads pinned custom image and skips stock download when it succeeds", async () => {
+	const lines: string[] = [];
+	const errors: string[] = [];
+	const code = await ensureGuestAssetsCli(
+		{
+			hasCustomImage: async () => undefined,
+			ensureCustomImage: async () => ({
+				imagePath: "/tmp/pot-custom/build-1",
+				buildId: "build-1",
+				downloaded: true,
+			}),
+			hasGuestAssets: () => false,
+			ensureGuestAssets: async () => assert.fail("must not download stock image"),
+			getAssetDirectory: () => "/tmp/gondolin",
+		},
+		(line) => lines.push(line),
+		(line) => errors.push(line),
+	);
+	assert.equal(code, 0);
+	assert.deepEqual(errors, []);
+	assert.match(
+		lines[0] ?? "",
+		/Pot custom VM image ready at \/tmp\/pot-custom\/build-1 \(build-1\)/,
+	);
+});
+
+test("ensureGuestAssetsCli warns and returns 0 when custom download fails and stock image is already cached", async () => {
+	const lines: string[] = [];
+	const errors: string[] = [];
+	const code = await ensureGuestAssetsCli(
+		{
+			hasCustomImage: async () => undefined,
+			ensureCustomImage: async () => {
+				throw new Error("network offline");
+			},
+			hasGuestAssets: () => true,
+			ensureGuestAssets: async () => assert.fail("must not download stock image"),
+			getAssetDirectory: () => "/tmp/gondolin/cache",
+		},
+		(line) => lines.push(line),
+		(line) => errors.push(line),
+	);
+	assert.equal(code, 0);
+	assert.match(errors[0] ?? "", /Warning: failed to download Pot custom VM image.*network offline/);
+	assert.match(lines[0] ?? "", /already present at \/tmp\/gondolin\/cache/);
+});
+
+test("ensureGuestAssetsCli warns and downloads stock image when custom download fails and stock is absent", async () => {
+	const lines: string[] = [];
+	const errors: string[] = [];
+	let stockDownloaded = false;
+	const code = await ensureGuestAssetsCli(
+		{
+			hasCustomImage: async () => undefined,
+			ensureCustomImage: async () => {
+				throw new Error("HTTP 503");
+			},
+			hasGuestAssets: () => false,
+			ensureGuestAssets: async () => {
+				stockDownloaded = true;
+				return {
+					kernelPath: "/tmp/gondolin/vmlinuz-virt",
+					initrdPath: "/tmp/gondolin/initramfs.cpio.lz4",
+					rootfsPath: "/tmp/gondolin/rootfs.ext4",
+				};
+			},
+			getAssetDirectory: () => "/tmp/gondolin",
+		},
+		(line) => lines.push(line),
+		(line) => errors.push(line),
+	);
+	assert.equal(code, 0);
+	assert.equal(stockDownloaded, true);
+	assert.match(errors[0] ?? "", /Warning: failed to download Pot custom VM image.*HTTP 503/);
+	assert.match(lines[0] ?? "", /Downloading Gondolin guest VM image/);
+	assert.match(lines[1] ?? "", /ready at \/tmp\/gondolin/);
+});
+
+test("ensureGuestAssetsCli silently falls back to stock image when no custom release is pinned", async () => {
+	const lines: string[] = [];
+	const errors: string[] = [];
+	const code = await ensureGuestAssetsCli(
+		{
+			hasCustomImage: async () => undefined,
+			ensureCustomImage: async () => undefined,
+			hasGuestAssets: () => true,
+			ensureGuestAssets: async () => assert.fail("must not download stock image"),
+			getAssetDirectory: () => "/tmp/gondolin/stock",
+		},
+		(line) => lines.push(line),
+		(line) => errors.push(line),
+	);
+	assert.equal(code, 0);
+	assert.deepEqual(errors, []);
+	assert.match(lines[0] ?? "", /already present at \/tmp\/gondolin\/stock/);
+});
