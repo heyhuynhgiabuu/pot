@@ -66,6 +66,29 @@ export type PaletteItem =
 			tag?: string;
 	  };
 
+/** State machine for the debounced `GET /api/search` call inside `CommandPalette`. */
+export type MessageSearchState =
+	| { status: "idle" }
+	| { status: "loading"; query: string }
+	| { status: "done"; query: string; results: SearchMessageHit[] }
+	| { status: "error"; query: string };
+
+/**
+ * Next message-search state after the input changes. Leaves `current` untouched when trimming produces the same
+ * query string so typing a trailing or leading space never resets a settled query to a stuck `"loading"` state.
+ */
+export function nextMessageSearchState(
+	current: MessageSearchState,
+	prevQuery: string,
+	nextQuery: string,
+	enabled: boolean,
+): MessageSearchState {
+	const trimmed = nextQuery.trim();
+	if (!enabled || trimmed.length < 2) return { status: "idle" };
+	if (trimmed === prevQuery.trim()) return current;
+	return { status: "loading", query: trimmed };
+}
+
 /** A titled group of rows; the title is drawn but is not a row (the arrow keys skip it). */
 export type PaletteGroup = {
 	id: "bots" | "messages" | "actions";

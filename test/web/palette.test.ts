@@ -325,8 +325,19 @@ test("findEntryTarget matches #entry-, merged data-entry-ids, #ask-, and #job-ca
 		{ kind: "too-far" },
 	);
 
-	// CommandPalette search effect must depend on hasMessageSearch (not the unstable callback reference),
-	// and useRoomOpenEntry must pass log.needsRefetch so SSE gap reconnects never raise false not-found notices.
+	// Whitespace-only edits on a settled or errored query keep the current state (never stick on "loading").
+	const { nextMessageSearchState } = await import("../../web/src/palette.ts");
+	const doneState = { status: "done" as const, query: "chot", results: [] };
+	assert.equal(nextMessageSearchState(doneState, "chot", "chot ", true), doneState);
+	assert.equal(nextMessageSearchState(doneState, "chot ", "  chot", true), doneState);
+	assert.deepEqual(nextMessageSearchState(doneState, "chot", "chot gia", true), {
+		status: "loading",
+		query: "chot gia",
+	});
+	assert.deepEqual(nextMessageSearchState(doneState, "chot", "c", true), { status: "idle" });
+	assert.deepEqual(nextMessageSearchState(doneState, "chot", "chot", false), { status: "idle" });
+
+	// Verify wiring: effect depends on hasMessageSearch and RoomChat passes log.needsRefetch.
 	const root = path.resolve(import.meta.dirname, "../..");
 	const paletteSrc = readFileSync(path.join(root, "web", "src", "CommandPalette.tsx"), "utf8");
 	assert.match(paletteSrc, /\[trimmedQuery, hasMessageSearch\]/);

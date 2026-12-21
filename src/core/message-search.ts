@@ -519,6 +519,7 @@ export function createMessageSearch(options: MessageSearchOptions): MessageSearc
 		if (!harness || closing || closed) return;
 		const convId = Number(entry.conversationId);
 		const bot = await botForConversation(harness, entry.conversationId);
+		if (closing || closed) return;
 		if (bot && Number(bot.conversationId) === convId) {
 			const doc = toBotDoc(bot.slug, convId, entry);
 			if (!doc) return;
@@ -528,6 +529,7 @@ export function createMessageSearch(options: MessageSearchOptions): MessageSearc
 		}
 		if (entry.kind !== ROOM_MSG_KIND) return;
 		const rooms = await listRooms(harness);
+		if (closing || closed) return;
 		const room = rooms.find((candidate) => candidate.logConversation === convId);
 		if (!room) return;
 		const doc = toRoomDoc(room.id, convId, entry);

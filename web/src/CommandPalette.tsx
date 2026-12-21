@@ -10,6 +10,8 @@ import { tr } from "./i18n.ts";
 import { Avatar, Icon } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
 import {
+	type MessageSearchState,
+	nextMessageSearchState,
 	type PaletteGroup,
 	type PaletteItem,
 	paletteGroups,
@@ -23,12 +25,6 @@ import { relativeTime } from "./sidebar.ts";
 
 const MESSAGE_SEARCH_DEBOUNCE_MS = 180;
 const MESSAGE_SEARCH_LIMIT = 12;
-
-type MessageSearchState =
-	| { status: "idle" }
-	| { status: "loading"; query: string }
-	| { status: "done"; query: string; results: SearchMessageHit[] }
-	| { status: "error"; query: string };
 
 /** The id of the row at `at` (the combobox's aria-activedescendant). */
 function optionId(at: number): string {
@@ -159,12 +155,7 @@ export function CommandPalette(props: {
 	const updateQuery = (next: string): void => {
 		setQuery(next);
 		setActive(0);
-		const trimmed = next.trim();
-		if (!hasMessageSearch || trimmed.length < 2) {
-			setMessageSearch({ status: "idle" });
-		} else {
-			setMessageSearch({ status: "loading", query: trimmed });
-		}
+		setMessageSearch((current) => nextMessageSearchState(current, query, next, hasMessageSearch));
 	};
 
 	const run = (item: PaletteItem | undefined): void => {
