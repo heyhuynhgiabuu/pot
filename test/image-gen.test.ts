@@ -937,9 +937,24 @@ test("enforces reservation across execute/commit gap, mid-loop OAuth switch, non
 			]);
 			assert.equal((await ask(bot.root, "reused id", "gap:reuse")).status, "done");
 			assert.equal(calls, 3);
-			const reuseResults = (await toolResults(bot.root)).slice(0, 3);
+			const reuseResults = (await toolResults(bot.root)).slice(-3);
+			assert.deepEqual(reuseResults.map((r) => r.message.toolCallId).sort(), [
+				"call_1",
+				"call_1",
+				"call_2",
+			]);
 			assert.equal(reuseResults.filter((r) => !r.message?.isError).length, 2);
 			assert.equal(reuseResults.filter((r) => r.message?.isError).length, 1);
+			const reuseCount = reuseResults
+				.filter((r) => !r.message.isError)
+				.reduce(
+					(sum, r) =>
+						sum +
+						((r.message.details as { generatedImages?: unknown[] } | undefined)?.generatedImages
+							?.length ?? 0),
+					0,
+				);
+			assert.equal(reuseCount, 3);
 
 			// Non-user entry kind is rejected by checkAllowed (fail-closed).
 			calls = 0;
