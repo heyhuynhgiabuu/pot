@@ -870,7 +870,7 @@ export async function steerQueuedApi(
 
 /**
  * The `attachments` field of a submit: workspace-relative paths of files the owner attached (at most `MAX_ATTACHMENTS`).
- * Each one must pass `statLibraryFile` (a regular, contained workspace or run file, at most 20 MiB).
+ * Each one must pass `statLibraryFile` (a regular, contained workspace or run file, at most 20 MiB, or 100 MiB for sniffed playable video/audio).
  * Its `name` and `size` come from that stat.
  */
 async function attachmentsOf(

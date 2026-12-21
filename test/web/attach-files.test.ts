@@ -91,6 +91,26 @@ test("addPicked: the files that fit become pending chips in order; over 20 MB an
 	assert.equal(exact.chips.length, 1, "exactly 20 MB is allowed");
 	assert.deepEqual(exact.refused, []);
 
+	// Split media cap: playable video/audio up to 100 MB, forced-attachment/MKV/AVI stay 20 MB.
+	const bigMp4 = addPicked([], [{ name: "clip.mp4", size: 25 * MiB, type: "video/mp4" }], 1);
+	assert.equal(bigMp4.chips.length, 1);
+	assert.deepEqual(bigMp4.refused, []);
+	const tooBigMp4 = addPicked(
+		[],
+		[{ name: "huge.mp4", size: 100 * MiB + 1, type: "video/mp4" }],
+		1,
+	);
+	assert.deepEqual(tooBigMp4.refused, [{ name: "huge.mp4", reason: "Over 100 MB" }]);
+	for (const blocked of [
+		{ name: "movie.mkv", size: 25 * MiB, type: "video/x-matroska" },
+		{ name: "old.avi", size: 25 * MiB, type: "video/x-msvideo" },
+		{ name: "trap.mp4.html", size: 25 * MiB, type: "video/mp4" },
+		{ name: "trap.svg", size: 25 * MiB, type: "video/mp4" },
+	]) {
+		const res = addPicked([], [blocked], 1);
+		assert.deepEqual(res.refused, [{ name: blocked.name, reason: "Over 20 MB" }], blocked.name);
+	}
+
 	const full = addPicked(
 		first.chips,
 		[file("c.txt"), file("d.txt"), file("e.txt"), file("f.txt")],

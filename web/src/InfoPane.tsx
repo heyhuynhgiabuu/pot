@@ -26,7 +26,11 @@ import {
 	type JobInfo,
 	UnauthorizedError,
 } from "./api.ts";
-import { displayName as fileDisplayName, MAX_ATTACHMENT_BYTES } from "./attachments.ts";
+import {
+	displayName as fileDisplayName,
+	MAX_ATTACHMENT_BYTES,
+	maxAttachmentBytesFor,
+} from "./attachments.ts";
 import { derivedAvatar, displayName, type StoredAvatar, storedAvatar } from "./avatar.ts";
 import { prepareAvatarImage } from "./avatar-image.ts";
 import { browserDeps } from "./avatar-image-browser.ts";
@@ -342,6 +346,8 @@ export function LibraryPanel(props: {
 	onPin?: (path: string, pinned: boolean) => void;
 	/** Attach an existing workspace file directly to the chat composer (0 re-upload). */
 	onAttachFile?: (file: AttachmentDto) => void;
+	/** Close the narrow overlay pane without moving focus when opening the image lightbox in the chat column. */
+	onDismissOverlay?: () => void;
 	/** Refresh the Library list after a workspace file deletion. */
 	onRefresh?: () => void;
 	onUnauthorized?: () => void;
@@ -353,7 +359,8 @@ export function LibraryPanel(props: {
 	// viewer (Phase A+ Slice 4); every other file keeps the new tab it always had.
 	const open =
 		props.onOpen ??
-		((path: string) =>
+		((path: string) => {
+			if (filePreviewable(path)) props.onDismissOverlay?.();
 			openFileOrLightbox(
 				slug,
 				path,
@@ -364,7 +371,8 @@ export function LibraryPanel(props: {
 					else if (found && libraryDocKind(one)) setPreviewFile(found);
 					else openLibraryFile(slug, one);
 				},
-			));
+			);
+		});
 	// The groups carry the order (docs/info-pane-plan.md, slice 8): the pinned block as its own group, the rest as the server
 	// sent it (newest first). Nothing sorts pinned-first on top of that.
 	const { pinned, rest } = groupLibrary(files);
@@ -595,7 +603,8 @@ export function LibraryPanel(props: {
 				<BotMenuPortal
 					label={tr("File actions")}
 					items={[
-						...(props.onAttachFile && menu.file.size <= MAX_ATTACHMENT_BYTES
+						...(props.onAttachFile &&
+						menu.file.size <= maxAttachmentBytesFor({ name: menu.file.path })
 							? [{ action: "attach" as const, label: tr("Attach to chat") }]
 							: []),
 						{ ...pinItem(menu.pinned), icon: "pin" },
@@ -686,7 +695,8 @@ export function LibraryPanel(props: {
 						file={mediaFile}
 						onClose={() => setMediaFile(undefined)}
 						onAttach={
-							props.onAttachFile && mediaFile.size <= MAX_ATTACHMENT_BYTES
+							props.onAttachFile &&
+							mediaFile.size <= maxAttachmentBytesFor({ name: mediaFile.path })
 								? () =>
 										props.onAttachFile?.({
 											path: mediaFile.path,
@@ -727,6 +737,8 @@ export function BotInfoPane(props: {
 	onJobsChanged?: () => void;
 	onOpenJob?: (entryId: number, closePane: boolean) => void;
 	onOpenJobApproval?: () => void;
+	/** Close the narrow overlay pane without returning focus to the bot pill. */
+	onDismissOverlay?: () => void;
 }) {
 	const { bot, onAvatar, onUpload, onClose } = props;
 	const name = displayName(bot);
@@ -840,6 +852,7 @@ export function BotInfoPane(props: {
 							: undefined
 					}
 					onRefresh={library.refresh}
+					onDismissOverlay={wide ? undefined : props.onDismissOverlay}
 					onUnauthorized={props.onUnauthorized}
 				/>
 			) : null}

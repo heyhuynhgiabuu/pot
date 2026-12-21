@@ -8,14 +8,21 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { RUNS_MOUNT } from "../sandbox/run-folders.ts";
 
+import {
+	isForcedAttachmentName,
+	LIBRARY_MAX_FILE_BYTES,
+	LIBRARY_MEDIA_MAX_BYTES,
+} from "../shared/media-limits.ts";
+import { sniffFile } from "./file-sniff.ts";
+
+export { LIBRARY_MAX_FILE_BYTES, LIBRARY_MEDIA_MAX_BYTES };
+
 /** Entries returned by `listLibrary`. */
 export const LIBRARY_MAX_ENTRIES = 500;
 /** Regular files looked at before the walk stops (a bot with a huge tree must not stall the server); beyond it `truncated`. */
 export const LIBRARY_MAX_SCANNED = 20_000;
 /** Directory levels walked. */
 export const LIBRARY_MAX_DEPTH = 24;
-/** Largest file the library serves (20 MiB). */
-export const LIBRARY_MAX_FILE_BYTES = 20 * 1024 * 1024;
 /** Longest `path` accepted. */
 const MAX_PATH_CHARS = 4096;
 
@@ -244,9 +251,9 @@ export async function openLibraryFile(
 	const { handle, opened } = await openVerifiedWorkspaceFd(
 		realRoot,
 		segments,
-		LIBRARY_MAX_FILE_BYTES,
+		LIBRARY_MEDIA_MAX_BYTES,
 		notFound,
-		"that file is too big to open here (over 20 MiB)",
+		"that file is too big to open here (over 100 MiB)",
 	);
 	let closed = false;
 	let closePromise: Promise<void> | undefined;
@@ -334,9 +341,10 @@ export type LibraryStat = { size: number; mtimeMs: number; open: () => Promise<L
  * backslash (400) and resolves inside `root`; (2) the entry itself is a regular file by `lstat` (a symlink is not
  * followed: 404); (3) its realpath is inside the realpath of `root`, which also catches a parent directory that is a
  * symlink out (404); (4) `open()` opens `target` via `openVerifiedWorkspaceFd` with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`
- * and verifies the descriptor post-open before reading. Over `LIBRARY_MAX_FILE_BYTES` → `too-large`. `open()` reads the bytes, at most
- * the size seen when it was opened (a file growing meanwhile is cut at the cap). The path's first segment selects the
- * workspace root or the run mount before those checks.
+ * and verifies the descriptor post-open before reading. Over `LIBRARY_MAX_FILE_BYTES` (20 MiB) — or
+ * `LIBRARY_MEDIA_MAX_BYTES` (100 MiB) for sniffed playable video/audio — → `too-large`. `open()` reads the bytes, capped
+ * at `LIBRARY_MAX_FILE_BYTES` (20 MiB) even for media, at most the size seen when it was opened (a file growing meanwhile
+ * is cut at the cap). The path's first segment selects the workspace root or the run mount before those checks.
  */
 export async function statLibraryFile(roots: LibraryRoots, relative: string): Promise<LibraryStat> {
 	const segments = checkRelativePath(relative);
@@ -366,11 +374,45 @@ export async function statLibraryFile(roots: LibraryRoots, relative: string): Pr
 	} catch (error) {
 		throw error instanceof LibraryError ? error : notFound();
 	}
-	if (info.size > LIBRARY_MAX_FILE_BYTES)
-		throw new LibraryError("too-large", "that file is too big to open here (over 20 MiB)");
+	if (info.size > LIBRARY_MEDIA_MAX_BYTES)
+		throw new LibraryError("too-large", "that file is too big to open here (over 100 MiB)");
+	let statSize = info.size;
+	let statMtimeMs = Math.floor(info.mtimeMs);
+	if (info.size > LIBRARY_MAX_FILE_BYTES) {
+		const { handle, opened } = await openVerifiedWorkspaceFd(
+			realRoot,
+			segments,
+			LIBRARY_MEDIA_MAX_BYTES,
+			notFound,
+			"that file is too big to open here (over 100 MiB)",
+		);
+		try {
+			const want = Math.min(64 * 1024, opened.size);
+			const buf = Buffer.allocUnsafe(want);
+			let read = 0;
+			while (read < want) {
+				const { bytesRead } = await handle.read(buf, read, want - read, read);
+				if (bytesRead === 0) break;
+				read += bytesRead;
+			}
+			const prefix = read === want ? buf : buf.subarray(0, read);
+			const sniffed = sniffFile(prefix, { prefix: read < opened.size });
+			const leafName = segments[segments.length - 1] ?? "";
+			const isPlayableMedia =
+				!isForcedAttachmentName(leafName) && (sniffed.kind === "video" || sniffed.kind === "audio");
+			const effectiveMax = isPlayableMedia ? LIBRARY_MEDIA_MAX_BYTES : LIBRARY_MAX_FILE_BYTES;
+			if (opened.size > effectiveMax) {
+				throw new LibraryError("too-large", "that file is too big to open here (over 20 MiB)");
+			}
+			statSize = opened.size;
+			statMtimeMs = Math.floor(opened.mtimeMs);
+		} finally {
+			await handle.close().catch(() => {});
+		}
+	}
 	return {
-		size: info.size,
-		mtimeMs: Math.floor(info.mtimeMs),
+		size: statSize,
+		mtimeMs: statMtimeMs,
 		open: async () => {
 			const { handle, opened } = await openVerifiedWorkspaceFd(
 				realRoot,

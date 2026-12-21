@@ -7,7 +7,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { openLibraryFile, stageContainedWorkspaceFile } from "../../src/core/library.ts";
+import {
+	openLibraryFile,
+	resolveContainedWorkspaceFile,
+	stageContainedWorkspaceFile,
+	statLibraryFile,
+} from "../../src/core/library.ts";
 import { libraryFileApi, parseByteRange } from "../../src/web/library-api.ts";
 import { HTML_CSP } from "../../src/web/page.ts";
 import { fileKind, filePreviewable, kindWord, mediaKind } from "../../web/src/library.ts";
@@ -267,4 +272,60 @@ test("openLibraryFile and stageContainedWorkspaceFile reject a FIFO immediately 
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("library split cap: 21 MiB MP4 streams 206, 21 MiB non-media returns 413 before 304, stat.open stays 20 MiB", async () => {
+	await withServer(async (h) => {
+		assert.equal((await h.post("/api/bots", { slug: "scribe", role: "Scribe." })).status, 201);
+		const root = h.bot.workspaceFor("scribe");
+		mkdirSync(root, { recursive: true });
+		const bigMp4 = makeFakeMp4(21 * 1024 * 1024);
+		const bigBin = Buffer.alloc(21 * 1024 * 1024, 0x42);
+		const bigTrap = makeFakeMp4(21 * 1024 * 1024);
+		const bigMkv = Buffer.alloc(21 * 1024 * 1024, 0x00);
+		Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x82, 0x88]).copy(bigMkv, 0);
+		bigMkv.write("matroska", 8, "latin1");
+		writeFileSync(path.join(root, "big-clip.mp4"), bigMp4);
+		writeFileSync(path.join(root, "big.bin"), bigBin);
+		writeFileSync(path.join(root, "big.mp4.html"), bigTrap);
+		writeFileSync(path.join(root, "EVIL.MP4.HTML"), bigTrap);
+		writeFileSync(path.join(root, "movie.mkv"), bigMkv);
+
+		// Playable 21 MiB MP4 serves 206 inline.
+		const range = await fetchRaw(h, "GET", fileUrl("big-clip.mp4"), { Range: "bytes=0-1" });
+		assert.equal(range.status, 206);
+		assert.equal(range.headers["content-type"], "video/mp4");
+		assert.equal(range.headers["content-disposition"], 'inline; filename="big-clip.mp4"');
+
+		// 21 MiB non-media, MKV, and forced-attachment names return 413 even when ETag matches.
+		const binStat = await fetchRaw(h, "GET", fileUrl("big.bin"));
+		assert.equal(binStat.status, 413);
+		const { statSync } = await import("node:fs");
+		const st = statSync(path.join(root, "big.bin"));
+		const matchingEtag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+		const notModifiedTrap = await fetchRaw(h, "GET", fileUrl("big.bin"), {
+			"If-None-Match": matchingEtag,
+		});
+		assert.equal(notModifiedTrap.status, 413);
+		assert.equal((await fetchRaw(h, "GET", fileUrl("big.mp4.html"))).status, 413);
+		assert.equal(
+			(await fetchRaw(h, "GET", fileUrl("EVIL.MP4.HTML"), { "If-None-Match": "*" })).status,
+			413,
+		);
+		assert.equal((await fetchRaw(h, "GET", fileUrl("movie.mkv"))).status, 413);
+
+		// statLibraryFile admits 21 MiB MP4, rejects stat.open() > 20 MiB, and browser helpers stay 20 MiB.
+		const roots = h.bot.libraryRootsFor("scribe");
+		const mp4Stat = await statLibraryFile(roots, "big-clip.mp4");
+		assert.equal(mp4Stat.size, bigMp4.length);
+		await assert.rejects(() => mp4Stat.open(), { problem: "too-large" });
+		await assert.rejects(() => statLibraryFile(roots, "big.bin"), { problem: "too-large" });
+		await assert.rejects(() => resolveContainedWorkspaceFile(root, "big-clip.mp4"), {
+			problem: "too-large",
+		});
+		await assert.rejects(
+			() => stageContainedWorkspaceFile(root, "big-clip.mp4", path.join(root, "copy.mp4")),
+			{ problem: "too-large" },
+		);
+	});
 });

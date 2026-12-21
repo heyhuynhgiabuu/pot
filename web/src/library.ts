@@ -2,6 +2,7 @@
 // that keeps the list true. The server lists (GET /api/bots/:slug/library) and serves (…/library/file?path=…); the page only
 // asks, ~10 s apart, while the pane is open, the Library tab is active and the tab is visible. No React: the clock, the
 // visibility and the request are injected so a test drives them (same shape as computer.ts).
+import { playableMediaKind } from "../../src/shared/media-limits.ts";
 import { UnauthorizedError } from "./api.ts";
 
 /**
@@ -47,8 +48,6 @@ export type FileKind = "image" | "video" | "audio" | "text" | "pdf" | "other";
 export type MediaKind = "video" | "audio";
 
 const IMAGE = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg"]);
-const VIDEO = new Set(["mp4", "m4v", "mov", "webm", "ogv"]);
-const AUDIO = new Set(["mp3", "m4a", "wav", "flac", "ogg", "oga", "opus"]);
 const TEXT = new Set([
 	"txt",
 	"md",
@@ -76,8 +75,7 @@ const TEXT = new Set([
 
 /** Browser-playable video or audio kind by extension (case-insensitive), or `undefined`. */
 export function mediaKind(path: string): MediaKind | undefined {
-	const ext = extension(path);
-	return VIDEO.has(ext) ? "video" : AUDIO.has(ext) ? "audio" : undefined;
+	return playableMediaKind(path);
 }
 
 /** What a row's icon shows, from the name's extension only (the server decides what is really served inline). */
@@ -85,8 +83,8 @@ export function fileKind(path: string): FileKind {
 	const ext = extension(path);
 	if (ext === "pdf") return "pdf";
 	if (IMAGE.has(ext)) return "image";
-	if (VIDEO.has(ext)) return "video";
-	if (AUDIO.has(ext)) return "audio";
+	const media = playableMediaKind(path);
+	if (media) return media;
 	return TEXT.has(ext) ? "text" : "other";
 }
 

@@ -26,7 +26,9 @@ import { messageText } from "../../src/core/text.ts";
 import {
 	sanitizeUploadName,
 	saveUpload,
+	saveUploadStream,
 	UPLOAD_MAX_BYTES,
+	UPLOAD_MEDIA_MAX_BYTES,
 	UploadError,
 } from "../../src/core/uploads.ts";
 import { describeAttachments, formatSize, USER_ENTRY_KIND } from "../../src/core/user-input.ts";
@@ -51,6 +53,7 @@ function send(
 		body?: Buffer;
 		/** Announce this Content-Length but send only `body`'s bytes (and never finish): the server must refuse on the header alone. */
 		declare?: number;
+		contentType?: string;
 		cookie?: boolean;
 		origin?: string | null;
 	} = {},
@@ -58,6 +61,7 @@ function send(
 	const headers: Record<string, string> = {};
 	if (options.cookie !== false) headers.Cookie = h.cookie;
 	if (options.origin !== null) headers.Origin = options.origin ?? h.origin;
+	if (options.contentType !== undefined) headers["Content-Type"] = options.contentType;
 	if (options.body) headers["Content-Length"] = String(options.declare ?? options.body.length);
 	return new Promise((resolve, reject) => {
 		const req = http.request(`${h.web.url}${pathname}`, { method, headers }, (res) => {
@@ -332,6 +336,7 @@ test("uploads: an uploads/ symlink out of the workspace is refused and nothing i
 			const before = statSync(outside).mtimeMs;
 			const reply = await upload(h, "escape.txt", Buffer.from("nope"));
 			assert.equal(reply.status, 409, reply.body.toString("utf8"));
+			assert.equal(reply.headers.connection, "close");
 			assert.deepEqual(readdirSync(outside), [], "nothing written outside the workspace");
 			// Not even a file created and removed: the folder was never touched (a write there would bump its mtime).
 			assert.equal(statSync(outside).mtimeMs, before, "the outside folder was never written to");
@@ -552,4 +557,173 @@ test("steer: attachments ride along like a message", async () => {
 		]);
 		assert.match(stored[0]?.content ?? "", /\[Attached \(in your workspace\): uploads\//);
 	});
+});
+
+function makeFakeMp4Buffer(size: number): Buffer {
+	const buf = Buffer.alloc(size);
+	buf.writeUInt32BE(24, 0);
+	buf.write("ftypisom", 4, "latin1");
+	buf.writeUInt32BE(0, 12);
+	buf.write("isommp42", 16, "latin1");
+	return buf;
+}
+
+test("uploads: split streaming cap (100 MiB playable media, 20 MiB other/forced-attachment, 413 cleanup)", async () => {
+	await withBot(async (h) => {
+		const uploadsDir = path.join(h.bot.workspaceFor("scribe"), "uploads");
+
+		// 21 MiB real-header MP4 streams to disk -> 201, attaches to message, and pins.
+		const mp4 = makeFakeMp4Buffer(21 * 1024 * 1024);
+		const okReply = await upload(h, "iphone.mp4", mp4);
+		assert.equal(okReply.status, 201, okReply.body.toString("utf8"));
+		const saved = json(okReply);
+		assert.equal(saved.size, mp4.length);
+		const msg = await h.post("/api/bots/scribe/messages", {
+			text: "check this clip",
+			requestId: "big-mp4-1",
+			attachments: [saved.path],
+		});
+		assert.equal(msg.status, 202, msg.text);
+		const pin = await h.request("PUT", "/api/bots/scribe/pins", {
+			body: { path: saved.path, pinned: true },
+		});
+		assert.equal(pin.status, 200, pin.text);
+
+		// Extensionless 21 MiB MP4 with Content-Type: video/mp4 (with codec params) -> 201.
+		const extlessReply = await send(h, "POST", uploadUrl("recording"), {
+			body: mp4,
+			contentType: 'video/mp4; codecs="avc1"',
+		});
+		assert.equal(extlessReply.status, 201, extlessReply.body.toString("utf8"));
+		const extlessSaved = json(extlessReply);
+		assert.equal(extlessSaved.size, mp4.length);
+
+		// Spoofed spoof.mp4 declared 21 MiB with 64 KiB plain text prefix -> 413 (Connection: close), no file created.
+		const spoofDeclared = await send(h, "POST", uploadUrl("spoof.mp4"), {
+			body: Buffer.alloc(64 * 1024, 0x41),
+			declare: 21 * 1024 * 1024,
+		});
+		assert.equal(spoofDeclared.status, 413);
+		assert.equal(spoofDeclared.headers.connection, "close");
+
+		// 100 MiB + 1 declared MP4 -> 413 (Connection: close), no extra file created.
+		const declaredOver = await send(h, "POST", uploadUrl("huge.mp4"), {
+			body: makeFakeMp4Buffer(32),
+			declare: UPLOAD_MEDIA_MAX_BYTES + 1,
+		});
+		assert.equal(declaredOver.status, 413);
+		assert.equal(declaredOver.headers.connection, "close");
+
+		// Chunked fake MP4 (non-media bytes) crossing 20 MiB -> 413, partial cleaned up.
+		const megabyte = Buffer.alloc(1024 * 1024, 0x41);
+		const fakeMp4Chunked = await rawChunkedStatus(h, uploadUrl("spoof.mp4"), [
+			...Array.from({ length: 20 }, () => megabyte),
+			Buffer.from("x"),
+		]);
+		assert.equal(fakeMp4Chunked, 413);
+
+		// .mp4.html, uppercase .MP4.HTML, and .svg with ftypisom bytes > 20 MiB -> 413 (not 409), zero files written.
+		for (const trapName of ["evil.mp4.html", "EVIL.MP4.HTML", "evil.svg"]) {
+			const trap = await send(h, "POST", uploadUrl(trapName), {
+				body: makeFakeMp4Buffer(32),
+				declare: 21 * 1024 * 1024,
+				contentType: "video/mp4",
+			});
+			assert.equal(trap.status, 413, `${trapName} must be 413`);
+			const chunkedTrap = await rawChunkedStatus(h, uploadUrl(trapName), [
+				makeFakeMp4Buffer(128 * 1024),
+				...Array.from({ length: 20 }, () => megabyte),
+			]);
+			assert.equal(chunkedTrap, 413, `${trapName} chunked must be 413`);
+		}
+
+		// Invalid Content-Length -> 400 with Connection: close.
+		const url = new URL(h.web.url);
+		const badLenReply = await new Promise<string>((resolve, reject) => {
+			const socket = net.connect(Number(url.port), url.hostname);
+			let text = "";
+			socket.on("connect", () => {
+				socket.write(
+					`POST ${uploadUrl("a.txt")} HTTP/1.1\r\nHost: ${url.host}\r\nCookie: ${h.cookie}\r\nOrigin: ${h.origin}\r\nContent-Length: 12abc\r\nConnection: keep-alive\r\n\r\n`,
+				);
+			});
+			socket.on("data", (d) => {
+				text += d.toString("latin1");
+			});
+			socket.on("end", () => resolve(text));
+			socket.on("error", reject);
+		});
+		assert.match(badLenReply, /^HTTP\/1\.1 400\b/);
+		assert.match(badLenReply, /\r\nconnection: close\r\n/i);
+
+		// Only the two accepted 21 MiB MP4s remain in uploads/.
+		assert.deepEqual(readdirSync(uploadsDir).sort(), [saved.name, extlessSaved.name].sort());
+	});
+});
+
+test("uploads: real HTTP client socket abort mid-stream removes partial file", async () => {
+	await withBot(async (h) => {
+		const uploadsDir = path.join(h.bot.workspaceFor("scribe"), "uploads");
+		const req = http.request(`${h.web.url}${uploadUrl("abort.mp4")}`, {
+			method: "POST",
+			headers: {
+				Cookie: h.cookie,
+				Origin: h.origin,
+				"Content-Type": "video/mp4",
+				"Content-Length": String(21 * 1024 * 1024),
+			},
+		});
+		req.on("error", () => undefined);
+		try {
+			req.write(makeFakeMp4Buffer(128 * 1024));
+
+			const waitFor = async (predicate: () => boolean, label: string) => {
+				const deadline = Date.now() + 2000;
+				while (Date.now() < deadline) {
+					if (predicate()) return;
+					await new Promise((resolve) => setTimeout(resolve, 15));
+				}
+				assert.fail(`timed out waiting for ${label}`);
+			};
+
+			// Wait until the destination file exists on disk so the abort hits mid-write cleanup.
+			await waitFor(
+				() => existsSync(uploadsDir) && readdirSync(uploadsDir).length === 1,
+				"partial file creation",
+			);
+			req.destroy();
+			await waitFor(
+				() => existsSync(uploadsDir) && readdirSync(uploadsDir).length === 0,
+				"partial file cleanup",
+			);
+			assert.deepEqual(readdirSync(uploadsDir), []);
+		} finally {
+			req.destroy();
+		}
+	});
+});
+
+test("saveUploadStream cleans up partial file on mid-stream error", async () => {
+	const root = mkdtempSync(path.join(os.tmpdir(), "pot-upload-abort-"));
+	try {
+		async function* failingMp4(): AsyncIterable<Uint8Array> {
+			yield makeFakeMp4Buffer(128 * 1024);
+			throw new Error("simulated disconnect");
+		}
+		await assert.rejects(() => saveUploadStream(root, "clip.mp4", failingMp4()), /simulated/);
+		const uploadsDir = path.join(root, "uploads");
+		assert.deepEqual(existsSync(uploadsDir) ? readdirSync(uploadsDir) : [], []);
+
+		// Declared length > 20 MiB for non-media throws too-large without touching disk.
+		async function* empty(): AsyncIterable<Uint8Array> {}
+		await assert.rejects(
+			() =>
+				saveUploadStream(root, "notes.txt", empty(), {
+					declaredLength: UPLOAD_MAX_BYTES + 1,
+				}),
+			(err: unknown) => err instanceof UploadError && err.problem === "too-large",
+		);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

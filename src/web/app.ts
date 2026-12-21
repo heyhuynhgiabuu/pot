@@ -13,7 +13,6 @@ import {
 } from "../core/secure-access.ts";
 import type { Subscriptions } from "../core/subscriptions.ts";
 import type { TailscaleDeps } from "../core/tailscale.ts";
-import { UPLOAD_MAX_BYTES } from "../core/uploads.ts";
 import { VOICE_MAX_BYTES, type VoiceDeps } from "../core/voice.ts";
 import type { LiveVoiceBridgeHandle, LiveVoiceDeps } from "../core/voice-live.ts";
 import { readWebSourcesMap } from "../core/web.ts";
@@ -311,6 +310,8 @@ type Route = {
 	bodyLimit?: number;
 	/** A raw (non-JSON) body of at most `limit` bytes, read by the handler through `readRaw`: no JSON type check, no JSON parse. */
 	raw?: { limit: number };
+	/** A streamed request body read directly from `req` by the handler: no JSON type check, no RAM buffering. */
+	stream?: true;
 	handler: (call: {
 		req: IncomingMessage;
 		res: ServerResponse;
@@ -754,8 +755,8 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		{
 			method: "POST",
 			pattern: new RegExp(`^/api/bots/${SLUG}/uploads$`),
-			raw: { limit: UPLOAD_MAX_BYTES },
-			handler: ({ params, url, readRaw }) => uploadApi(bot, params[0] as string, url, readRaw),
+			stream: true,
+			handler: ({ req, params, url }) => uploadApi(bot, params[0] as string, req, url),
 		},
 		{
 			method: "GET",
@@ -1697,7 +1698,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		const limit = matched.raw?.limit;
 		if (matched.method !== "GET") {
 			checkOrigin(req);
-			if (limit === undefined) {
+			if (limit === undefined && matched.stream !== true) {
 				requireJson(req);
 				body = await readJsonObject(req, matched.bodyLimit);
 			}

@@ -28,10 +28,9 @@ function visible(element: HTMLElement): boolean {
 /** Give the focus back after a dialog closes, with the fallbacks of `focusTarget`. */
 export function restoreFocus(opener: HTMLElement | undefined): void {
 	const toggle = document.querySelector<HTMLElement>(".nav-toggle");
-	const target = focusTarget(
-		Boolean(opener?.isConnected) && visible(opener as HTMLElement),
-		toggle !== null && visible(toggle),
-	);
+	const openerUsable =
+		opener !== undefined && opener !== document.body && opener.isConnected && visible(opener);
+	const target = focusTarget(openerUsable, toggle !== null && visible(toggle));
 	if (target === "opener") opener?.focus();
 	else if (target === "nav-toggle") toggle?.focus();
 	else document.querySelector<HTMLElement>(".chat-head h1")?.focus();
