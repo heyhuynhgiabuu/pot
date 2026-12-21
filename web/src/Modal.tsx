@@ -47,6 +47,8 @@ export function Modal(props: {
 	onKeyDown?: (event: KeyboardEvent<HTMLDialogElement>) => void;
 	/** The element that gets the focus back; wins over whatever had the focus when this mounted (a hand-over from another dialog). */
 	opener?: HTMLElement;
+	/** Ref checked on unmount: when true, leaves focus management to the caller (e.g. jump-to-message). */
+	skipRestoreFocus?: RefObject<boolean>;
 	/** -1 makes a click on the dialog's own box focus it (so Esc and Tab keep working there). */
 	tabIndex?: number;
 	children: ReactNode;
@@ -65,9 +67,12 @@ export function Modal(props: {
 		onKeyDown,
 		tabIndex,
 		opener: given,
+		skipRestoreFocus,
 		children,
 	} = props;
 	const dialog = useRef<HTMLDialogElement | null>(null);
+	const skipRestore = useRef(skipRestoreFocus);
+	skipRestore.current = skipRestoreFocus;
 	// Read by the listeners below, which are set up once: they must not re-run (and re-open) on every render.
 	const closing = useRef(onClose);
 	closing.current = onClose;
@@ -160,7 +165,9 @@ export function Modal(props: {
 	// The focus goes back to the opener, or — when it is gone (the narrow drawer closed under the dialog) — to the sidebar
 	// toggle or the chat's heading (dialog.ts). The browser's own focus return covers the first case only.
 	useEffect(() => {
-		return () => restoreFocus(opener.current);
+		return () => {
+			if (!skipRestore.current?.current) restoreFocus(opener.current);
+		};
 	}, []);
 
 	// A click on the dimmed page reaches the dialog (the backdrop is retargeted to it), so the pointer's POSITION decides,

@@ -328,8 +328,10 @@ test("findEntryTarget matches #entry-, merged data-entry-ids, #ask-, and #job-ca
 	// Whitespace-only edits on a settled or errored query keep the current state (never stick on "loading").
 	const { nextMessageSearchState } = await import("../../web/src/palette.ts");
 	const doneState = { status: "done" as const, query: "chot", results: [] };
+	const errState = { status: "error" as const, query: "chot" };
 	assert.equal(nextMessageSearchState(doneState, "chot", "chot ", true), doneState);
 	assert.equal(nextMessageSearchState(doneState, "chot ", "  chot", true), doneState);
+	assert.equal(nextMessageSearchState(errState, "chot", "chot ", true), errState);
 	assert.deepEqual(nextMessageSearchState(doneState, "chot", "chot gia", true), {
 		status: "loading",
 		query: "chot gia",
@@ -337,11 +339,14 @@ test("findEntryTarget matches #entry-, merged data-entry-ids, #ask-, and #job-ca
 	assert.deepEqual(nextMessageSearchState(doneState, "chot", "c", true), { status: "idle" });
 	assert.deepEqual(nextMessageSearchState(doneState, "chot", "chot", false), { status: "idle" });
 
-	// Verify wiring: effect depends on hasMessageSearch and RoomChat passes log.needsRefetch.
+	// Verify wiring: effect depends on hasMessageSearch, Modal honours skipRestoreFocus, and RoomChat passes log.needsRefetch.
 	const root = path.resolve(import.meta.dirname, "../..");
 	const paletteSrc = readFileSync(path.join(root, "web", "src", "CommandPalette.tsx"), "utf8");
 	assert.match(paletteSrc, /\[trimmedQuery, hasMessageSearch\]/);
+	assert.match(paletteSrc, /skipRestoreFocus=\{skipRestoreFocus\}/);
 	assert.match(paletteSrc, /hit\.kind === "bot" && item\.hit\.authorKind === "bot" \? null/);
+	const modalSrc = readFileSync(path.join(root, "web", "src", "Modal.tsx"), "utf8");
+	assert.match(modalSrc, /if \(!skipRestore\.current\?\.current\) restoreFocus\(opener\.current\)/);
 	const roomHookSrc = readFileSync(path.join(root, "web", "src", "useRoomOpenCard.ts"), "utf8");
 	assert.match(roomHookSrc, /needsRefetch,\s*settledNonce:/);
 	const roomChatSrc = readFileSync(path.join(root, "web", "src", "RoomChat.tsx"), "utf8");

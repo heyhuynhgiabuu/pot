@@ -74,6 +74,7 @@ export function CommandPalette(props: {
 	const [messageSearch, setMessageSearch] = useState<MessageSearchState>({ status: "idle" });
 	const field = useRef<HTMLInputElement>(null);
 	const skipRestoreFocus = useRef(false);
+	const lastQuery = useRef("");
 	const onUnauthorized = useRef(props.onUnauthorized);
 	onUnauthorized.current = props.onUnauthorized;
 	const hasMessageSearch = props.onSelectMessage !== undefined;
@@ -155,7 +156,9 @@ export function CommandPalette(props: {
 	const updateQuery = (next: string): void => {
 		setQuery(next);
 		setActive(0);
-		setMessageSearch((current) => nextMessageSearchState(current, query, next, hasMessageSearch));
+		const prev = lastQuery.current;
+		lastQuery.current = next;
+		setMessageSearch((current) => nextMessageSearchState(current, prev, next, hasMessageSearch));
 	};
 
 	const run = (item: PaletteItem | undefined): void => {
@@ -201,6 +204,8 @@ export function CommandPalette(props: {
 			label={tr("Search")}
 			className="modal palette"
 			onClose={onClose}
+			opener={opener}
+			skipRestoreFocus={skipRestoreFocus}
 			dismissOnBackdrop
 			tabIndex={-1}
 			onKeyDown={onKeyDown}

@@ -55,6 +55,7 @@ export function useRoomOpenEntry(options: {
 	loadingOlder: boolean;
 	error: string | undefined;
 	loadOlder: () => Promise<void>;
+	onBeforeLoadOlder?: () => void;
 	onPlaced: () => void;
 	onSettled?: (nonce: number) => void;
 	onNotFound?: () => void;
@@ -71,6 +72,7 @@ export function useRoomOpenEntry(options: {
 		loadingOlder,
 		error,
 		loadOlder,
+		onBeforeLoadOlder,
 		onPlaced,
 		onSettled,
 		onNotFound,
@@ -144,6 +146,7 @@ export function useRoomOpenEntry(options: {
 		} else if (step.kind === "load-older") {
 			triedLoad.current = openEntry.nonce;
 			jumpPages.current.count += 1;
+			onBeforeLoadOlder?.();
 			void loadOlder();
 		} else if (step.kind === "load-failed") {
 			opened.current = openEntry.nonce;

@@ -304,6 +304,10 @@ export function RoomChat(props: {
 		loadingOlder,
 		error,
 		loadOlder,
+		onBeforeLoadOlder: () => {
+			anchor.current = undefined;
+			shownPlace.forget();
+		},
 		onPlaced: () => {
 			stick.current = false;
 		},
