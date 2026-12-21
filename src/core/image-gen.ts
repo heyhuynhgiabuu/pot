@@ -160,7 +160,7 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 	let harness: Harness | undefined;
 	let availableCached = false;
 	type CallReservation = { runFirst: number; count: number };
-	const reservationsByConv = new Map<number, Map<string, CallReservation>>();
+	const reservationsByConv = new Map<number, Map<number, CallReservation>>();
 	const reserveLocks = new Map<number, Promise<void>>();
 
 	const countRunImagesAndPrune = async (
@@ -177,7 +177,7 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 		}
 		const runFirst = Number(first);
 		let persisted = 0;
-		const committedCallIds = new Set<string>();
+		const committedTaskIds = new Set<number>();
 		let cursor: Cursor | undefined;
 		do {
 			const page = await open.commit(
@@ -188,7 +188,7 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 				if (!ToolResultEntry.is(entry)) continue;
 				const message = entry.model?.[0];
 				if (message?.role !== "toolResult" || message.toolName !== "generate_image") continue;
-				committedCallIds.add(message.toolCallId);
+				if (entry.byTaskId !== undefined) committedTaskIds.add(Number(entry.byTaskId));
 				if (message.isError) continue;
 				const images = (message.details as { generatedImages?: unknown } | undefined)
 					?.generatedImages;
@@ -199,9 +199,9 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 		const map = reservationsByConv.get(key);
 		let reserved = 0;
 		if (map) {
-			for (const [id, entry] of map) {
-				if (entry.runFirst !== runFirst || committedCallIds.has(id)) {
-					map.delete(id);
+			for (const [taskKey, entry] of map) {
+				if (entry.runFirst !== runFirst || committedTaskIds.has(taskKey)) {
+					map.delete(taskKey);
 				} else {
 					reserved += entry.count;
 				}
@@ -233,7 +233,7 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 
 	const reserveImages = async (
 		convId: ConversationId,
-		callId: string,
+		taskId: number,
 		requested: number,
 		context: Context,
 	): Promise<{ ok: true; settle: (savedCount: number) => void } | { ok: false; error: string }> => {
@@ -250,20 +250,23 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 		await prev;
 		try {
 			const { runFirst, persisted, reserved } = await countRunImagesAndPrune(open, convId, context);
+			if (runFirst === undefined) {
+				return { ok: false, error: "Image generation requires an active turn." };
+			}
 			if (persisted + reserved + requested > IMAGE_GEN_MAX_PER_RUN) {
 				return {
 					ok: false,
 					error: `Image limit reached: at most ${IMAGE_GEN_MAX_PER_RUN} generated images per turn (${persisted} created, ${reserved} in progress).`,
 				};
 			}
-			// Keep reservations keyed by callId after execute() returns until pi-durable commits ToolResultEntry.
+			// Keep reservations keyed by taskId (unique per invocation even if a provider reuses toolCallId across rounds)
+			// until pi-durable commits ToolResultEntry with matching byTaskId.
 			let map = reservationsByConv.get(key);
 			if (!map) {
 				map = new Map();
 				reservationsByConv.set(key, map);
 			}
-			const marker = runFirst ?? -1;
-			map.set(callId, { runFirst: marker, count: requested });
+			map.set(taskId, { runFirst, count: requested });
 			let settled = false;
 			return {
 				ok: true,
@@ -272,10 +275,10 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 					settled = true;
 					const current = reservationsByConv.get(key);
 					if (!current) return;
-					if (savedCount > 0 && runFirst !== undefined) {
-						current.set(callId, { runFirst: marker, count: savedCount });
+					if (savedCount > 0) {
+						current.set(taskId, { runFirst, count: savedCount });
 					} else {
-						current.delete(callId);
+						current.delete(taskId);
 						if (current.size === 0) reservationsByConv.delete(key);
 					}
 				},
@@ -384,7 +387,12 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 			const allowed = await checkAllowed(api.conversationId, context);
 			if (!allowed.ok) return errorResult(allowed.block);
 
-			const reservation = await reserveImages(api.conversationId, api.callId, count, context);
+			const reservation = await reserveImages(
+				api.conversationId,
+				Number(api.taskId),
+				count,
+				context,
+			);
 			if (!reservation.ok) return errorResult(reservation.error);
 
 			const saved: GeneratedImage[] = [];
@@ -411,64 +419,72 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 
 				let stopError: string | undefined;
 				while (saved.length < count) {
-					if (context.abortSignal?.aborted) {
-						stopError = "Image generation was cancelled.";
-						break;
-					}
-					if (await options.usage.blocksProvider(targetProvider, api.conversationId)) {
-						await options.usage.noteLimit(api.conversationId, targetProvider).catch(() => {});
-						stopError = `Spend limit reached for ${targetProvider}; image generation was stopped.`;
-						break;
-					}
-					const callResult = await invokeImageProvider({
-						target,
-						prompt,
-						aspectRatio: args.aspect_ratio,
-						inputImages,
-						models: options.models,
-						fetchImpl,
-						timeoutMs,
-						signal: context.abortSignal,
-					});
-					const hasUsage =
-						callResult.ok ||
-						(callResult.inputTokens ?? 0) > 0 ||
-						(callResult.outputTokens ?? 0) > 0 ||
-						(callResult.cost ?? 0) > 0;
-					if (hasUsage) {
-						await options.usage
-							.recordImage({
-								conversationId: api.conversationId,
-								provider: targetProvider,
-								model: targetModelId,
-								input: callResult.inputTokens,
-								output: callResult.outputTokens,
-								cost: callResult.cost,
-							})
-							.catch(() => {});
-					}
-					if (!callResult.ok) {
-						stopError = callResult.error;
-						break;
-					}
-					if (callResult.images.length === 0) {
-						stopError = "The image provider returned no images.";
-						break;
-					}
-					for (const image of callResult.images) {
-						if (saved.length >= count) break;
-						const written = await saveGeneratedImage(workspace, image.data, saved.length + 1, {
-							now,
-							rand,
-							afterOpen: options.afterOpen,
-						});
-						if (!written.ok) {
-							stopError = written.error;
+					try {
+						if (context.abortSignal?.aborted) {
+							stopError = "Image generation was cancelled.";
 							break;
 						}
-						saved.push(written.image);
+						if (await options.usage.blocksProvider(targetProvider, api.conversationId)) {
+							await options.usage.noteLimit(api.conversationId, targetProvider).catch(() => {});
+							stopError = `Spend limit reached for ${targetProvider}; image generation was stopped.`;
+							break;
+						}
+						const callResult = await invokeImageProvider({
+							target,
+							prompt,
+							aspectRatio: args.aspect_ratio,
+							inputImages,
+							models: options.models,
+							fetchImpl,
+							timeoutMs,
+							signal: context.abortSignal,
+						});
+						const hasUsage =
+							callResult.ok ||
+							(callResult.inputTokens ?? 0) > 0 ||
+							(callResult.outputTokens ?? 0) > 0 ||
+							(callResult.cost ?? 0) > 0;
+						if (hasUsage) {
+							await options.usage
+								.recordImage({
+									conversationId: api.conversationId,
+									provider: targetProvider,
+									model: targetModelId,
+									input: callResult.inputTokens,
+									output: callResult.outputTokens,
+									cost: callResult.cost,
+								})
+								.catch(() => {});
+						}
+						if (!callResult.ok) {
+							stopError = callResult.error;
+							break;
+						}
+						if (callResult.images.length === 0) {
+							stopError = "The image provider returned no images.";
+							break;
+						}
+						for (const image of callResult.images) {
+							if (saved.length >= count) break;
+							const written = await saveGeneratedImage(workspace, image.data, saved.length + 1, {
+								now,
+								rand,
+								afterOpen: options.afterOpen,
+							});
+							if (!written.ok) {
+								stopError = written.error;
+								break;
+							}
+							saved.push(written.image);
+						}
+						if (stopError) break;
+					} catch (error) {
+						stopError = redactSecrets(
+							error instanceof Error ? error.message : String(error),
+							undefined,
+						);
+						break;
 					}
-					if (stopError) break;
 				}
 
 				if (saved.length === 0) {
@@ -855,7 +871,7 @@ async function callGoogleImage(args: {
 		};
 	}
 	const auth = await args.models.getAuth("google").catch(() => undefined);
-	const apiKey = auth?.auth.apiKey;
+	const apiKey = auth?.source === "OAuth" ? undefined : auth?.auth.apiKey;
 	if (!apiKey) {
 		return {
 			ok: false,
@@ -990,7 +1006,7 @@ async function callOpenAiImage(args: {
 		};
 	}
 	const auth = await args.models.getAuth("openai").catch(() => undefined);
-	const apiKey = auth?.auth.apiKey;
+	const apiKey = auth?.source === "OAuth" ? undefined : auth?.auth.apiKey;
 	if (!apiKey) {
 		return {
 			ok: false,

@@ -919,6 +919,28 @@ test("enforces reservation across execute/commit gap, mid-loop OAuth switch, non
 			assert.equal(threeResults.filter((r) => !r.message?.isError).length, 2);
 			assert.equal(threeResults.filter((r) => r.message?.isError).length, 1);
 
+			// Reused toolCallId across rounds in the same run must NOT evict a live reservation (1 + 2 + 2 capped at 4).
+			calls = 0;
+			faux.setResponses([
+				fauxAssistantMessage(
+					[fauxToolCall("generate_image", { prompt: "round 1", count: 1 }, { id: "call_1" })],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage(
+					[
+						fauxToolCall("generate_image", { prompt: "round 2 a", count: 2 }, { id: "call_1" }),
+						fauxToolCall("generate_image", { prompt: "round 2 b", count: 2 }, { id: "call_2" }),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("Done."),
+			]);
+			assert.equal((await ask(bot.root, "reused id", "gap:reuse")).status, "done");
+			assert.equal(calls, 3);
+			const reuseResults = (await toolResults(bot.root)).slice(0, 3);
+			assert.equal(reuseResults.filter((r) => !r.message?.isError).length, 2);
+			assert.equal(reuseResults.filter((r) => r.message?.isError).length, 1);
+
 			// Non-user entry kind is rejected by checkAllowed (fail-closed).
 			calls = 0;
 			faux.setResponses([
