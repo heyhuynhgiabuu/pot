@@ -2,8 +2,10 @@
 // that keeps the list true. The server lists (GET /api/bots/:slug/library) and serves (…/library/file?path=…); the page only
 // asks, ~10 s apart, while the pane is open, the Library tab is active and the tab is visible. No React: the clock, the
 // visibility and the request are injected so a test drives them (same shape as computer.ts).
-import { playableMediaKind } from "../../src/shared/media-limits.ts";
+import { LIBRARY_DOC_MAX_BYTES, playableMediaKind } from "../../src/shared/media-limits.ts";
 import { UnauthorizedError } from "./api.ts";
+
+export { LIBRARY_DOC_MAX_BYTES };
 
 /**
  * One file of the library: `path` is relative to the workspace and "/"-separated, `mtime` the server's modification time —
@@ -23,9 +25,6 @@ export const LIBRARY_HOVER_MS = 300;
 
 /** The server's cap on the list (what "Newest 500 shown" says). */
 export const LIBRARY_CAP = 500;
-
-/** Maximum raw byte size previewed inside `LibraryDocModal` (512 KB). */
-export const LIBRARY_DOC_MAX_BYTES = 512 * 1024;
 
 export type LibraryDocKind = "markdown" | "csv" | "tsv";
 

@@ -595,6 +595,14 @@ export function Workspace(props: {
 								setAttachedFiles((previous) => ({ items: [file], n: (previous?.n ?? 0) + 1 }));
 								if (closePane) onInfo(false, false);
 							}}
+							onSendComments={
+								bot.model !== null
+									? async (text, requestId) => {
+											await api.send(bot.slug, text, requestId, "messages");
+											onClearHiddenStatus?.();
+										}
+									: undefined
+							}
 							onUnauthorized={onUnauthorized}
 							onAvatar={(avatar) => props.onAvatar(bot, avatar)}
 							onUpload={(image) => props.onUpload(bot, image)}

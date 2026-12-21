@@ -346,6 +346,8 @@ export function LibraryPanel(props: {
 	onPin?: (path: string, pinned: boolean) => void;
 	/** Attach an existing workspace file directly to the chat composer (0 re-upload). */
 	onAttachFile?: (file: AttachmentDto) => void;
+	/** Send framed Markdown review comments straight to the bot's chat without replacing the composer draft. */
+	onSendComments?: (text: string, requestId: string) => Promise<void>;
 	/** Close the narrow overlay pane without moving focus when opening the image lightbox in the chat column. */
 	onDismissOverlay?: () => void;
 	/** Refresh the Library list after a workspace file deletion. */
@@ -672,9 +674,13 @@ export function LibraryPanel(props: {
 			<Suspense fallback={null}>
 				{previewFile ? (
 					<LibraryDocModal
+						key={previewFile.path}
 						slug={slug}
 						file={previewFile}
 						onClose={() => setPreviewFile(undefined)}
+						onSaved={props.onRefresh}
+						onSendComments={props.onSendComments}
+						onDismissOverlay={props.onDismissOverlay}
 						onAttach={
 							props.onAttachFile && previewFile.size <= MAX_ATTACHMENT_BYTES
 								? () =>
@@ -719,6 +725,8 @@ export function BotInfoPane(props: {
 	onCompose: (text: string, closePane: boolean) => void;
 	/** Attach an existing Library file to the chat composer and focus it; `closePane` when the pane covers the chat. */
 	onAttachFile?: (file: AttachmentDto, closePane: boolean) => void;
+	/** Send framed Markdown review comments directly to this bot's chat. */
+	onSendComments?: (text: string, requestId: string) => Promise<void>;
 	onUnauthorized: () => void;
 	/** A plain sentence for the app's notice: a refused avatar change that finishes after this pane is gone (another bot was opened, or the pane closed). */
 	onProblem: (message: string) => void;
@@ -851,6 +859,7 @@ export function BotInfoPane(props: {
 							? (file) => props.onAttachFile?.(file, !wide)
 							: undefined
 					}
+					onSendComments={bot.model !== null ? props.onSendComments : undefined}
 					onRefresh={library.refresh}
 					onDismissOverlay={wide ? undefined : props.onDismissOverlay}
 					onUnauthorized={props.onUnauthorized}
