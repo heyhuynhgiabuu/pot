@@ -1,6 +1,6 @@
 # Remote Access via Personal VPS (`Caddy` + `frp` TLS/mTLS)
 
-Use this setup to reach Pot running on your home Apple Silicon Mac (`127.0.0.1:8787`, hardware `krun` micro-VMs) from company browsers or phones over plain HTTPS port `443` — with no Tailscale, no VPN client on company devices, no third-party TLS termination, and full `100 MiB` media uploads.
+Use this setup to reach Pot running on your home Apple Silicon Mac (`127.0.0.1:8787`, hardware `krun` micro-VMs) from company browsers or phones over plain HTTPS port `443` — with no Tailscale, no VPN client on company devices, no third-party TLS termination, and up to `100 MiB` media uploads (bounded by your home link).
 
 Your VPS stays 100% stateless: all conversations, SQLite state, Vault secrets, workspaces, and VMs stay on your home Mac.
 
@@ -37,6 +37,8 @@ allowPorts = [{ single = 8787 }]
 auth.method = "token"
 auth.token = "<generate-32-random-bytes-hex>"
 
+# Disable mux so a slow upload cannot stall the single session and trigger 502 on all requests (must match frpc).
+transport.tcpMux = false
 transport.tls.force = true
 transport.tls.certFile = "/etc/frp/certs/server.crt"
 transport.tls.keyFile = "/etc/frp/certs/server.key"
@@ -52,6 +54,9 @@ serverPort = 7000
 auth.method = "token"
 auth.token = "<same-32-random-bytes-hex>"
 
+# Must match frps (otherwise frpc cannot log in); keep 5 pre-opened connections so uploads do not block other requests.
+transport.tcpMux = false
+transport.poolCount = 5
 transport.tls.enable = true
 transport.tls.disableCustomTLSFirstByte = true
 transport.tls.certFile = "/Users/<you>/.config/frp/certs/client.crt"
@@ -66,7 +71,7 @@ localPort = 8787
 remotePort = 8787
 ```
 
-Verify the exact TOML key names against your installed `frp` version (`frps -v` / `frpc -v`).
+`transport.tcpMux = false` must match on both `frps` and `frpc`, otherwise `frpc` cannot log in. With `tcpMux = true`, a multi-megabyte upload over a slow home downlink fills the single multiplexed connection and closes the whole session with `502` on every request; `transport.poolCount = 5` matches `frps`'s default `transport.maxPoolCount = 5`. These TOML keys were checked against `frp` `v0.72.1`; still verify them against your installed `frp` version (`frps -v` / `frpc -v`).
 
 ---
 
@@ -100,6 +105,7 @@ pot.example.com {
 					delete token
 				}
 				request>headers>Referer delete
+				request>headers>Cookie delete
 			}
 		}
 	}
@@ -115,7 +121,7 @@ Ensure `/var/log/caddy` is restricted to the Caddy user (`0750`) and log files a
 
 ### Verify Log Redaction & Rate Limiting Before Sharing the URL
 
-1. **Canary test:** run `curl -sS "https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" >/dev/null` and `curl -sS -H "Referer: https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" "https://pot.example.com/icon-192.png" >/dev/null`, then confirm `grep CANARY_DO_NOT_LOG /var/log/caddy/pot.log` returns zero matches (and that Pot logs do not contain it either). Verify once from a real browser hitting `/signin?token=CANARY_DO_NOT_LOG` so favicon fetches are covered too.
+1. **Canary test:** run `curl -sS "https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" >/dev/null` and `curl -sS -H "Referer: https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" "https://pot.example.com/icon-192.png" >/dev/null`, then confirm `grep CANARY_DO_NOT_LOG /var/log/caddy/pot.log` returns zero matches (and that Pot logs do not contain it either). Verify once from a real browser hitting `/signin?token=CANARY_DO_NOT_LOG` so favicon fetches are covered too, and confirm session cookies (`pibot_session`) never appear in `/var/log/caddy/pot.log`.
 2. **Per-IP rate-limit test:** from two separate networks (e.g. Wi-Fi and mobile data), exhaust `/signin` on IP A until you receive `429 Too Many Requests` with `Retry-After`, then confirm IP B still receives `401` (not `429`).
 3. **Upload & stream check:** verify SSE live updates arrive immediately, Live Voice WebSocket connects (`/api/voice/live/ws`), and a > 20 MiB MP4 upload succeeds with `201`.
 
@@ -127,7 +133,7 @@ Ensure `/var/log/caddy` is restricted to the Caddy user (`0750`) and log files a
 
 On Oracle Cloud Linux instances, traffic must be allowed in **both** places:
 
-1. **OCI VCN Security List (or NSG):** allow ingress TCP `443` (Caddy), TCP `80` (ACME HTTP-01 unless using DNS-01), and TCP `7000` (`frps`, optionally restricted to your home IP range if static). Keep TCP `8787` closed externally.
+1. **OCI VCN Security List (or NSG):** allow ingress TCP `443` (Caddy), TCP `80` (ACME HTTP-01 unless using DNS-01), and TCP `7000` (`frps`, optionally restricted to your home IP range if static). Keep TCP `8787` closed externally. Allowing `80`/`443` in `ufw` alone is not enough — in practice, the VCN Security List is the first blocker on new Oracle Cloud instances.
 2. **VM OS firewall (`iptables` / `nftables` / `ufw`):** mirror the exact same rules (`443`, `80`, `7000`), keeping SSH (`22`) open so you do not lock yourself out. Confirm `127.0.0.1:8787` is never exposed publicly (`ss -lntp`).
 
 ---
@@ -138,7 +144,7 @@ On Oracle Cloud Linux instances, traffic must be allowed in **both** places:
    ```sh
    sudo pmset -c sleep 0 disksleep 0 autorestart 1
    ```
-   > If FileVault is enabled, a hard power outage stops at the pre-boot unlock screen. For planned reboots, use `sudo fdesetup authrestart`.
+   > `-c` applies **only on AC power**. A MacBook on battery idle-sleeps (for example after 1 minute) and takes the `frpc` tunnel down, so laptops must stay on AC power with the lid open. `autorestart` is supported on Mac desktops (e.g. Mac mini), but did not appear in `pmset -g custom` on a tested Apple Silicon MacBook (`MacBookPro18,1`) — treat it as unsupported where `pmset -g custom` omits it. If FileVault is enabled, a hard power outage stops at the pre-boot unlock screen. For planned reboots, use `sudo fdesetup authrestart`.
 
 2. **Run `frpc` as a LaunchAgent (`~/Library/LaunchAgents/com.pot.frpc.plist`)** with `RunAtLoad = true` and `KeepAlive = true` pointing to `~/.config/frp/frpc.toml`.
 
@@ -152,12 +158,12 @@ On Oracle Cloud Linux instances, traffic must be allowed in **both** places:
 
 4. **Sign in other devices without Tailscale:** open Pot on any signed-in device, go to **Settings › General › Account › Sign in another device**, and click **Show QR code** (or **Copy token** for an installed iPhone Home Screen PWA, whose cookie store is separate from Safari). Re-add the iPhone Home Screen PWA on `https://pot.example.com` so Web Push binds to the new origin.
 
-5. **Add a passkey on `https://pot.example.com`:** once signed in on your new HTTPS domain, go to **Settings › General › Account › Passkeys** and click **Add passkey**. Passkeys omit any platform-only restriction, so you can register your iPhone / Touch ID and later sign in from a company Chrome browser via cross-device QR (no personal iCloud account required on the company Mac). Passkeys are bound per domain (a passkey created on `localhost` will not sign in on `https://pot.example.com`).
+5. **Add a passkey on `https://pot.example.com`:** once signed in on your new HTTPS domain, go to **Settings › General › Account › Passkeys** and click **Add passkey**. Passkeys omit any platform-only restriction, so you can register your iPhone / Touch ID and later sign in from a company Chrome browser via cross-device QR (no personal iCloud account required on the company Mac). Passkeys are bound per domain (a passkey created on `localhost` will not sign in on `https://pot.example.com`). If the Bitwarden browser extension is installed, Chrome's **Add passkey** is intercepted by Bitwarden instead of Touch ID; to create an iCloud Keychain / Face ID passkey, add it from iPhone Safari or turn off Bitwarden's **Ask to save and use passkeys**.
 
 ---
 
 ## 5. Known Limits & Maintenance
 
-- **Slow mobile 100 MiB uploads:** Node.js's default `http.Server.requestTimeout` is `300s` (5 minutes). Uploading near `100 MiB` on a slow ~2 Mbps uplink can hit that timeout (~400s).
+- **Measure your home link first (upload ceiling):** upload size is bounded by VPS→home downlink throughput and Node.js's default `300s` `http.Server.requestTimeout`, not by Caddy's `max_size 100MiB`. At `~1.2 Mbit/s` home downlink, `300s` allows roughly `~40 MB` per upload, so `100 MiB` is not reachable on slow home links. Measure VPS→home throughput before expecting large uploads (for example, `scp` a `20 MiB` file from the VPS to your home Mac).
 - **OCI Always Free idle reclaim:** Free-tier instances not upgraded to Pay-As-You-Go may be reclaimed when idle; keep regular backups of your home Mac (`pibot.sqlite` stays on your Mac, not on the VPS).
 - **Rotate secrets periodically:** rotate the `frp` token and mTLS client cert if your home Mac or VPS is replaced.
