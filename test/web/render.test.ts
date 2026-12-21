@@ -11,8 +11,8 @@ import { build } from "esbuild";
 const root = path.resolve(import.meta.dirname, "../..");
 
 test("job wake uses the unbordered ask provenance row, never a card or user bubble", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("job-wake");
+	await withSsr(async (ssr) => {
+		const html = await ssr.renderTimeline("job-wake");
 		assert.match(html, /<div class="bubble-row ask"><div class="bubble-label">/);
 		assert.match(html, /Job.*finished/);
 		assert.doesNotMatch(html, /ask-reply-card/);
@@ -21,8 +21,8 @@ test("job wake uses the unbordered ask provenance row, never a card or user bubb
 });
 
 test("an ask reply renders a closed disclosure with escaped text and a link to its question", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("ask-reply").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("ask-reply")).replaceAll("<!-- -->", "");
 		assert.match(html, /<details class="ask-reply-card"><summary>/);
 		assert.match(html, /Answer from scout/);
 		assert.match(html, /href="#\/open\/scout\/12">View question<\/a>/);
@@ -47,9 +47,14 @@ test("an approval-only app turn keeps Show steps in the single top fold with no 
 
 const entry = `
 import { renderToString as renderRaw } from "react-dom/server";
+import { prerender } from "react-dom/static";
 import { PrimaryContext as PrimaryAvatarContext } from "./web/src/icons.tsx";
 // The app provides the primary's slug to every avatar; these renders stand in for it ("pi" holds the role in the fixtures).
 const renderToString = (element) => renderRaw(createElement(PrimaryAvatarContext.Provider, { value: "pi" }, element));
+const renderAsync = async (element) => {
+	const { prelude } = await prerender(createElement(PrimaryAvatarContext.Provider, { value: "pi" }, element));
+	return await new Response(prelude).text();
+};
 import { createElement } from "react";
 import { App, SignedOut, Workspace } from "./web/src/App.tsx";
 import { Chat } from "./web/src/Chat.tsx";
@@ -104,7 +109,7 @@ export function renderSites() {
 		render({ hosts: [], hostsSource: "bot" }),
 	];
 }
-export function renderMarkdownChat() {
+export async function renderMarkdownChat() {
 	const chat = {
 		...emptyChat(),
 		loaded: true,
@@ -116,7 +121,7 @@ export function renderMarkdownChat() {
 		live: { busy: true, partial: "typing **unclosed and \`tick and [link](https://a.test", tools: [] },
 	};
 	const handle = { chat, status: "live", error: undefined, loadingOlder: false, loadOlder: async () => {} };
-	return renderToString(createElement(Chat, { bot: PI, handle, onUnauthorized: () => {}, onOpenSites: () => {} }));
+	return renderAsync(createElement(Chat, { bot: PI, handle, onUnauthorized: () => {}, onOpenSites: () => {} }));
 }
 const timelineEntries = [
 	{ id: 1, kind: "user", text: "Please check the site", at: 1000 },
@@ -133,7 +138,7 @@ const timelineEntries = [
 	{ id: 8, kind: "assistant", text: "Sure.", at: 41000, toolCalls: [] },
 ];
 /** A chat with finished turns (and, for "running", an open one asking scout). */
-export function renderTimeline(variant) {
+export async function renderTimeline(variant) {
 	let entries = timelineEntries;
 	let live = { busy: false, tools: [] };
 	if (variant.startsWith("job-")) entries = [{id: 99, kind: "job-result", title: "Routine: " + evil, status: variant.slice(4), summary: "**plain**\\n" + evil}];
@@ -209,7 +214,7 @@ export function renderTimeline(variant) {
 	if (variant === "empty" || variant === "loading") entries = [];
 	const chat = { ...emptyChat(), loaded: variant !== "loading", entries, live };
 	const handle = { chat, status: "live", error: undefined, loadingOlder: false, loadOlder: async () => {} };
-	return renderToString(createElement(Chat, { bot: PI, handle, onUnauthorized: () => {}, onOpenSites: () => {} }));
+	return renderAsync(createElement(Chat, { bot: PI, handle, onUnauthorized: () => {}, onOpenSites: () => {} }));
 }
 export function renderWorkspaceAskCancelled() {
 	const scout = { ...PI, slug: "travel-planner", name: "Scout", primary: false };
@@ -428,7 +433,7 @@ export function renderPanels() {
 	return renderToString(createElement(MemorySection, { slug: "pi", botName: "Pi", onUnauthorized: noop })) +
 		renderToString(createElement(UsageSection, { slug: "pi", botName: "Pi", onUnauthorized: noop }));
 }
-export function renderChat() {
+export async function renderChat() {
 	const chat = {
 		...emptyChat(),
 		loaded: true,
@@ -450,7 +455,7 @@ export function renderChat() {
 		},
 	};
 	const handle = { chat, status: "open", error: evil, loadingOlder: false, loadOlder: async () => {} };
-	return renderToString(createElement(Chat, { bot: PI, handle, onUnauthorized: () => {}, onOpenSites: () => {} }));
+	return renderAsync(createElement(Chat, { bot: PI, handle, onUnauthorized: () => {}, onOpenSites: () => {} }));
 }
 export function renderInbox() {
 	const noop = () => {};
@@ -583,7 +588,7 @@ type Ssr = {
 	renderWorkspaceAskCancelled(): string;
 	renderApp(): string;
 	renderPanels(): string;
-	renderChat(): string;
+	renderChat(): Promise<string>;
 	renderInbox(): string;
 	renderSignedOut(loggedOut: boolean, notice?: string): string;
 	renderUndoToasts(): string;
@@ -605,7 +610,7 @@ type Ssr = {
 	renderNeedsYouCardJob(): string;
 	renderNeedsYouCardJobApproval(): string;
 	renderNeedsYouCardSnoozed(): string;
-	renderMarkdownChat(): string;
+	renderMarkdownChat(): Promise<string>;
 	renderTurn(options: { latest: boolean; reason: string; detail?: string }): string;
 	renderLiveToolFailure(expanded: boolean): string;
 	renderTimeline(
@@ -631,7 +636,7 @@ type Ssr = {
 			| "job-failed"
 			| "job-cancelled"
 			| "job-wake",
-	): string;
+	): Promise<string>;
 	renderSites(): string[];
 	renderBotPageOf(bot: { slug: string; name: string }, busy: boolean): string;
 	renderDeleteDialog(name: string, busy: boolean, error?: string): string;
@@ -643,8 +648,8 @@ for (const [variant, status] of [
 	["job-cancelled", "Cancelled"],
 ] as const)
 	test(`chat renders ${variant} summary with safe Markdown and escapes hostile HTML`, async () => {
-		await withSsr((ssr) => {
-			const html = ssr.renderTimeline(variant).replaceAll("<!-- -->", "");
+		await withSsr(async (ssr) => {
+			const html = (await ssr.renderTimeline(variant)).replaceAll("<!-- -->", "");
 			assert.match(html, /class="job-card"/);
 			assert.ok(html.includes(status.replaceAll("'", "&#x27;")));
 			assert.match(html, /Routine:/);
@@ -654,7 +659,7 @@ for (const [variant, status] of [
 		});
 	});
 
-async function withSsr(use: (ssr: Ssr) => void): Promise<void> {
+async function withSsr(use: (ssr: Ssr) => void | Promise<void>): Promise<void> {
 	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-ssr-"));
 	try {
 		const outfile = path.join(dir, "ssr.cjs");
@@ -667,14 +672,14 @@ async function withSsr(use: (ssr: Ssr) => void): Promise<void> {
 			outfile,
 			logLevel: "silent",
 		});
-		use(createRequire(import.meta.url)(outfile));
+		await use(createRequire(import.meta.url)(outfile));
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
 
 test("chat missed-run times use the owner's timezone even when the browser uses UTC", async () => {
-	await withSsr((ssr) => {
+	await withSsr(async (ssr) => {
 		const previous = process.env.TZ;
 		process.env.TZ = "UTC";
 		try {
@@ -682,7 +687,7 @@ test("chat missed-run times use the owner's timezone even when the browser uses 
 			const browser = new Date(10000).toLocaleString();
 			assert.notEqual(expected, browser);
 			for (const variant of ["missed", "missed-handled"] as const) {
-				const html = ssr.renderTimeline(variant).replaceAll("<!-- -->", "");
+				const html = (await ssr.renderTimeline(variant)).replaceAll("<!-- -->", "");
 				assert.ok(html.includes(expected), html);
 				assert.ok(!html.includes(browser), html);
 			}
@@ -694,23 +699,23 @@ test("chat missed-run times use the owner's timezone even when the browser uses 
 });
 
 test("chat shows safe background starts and current missed-run controls, retaining handled notices", async () => {
-	await withSsr((ssr) => {
-		assert.match(ssr.renderTimeline("job-started"), /data-status="queued">Queued/);
-		const html = ssr.renderTimeline("missed");
+	await withSsr(async (ssr) => {
+		assert.match(await ssr.renderTimeline("job-started"), /data-status="queued">Queued/);
+		const html = await ssr.renderTimeline("missed");
 		assert.match(html, /aria-label="Missed routine run"/);
 		assert.match(html, />Run now</);
 		assert.match(html, />Skip</);
 		assert.match(html, /&lt;script&gt;/);
 		assert.doesNotMatch(html, /<script>/);
-		const handled = ssr.renderTimeline("missed-handled");
+		const handled = await ssr.renderTimeline("missed-handled");
 		assert.match(handled, /Handled/);
 		assert.doesNotMatch(handled, />Run now<|>Skip</);
 	});
 });
 
 test("a failed unanswered chat still shows its failure and Try again after a passive job result", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("failed-with-job").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("failed-with-job")).replaceAll("<!-- -->", "");
 		assert.match(html, /The AI service is busy right now\. Try again in a moment\./);
 		assert.match(html, /Try again/);
 		assert.match(html, /Daily check/);
@@ -718,12 +723,12 @@ test("a failed unanswered chat still shows its failure and Try again after a pas
 });
 
 test("SSR smoke: App, Chat (every entry kind + live state), the sections of a bot's page and its Settings page render; hostile text is escaped", async () => {
-	await withSsr((ssr) => {
+	await withSsr(async (ssr) => {
 		assert.ok(ssr.renderApp().length > 0);
 		assert.ok(ssr.renderPanels().length > 0);
 		assert.ok(ssr.renderBotPageOf({ slug: "scout", name: "Scout" }, false).length > 0);
 
-		const html: string = ssr.renderChat().replaceAll("<!-- -->", "");
+		const html: string = (await ssr.renderChat()).replaceAll("<!-- -->", "");
 		assert.doesNotMatch(html, /<script>alert/, "no raw script tag from data");
 		assert.doesNotMatch(html, /<img src=x/, "no raw img tag from the live partial");
 		assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
@@ -734,8 +739,8 @@ test("SSR smoke: App, Chat (every entry kind + live state), the sections of a bo
 });
 
 test("SSR markdown: assistant text renders strong/code/lists/quote/pre and safe links; no javascript: href, no raw HTML", async () => {
-	await withSsr((ssr) => {
-		const html: string = ssr.renderMarkdownChat().replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html: string = (await ssr.renderMarkdownChat()).replaceAll("<!-- -->", "");
 		assert.match(html, /<strong>strong<\/strong>/);
 		assert.match(html, /<em>emphasis<\/em>/);
 		assert.match(html, /<code>code<\/code>/);
@@ -850,8 +855,8 @@ test("SSR websites section: chips (removable only on the bot's own list), defaul
 });
 
 test("SSR timeline (Simple): a finished turn folds to one summary + duration header (trailing chevron), then the answer with no duplicate footer; no raw tool names or JSON", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("finished").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("finished")).replaceAll("<!-- -->", "");
 		assert.match(
 			html,
 			/<button type="button" class="fold" aria-expanded="false"><span class="fold-label">Looked at 2 files and 1 step didn&#x27;t work<\/span><span class="fold-meta">· 32s<\/span><span class="fold-chevron" aria-hidden="true"><svg/,
@@ -898,8 +903,8 @@ test("SSR timeline (Simple): a finished turn folds to one summary + duration hea
 });
 
 test("SSR timeline: with no step running yet, the one working line shows the 24px live avatar and says 'Thinking…'", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("thinking").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("thinking")).replaceAll("<!-- -->", "");
 		assert.match(
 			html,
 			/<div class="status-row"><span class="avatar s24 (?:blob-avatar|av-\d+)"[^>]*data-state="thinking"[^>]*>.*<span class="live-status-label shimmer">Thinking…<\/span>/,
@@ -911,8 +916,8 @@ test("SSR timeline: with no step running yet, the one working line shows the 24p
 });
 
 test("SSR timeline: the running turn opens its live steps, shows the ack as prose, one working line with the 24px avatar and elapsed time — no typing row, no 1:1 busy hint, no header words", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("running").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("running")).replaceAll("<!-- -->", "");
 		assert.match(html, /<section class="turn open">/);
 		assert.match(
 			html,
@@ -958,7 +963,7 @@ test("SSR timeline: the running turn opens its live steps, shows the ack as pros
 			"the header carries no working phrase (owner decision 2026-11-22)",
 		);
 		assert.doesNotMatch(html, />Queue<|>Steer<|>Abort</);
-		const idle = ssr.renderTimeline("finished");
+		const idle = await ssr.renderTimeline("finished");
 		assert.doesNotMatch(idle, /busy-hint|helper-pill|round stop/);
 		assert.match(idle, /placeholder="Message Pi"/);
 		assert.match(idle, /<button type="button" class="round send" disabled="">/);
@@ -967,8 +972,8 @@ test("SSR timeline: the running turn opens its live steps, shows the ack as pros
 });
 
 test("SSR timeline: a turn that failed shows a plain message, offers Try again, and never renders technical details", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("failed").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("failed")).replaceAll("<!-- -->", "");
 		assert.match(
 			html,
 			/<div class="alert"><span class="alert-icon">.*<p>The AI service is busy right now\. Try again in a moment\.<\/p>/,
@@ -994,16 +999,16 @@ test("SSR timeline: a turn that failed shows a plain message, offers Try again, 
 });
 
 test("SSR timeline: a turn the user stopped says 'Stopped.' — no failure text, no Try again", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("stopped").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("stopped")).replaceAll("<!-- -->", "");
 		assert.match(html, />Stopped\.<\/p>/);
 		assert.doesNotMatch(html, /Something went wrong|Try again|aborted/);
 	});
 });
 
 test("SSR timeline: a stopped turn keeps 'Stopped.' under its cut-off answer after a later message was sent and answered (Devin QA 2026-11-23)", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("stopped-then-answered").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("stopped-then-answered")).replaceAll("<!-- -->", "");
 		assert.equal(html.match(/>Stopped\.<\/p>/g)?.length, 1, "exactly one Stopped. line");
 		assert.match(
 			html,
@@ -1015,8 +1020,8 @@ test("SSR timeline: a stopped turn keeps 'Stopped.' under its cut-off answer aft
 });
 
 test("SSR timeline: an ask-cancelled entry renders one quiet notice line under its turn and escapes text", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("ask-cancelled").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("ask-cancelled")).replaceAll("<!-- -->", "");
 		assert.match(
 			html,
 			/Asked scout\.[\s\S]*?<div class="notice">Stopped asking scout\.<\/div>[\s\S]*?Next/,
@@ -1034,8 +1039,8 @@ test("SSR Workspace (App.tsx -> Chat): ask-cancelled notice shows the bot displa
 });
 
 test("SSR timeline: an older failed turn followed by an answered turn renders the bare muted line and no alert or Details", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("failed-then-answered").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("failed-then-answered")).replaceAll("<!-- -->", "");
 		assert.match(html, /<p class="muted stopped">Couldn&#x27;t answer this one\.<\/p>/);
 		assert.doesNotMatch(html, />Details<\/button>/);
 		assert.match(html, /Here is the answer\./);
@@ -1077,15 +1082,15 @@ test("SSR bot page: no technical-details switch anywhere in the bot page or chat
 });
 
 test("SSR timeline: live steps stay plain inert rows and the same turn returns to the collapsed default once finished", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("running").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("running")).replaceAll("<!-- -->", "");
 		assert.match(html, /<span class="fold-label">Hide steps<\/span>/);
 		assert.match(html, /<div class="step-line"><span class="step-ico">/);
 		assert.doesNotMatch(
 			html,
 			/step-toggle|class="step-details"|class="raw-name"|class="call"|>Arguments<|>Output</,
 		);
-		const finished = ssr.renderTimeline("just-finished").replaceAll("<!-- -->", "");
+		const finished = (await ssr.renderTimeline("just-finished")).replaceAll("<!-- -->", "");
 		assert.match(finished, /aria-expanded="false"><span class="fold-label">Asked scout<\/span>/);
 		assert.match(finished, /I heard back\./);
 		assert.doesNotMatch(finished, /class="step-line"|class="turn open"/);
@@ -1191,8 +1196,8 @@ test("delete bot dialog: focus starts on Cancel, Esc cancels through the native 
 });
 
 test("SSR reply render: a sent quote shows as a chip above the user's bubble, and the bubble holds only the new words", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderTimeline("quoted").replaceAll("<!-- -->", "");
+	await withSsr(async (ssr) => {
+		const html = (await ssr.renderTimeline("quoted")).replaceAll("<!-- -->", "");
 		assert.match(html, /<div class="quote-chip">Bây giờ là 8:15 sáng\.<\/div>/);
 		assert.match(html, /<div class="bubble user">còn giờ\?<\/div>/);
 		assert.doesNotMatch(html, /bubble user">&gt; /);

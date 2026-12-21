@@ -644,3 +644,194 @@ export function check() {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("TimelineCardBoundary clears per-entry error on resetKey, retryGen, and failed unmount; lazyScreen resets only after failure", async () => {
+	const { pathToFileURL } = await import("node:url");
+	const root = path.resolve(".");
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-card-boundary-"));
+	try {
+		const entry = path.join(dir, "entry.tsx");
+		writeFileSync(
+			entry,
+			`
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TimelineCardBoundary } from ${JSON.stringify(path.join(root, "web/src/Chat.tsx"))};
+import { lazyScreen } from ${JSON.stringify(path.join(root, "web/src/LazyBoundary.tsx"))};
+export async function check() {
+	const err = new Error("chunk failed");
+	const failedState = TimelineCardBoundary.getDerivedStateFromError(err);
+	const calls: string[] = [];
+	const instance = new TimelineCardBoundary({
+		resetKey: "pi",
+		retryGen: 0,
+		onReset: () => calls.push("reset"),
+		onClearError: () => calls.push("clear"),
+		children: createElement("div", null, "ok"),
+	});
+	instance.setState = (next) => calls.push("setState:" + JSON.stringify(next));
+	instance.state = { error: err };
+	const html = renderToStaticMarkup(instance.render() as React.ReactElement);
+
+	// Same props -> no-op.
+	instance.componentDidUpdate(
+		{ resetKey: "pi", retryGen: 0, onReset: () => {}, children: null },
+		{ error: err },
+	);
+	const afterSame = [...calls];
+
+	// Sibling retryGen bump clears local error state without double-calling onReset().
+	calls.length = 0;
+	instance.props = { ...instance.props, retryGen: 1 };
+	instance.componentDidUpdate(
+		{ resetKey: "pi", retryGen: 0, onReset: () => {}, children: null },
+		{ error: err },
+	);
+	const afterRetryGen = [...calls];
+
+	// resetKey change resets lazyScreen and clears error BEFORE clearing local error state.
+	calls.length = 0;
+	instance.props = { ...instance.props, resetKey: "scout" };
+	instance.componentDidUpdate(
+		{ resetKey: "pi", retryGen: 1, onReset: () => {}, children: null },
+		{ error: err },
+	);
+	const afterResetKey = [...calls];
+
+	// Unmount while failed calls onReset() and onClearError(); unmount while healthy does neither.
+	calls.length = 0;
+	instance.componentWillUnmount();
+	const afterUnmountFailed = [...calls];
+	calls.length = 0;
+	instance.state = { error: undefined };
+	instance.componentWillUnmount();
+	const afterUnmountHealthy = [...calls];
+
+	// lazyScreen.reset() is a no-op after a successful load, and bumps generation after a rejection.
+	const okComp = () => null;
+	let okLoads = 0;
+	const [OkScreen, resetOk] = lazyScreen(async () => {
+		okLoads += 1;
+		return okComp;
+	});
+	const okEl = OkScreen({}) as { type: { _init: (p: unknown) => unknown; _payload: unknown } };
+	try {
+		okEl.type._init(okEl.type._payload);
+	} catch (thrown) {
+		if (thrown && typeof (thrown as PromiseLike<unknown>).then === "function") await thrown;
+		okEl.type._init(okEl.type._payload);
+	}
+	const okGenBefore = resetOk.generation?.();
+	resetOk();
+	const okGenAfter = resetOk.generation?.();
+
+	let badLoads = 0;
+	const [BadScreen, resetBad] = lazyScreen(async () => {
+		badLoads += 1;
+		if (badLoads === 1) throw new Error("boom");
+		return okComp;
+	});
+	const badEl = BadScreen({}) as { type: { _init: (p: unknown) => unknown; _payload: unknown } };
+	try {
+		badEl.type._init(badEl.type._payload);
+	} catch (thrown) {
+		if (thrown && typeof (thrown as PromiseLike<unknown>).then === "function") {
+			try {
+				await thrown;
+			} catch {}
+		}
+	}
+	try {
+		badEl.type._init(badEl.type._payload);
+	} catch {}
+	const badGenBefore = resetBad.generation?.();
+	resetBad();
+	const badGenAfter = resetBad.generation?.();
+
+	return {
+		failed: failedState.error === err,
+		html,
+		afterSame,
+		afterRetryGen,
+		afterResetKey,
+		afterUnmountFailed,
+		afterUnmountHealthy,
+		okLoads,
+		okGenBefore,
+		okGenAfter,
+		badGenBefore,
+		badGenAfter,
+	};
+}
+`,
+		);
+		const outFile = path.join(dir, "bundle.cjs");
+		await build({
+			entryPoints: [entry],
+			bundle: true,
+			platform: "node",
+			format: "cjs",
+			nodePaths: [path.join(root, "node_modules")],
+			outfile: outFile,
+			jsx: "automatic",
+			logLevel: "error",
+		});
+		const mod = (await import(pathToFileURL(outFile).href)) as {
+			check?: () => Promise<{
+				failed: boolean;
+				html: string;
+				afterSame: string[];
+				afterRetryGen: string[];
+				afterResetKey: string[];
+				afterUnmountFailed: string[];
+				afterUnmountHealthy: string[];
+				okLoads: number;
+				okGenBefore: number;
+				okGenAfter: number;
+				badGenBefore: number;
+				badGenAfter: number;
+			}>;
+			default?: {
+				check?: () => Promise<{
+					failed: boolean;
+					html: string;
+					afterSame: string[];
+					afterRetryGen: string[];
+					afterResetKey: string[];
+					afterUnmountFailed: string[];
+					afterUnmountHealthy: string[];
+					okLoads: number;
+					okGenBefore: number;
+					okGenAfter: number;
+					badGenBefore: number;
+					badGenAfter: number;
+				}>;
+			};
+		};
+		const check = mod.check ?? mod.default?.check;
+		assert.ok(check);
+		const res = await check();
+		assert.equal(res.failed, true);
+		assert.match(res.html, /class="note" role="alert"/);
+		assert.match(res.html, /This card couldn&#x27;t load\./);
+		assert.match(res.html, />Retry</);
+		assert.match(res.html, />Reload page</);
+		assert.doesNotMatch(
+			res.html,
+			/<dialog\b/i,
+			"TimelineCardBoundary must never render a blocking Modal",
+		);
+		assert.deepEqual(res.afterSame, []);
+		assert.deepEqual(res.afterRetryGen, ["clear", "setState:{}"]);
+		assert.deepEqual(res.afterResetKey, ["reset", "clear", "setState:{}"]);
+		assert.deepEqual(res.afterUnmountFailed, ["reset", "clear"]);
+		assert.deepEqual(res.afterUnmountHealthy, []);
+		assert.equal(res.okLoads, 1);
+		assert.equal(res.okGenBefore, 0);
+		assert.equal(res.okGenAfter, 0);
+		assert.equal(res.badGenBefore, 0);
+		assert.equal(res.badGenAfter, 1);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

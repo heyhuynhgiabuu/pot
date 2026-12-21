@@ -28,7 +28,12 @@ import {
 	uploadChips,
 } from "../../web/src/attachments.ts";
 import { libraryFileUrl } from "../../web/src/library.ts";
-import type { OptimizeImageDeps, PickableFile } from "../../web/src/optimize-image.ts";
+import {
+	FALLBACK_IMAGE_DEPS,
+	type OptimizeImageDeps,
+	type PickableFile,
+	resolveImageDeps,
+} from "../../web/src/optimize-image.ts";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const source = (name: string) => readFileSync(path.join(root, "web", "src", name), "utf8");
@@ -229,6 +234,48 @@ test("attachFiles: a canvas the browser cannot make (a throw, not a refusal) als
 	});
 	assert.deepEqual(result.refused, []);
 	assert.equal(result.chips[0]?.file, pick, "the pick is kept, never dropped by a thrown error");
+});
+
+test("resolveImageDeps: skips loader when no file needs optimization, calls loader once when needed, and falls back safely on rejection", async () => {
+	const note = file("notes.pdf", 512 * 1024);
+	const small = picture("thumb.png", 1024 * 1024, "image/png");
+	const gif = picture("anim.gif", 4 * MiB, "image/gif");
+	const medium = picture("photo.jpg", 3 * MiB, "image/jpeg");
+	const huge = picture("raw.jpg", 22 * MiB, "image/jpeg");
+
+	let calls = 0;
+	const skipped = await resolveImageDeps([note, small, gif], async () => {
+		calls += 1;
+		return imageDeps({ encoded: 512 * 1024 });
+	});
+	assert.equal(calls, 0);
+	assert.equal(skipped, FALLBACK_IMAGE_DEPS);
+
+	const realDeps = imageDeps({ encoded: 512 * 1024 });
+	const loaded = await resolveImageDeps([medium], async () => {
+		calls += 1;
+		return realDeps;
+	});
+	assert.equal(calls, 1);
+	assert.equal(loaded, realDeps);
+	const shrunk = await attachFiles([], [medium], 1, { image: loaded, fileOf });
+	assert.equal(shrunk.chips[0]?.file.size, 512 * 1024);
+
+	const fallback = await resolveImageDeps([medium, huge], async () => {
+		calls += 1;
+		throw new Error("chunk 404");
+	});
+	assert.equal(calls, 2);
+	assert.equal(fallback, FALLBACK_IMAGE_DEPS);
+	const result = await attachFiles([], [note, small, medium, huge], 1, {
+		image: fallback,
+		fileOf,
+	});
+	assert.deepEqual(
+		result.chips.map((c) => c.file),
+		[note, small, medium],
+	);
+	assert.deepEqual(result.refused, [{ name: "raw.jpg", reason: "Over 20 MB" }]);
 });
 
 test("attachFiles: the fifth-file limit is unchanged, and a refused extra takes no key", async () => {
@@ -822,8 +869,8 @@ test("composer source: the pick is optimised before the chip, and the upload sen
 	assert.doesNotMatch(composer, /\baddPicked\(/, "the pick's path is the optimising one");
 	assert.match(
 		composer,
-		/image: optimizeBrowserDeps\(\)/,
-		"the real browser pieces, made when picked",
+		/resolveImageDeps\(files,\s*async \(\) =>\s*\(await import\("\.\/optimize-image-browser\.ts"\)\)\.optimizeBrowserDeps\(\),?\s*\)/,
+		"the real browser pieces load only when an image needs optimizing, with a safe fallback",
 	);
 	assert.match(
 		composer,

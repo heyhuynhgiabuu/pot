@@ -68,6 +68,27 @@ export function worthOptimizing(file: PickableFile): boolean {
 	return type.startsWith("image/") && type !== ANIMATION_TYPE && file.size > OPTIMIZE_ABOVE;
 }
 
+/** Fallback image optimizer deps used when no file needs shrinking or the optimizer chunk fails to load. */
+export const FALLBACK_IMAGE_DEPS: OptimizeImageDeps = {
+	decode: () => Promise.reject(new Error("image optimizer unavailable")),
+	canvas: () => {
+		throw new Error("image optimizer unavailable");
+	},
+};
+
+/** Load browser image optimizer deps only when a picked file needs optimization; fall back safely on load failure. */
+export async function resolveImageDeps(
+	files: readonly PickableFile[],
+	load: () => Promise<OptimizeImageDeps>,
+): Promise<OptimizeImageDeps> {
+	if (!files.some(worthOptimizing)) return FALLBACK_IMAGE_DEPS;
+	try {
+		return await load();
+	} catch {
+		return FALLBACK_IMAGE_DEPS;
+	}
+}
+
 /**
  * `file` ready to upload. Not an image (or an animated GIF), or at or under 2 MiB: the file itself, nothing decoded.
  * Otherwise the picture is decoded (EXIF-aware), scaled so its long edge is at most `MAX_EDGE`, and encoded WebP q0.85 —

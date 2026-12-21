@@ -29,6 +29,9 @@ export function useChatScroll(options: {
 	error: string | undefined;
 	loadOlder: () => Promise<void>;
 	openEntry: { id: number; fallbackId?: number; nonce: number } | undefined;
+	pendingTarget?: boolean;
+	pendingTargetFailed?: boolean;
+	targetVersion?: number;
 	onEntryNotFound?: () => void;
 	onEntryLoadFailed?: () => void;
 	onEntryTooFar?: () => void;
@@ -55,6 +58,9 @@ export function useChatScroll(options: {
 		error,
 		loadOlder,
 		openEntry,
+		pendingTarget,
+		pendingTargetFailed,
+		targetVersion,
 		onEntryNotFound,
 		onEntryLoadFailed,
 		onEntryTooFar,
@@ -145,6 +151,7 @@ export function useChatScroll(options: {
 	const triedLoadNonce = useRef<number | undefined>(undefined);
 	const jumpPages = useRef<{ nonce: number; count: number }>({ nonce: -1, count: 0 });
 	useEffect(() => {
+		void targetVersion;
 		if (openEntry === undefined) {
 			openedEntry.current = undefined;
 			triedLoadNonce.current = undefined;
@@ -162,6 +169,8 @@ export function useChatScroll(options: {
 			settledNonce: openedEntry.current,
 			triedLoadNonce: triedLoadNonce.current,
 			found: question !== null,
+			pendingTarget,
+			pendingTargetFailed,
 			loadingOlder,
 			error,
 			nextBefore,
@@ -204,7 +213,18 @@ export function useChatScroll(options: {
 			entryNotFound.current?.();
 			entrySettled.current?.(openEntry.nonce);
 		}
-	}, [openEntry, loaded, needsRefetch, nextBefore, loadingOlder, error, loadOlder]);
+	}, [
+		openEntry,
+		loaded,
+		needsRefetch,
+		nextBefore,
+		loadingOlder,
+		error,
+		loadOlder,
+		pendingTarget,
+		pendingTargetFailed,
+		targetVersion,
+	]);
 
 	// The inbox's jump to an approval card (issue 29): the card may be an ask entry in the timeline or one of the strip's
 	// cards above the composer, so the id (approvalCardId) is looked up document-wide; the nonce makes a repeat jump work.

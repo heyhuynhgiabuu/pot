@@ -7,6 +7,7 @@ import {
 	type DragEvent,
 	type ReactNode,
 	Suspense,
+	useCallback,
 	useContext,
 	useEffect,
 	useMemo,
@@ -29,8 +30,7 @@ import { guardSlash } from "./composer.ts";
 import { firstSentence } from "./format.ts";
 import { tr } from "./i18n.ts";
 import { Avatar, AvatarsContext, Icon } from "./icons.tsx";
-import { JobCard } from "./Jobs.tsx";
-import { lazyScreen } from "./LazyBoundary.tsx";
+import { type LazyReset, lazyScreen } from "./LazyBoundary.tsx";
 import { Lightbox } from "./lightbox.tsx";
 import {
 	attachmentForLightbox,
@@ -42,8 +42,6 @@ import {
 } from "./lightbox-state.ts";
 import { NavToggle } from "./NavToggle.tsx";
 import type { Loaded } from "./Panels.tsx";
-import { RoutineMissed } from "./RoutineMissed.tsx";
-import { RoutineSuggestionCard } from "./RoutineSuggestionCard.tsx";
 import { ShareCard } from "./ShareCard.tsx";
 import { ShareMenu } from "./ShareMenu.tsx";
 import { SpendLimitCard, WeeklyLimitCard } from "./SpendLimitCard.tsx";
@@ -61,11 +59,18 @@ const STARTERS = ["What can you help me with?", "Help me plan my day", "Explain 
 const [QueuedMessages, resetQueuedMessages] = lazyScreen(() =>
 	import("./QueuedMessages.tsx").then((mod) => mod.QueuedMessages),
 );
+const [JobCard, resetJobCard] = lazyScreen(() => import("./Jobs.tsx").then((mod) => mod.JobCard));
+const [RoutineMissed, resetRoutineMissed] = lazyScreen(() =>
+	import("./RoutineMissed.tsx").then((mod) => mod.RoutineMissed),
+);
+const [RoutineSuggestionCard, resetRoutineSuggestionCard] = lazyScreen(() =>
+	import("./RoutineSuggestionCard.tsx").then((mod) => mod.RoutineSuggestionCard),
+);
 
 type QueuedBoundaryProps = {
 	count: number;
 	resetKey: string;
-	onReset: () => void;
+	onReset: LazyReset;
 	onReload?: () => void;
 	children: ReactNode;
 };
@@ -78,6 +83,7 @@ type QueuedBoundaryState = {
 /** Inline non-blocking error boundary for auto-mounted QueuedMessages (avoids Modal inside `inert` app shell). */
 export class QueuedBoundary extends Component<QueuedBoundaryProps, QueuedBoundaryState> {
 	override state: QueuedBoundaryState = { failed: false, prevKey: this.props.resetKey };
+	private mountGen = this.props.onReset.generation?.();
 
 	static getDerivedStateFromError(): Partial<QueuedBoundaryState> {
 		return { failed: true };
@@ -94,11 +100,28 @@ export class QueuedBoundary extends Component<QueuedBoundaryProps, QueuedBoundar
 		return null;
 	}
 
+	override componentDidMount(): void {
+		const currentGen = this.props.onReset.generation?.();
+		if (
+			this.state.failed &&
+			this.mountGen !== undefined &&
+			currentGen !== undefined &&
+			currentGen !== this.mountGen
+		) {
+			this.mountGen = currentGen;
+			this.setState({ failed: false });
+		}
+	}
+
 	override componentDidUpdate(
 		_prevProps: QueuedBoundaryProps,
 		prevState: QueuedBoundaryState,
 	): void {
 		if (prevState.failed && !this.state.failed) this.props.onReset();
+	}
+
+	override componentWillUnmount(): void {
+		if (this.state.failed) this.props.onReset();
 	}
 
 	private handleRetry = (): void => {
@@ -134,6 +157,138 @@ export class QueuedBoundary extends Component<QueuedBoundaryProps, QueuedBoundar
 		}
 		return this.props.children;
 	}
+}
+
+type TimelineCardBoundaryProps = {
+	resetKey: string;
+	retryGen?: number;
+	onReset: LazyReset;
+	onRetry?: () => void;
+	onError?: () => void;
+	onClearError?: () => void;
+	onReload?: () => void;
+	children: ReactNode;
+};
+
+type TimelineCardBoundaryState = {
+	error: Error | undefined;
+};
+
+/** Inline non-blocking error boundary for lazy timeline cards (never mounts a Modal inside `.app`). */
+export class TimelineCardBoundary extends Component<
+	TimelineCardBoundaryProps,
+	TimelineCardBoundaryState
+> {
+	override state: TimelineCardBoundaryState = { error: undefined };
+	private activeGen = this.props.onReset.generation?.();
+	private suppressedError: Error | undefined;
+
+	static getDerivedStateFromError(error: Error): Partial<TimelineCardBoundaryState> {
+		return { error };
+	}
+
+	override componentDidCatch(error: Error): void {
+		if (error === this.suppressedError) {
+			this.suppressedError = undefined;
+			return;
+		}
+		const currentGen = this.props.onReset.generation?.();
+		if (this.activeGen !== undefined && currentGen !== undefined && currentGen !== this.activeGen) {
+			return;
+		}
+		this.props.onError?.();
+	}
+
+	override componentDidMount(): void {
+		const currentGen = this.props.onReset.generation?.();
+		if (
+			this.state.error !== undefined &&
+			this.activeGen !== undefined &&
+			currentGen !== undefined &&
+			currentGen !== this.activeGen
+		) {
+			this.suppressedError = this.state.error;
+			this.activeGen = currentGen;
+			this.props.onClearError?.();
+			this.setState({ error: undefined });
+		} else if (this.state.error === undefined && currentGen !== undefined) {
+			this.activeGen = currentGen;
+		}
+	}
+
+	override componentDidUpdate(
+		prevProps: TimelineCardBoundaryProps,
+		prevState: TimelineCardBoundaryState,
+	): void {
+		if (this.state.error !== undefined) {
+			if (prevProps.resetKey !== this.props.resetKey) {
+				this.props.onReset();
+				this.suppressedError = undefined;
+				this.activeGen = this.props.onReset.generation?.();
+				this.props.onClearError?.();
+				this.setState({ error: undefined });
+			} else if (prevProps.retryGen !== this.props.retryGen) {
+				// Sibling boundary clicked Retry and already called onReset() once.
+				this.suppressedError = undefined;
+				this.activeGen = this.props.onReset.generation?.();
+				this.props.onClearError?.();
+				this.setState({ error: undefined });
+			}
+		} else if (prevState.error !== undefined) {
+			this.suppressedError = undefined;
+			this.activeGen = this.props.onReset.generation?.();
+		}
+	}
+
+	override componentWillUnmount(): void {
+		if (this.state.error !== undefined) {
+			this.props.onReset();
+			this.props.onClearError?.();
+		}
+	}
+
+	private handleRetry = (): void => {
+		this.props.onReset();
+		this.suppressedError = undefined;
+		this.activeGen = this.props.onReset.generation?.();
+		this.props.onClearError?.();
+		this.props.onRetry?.();
+		this.setState({ error: undefined });
+	};
+
+	private handleReload = (): void => {
+		if (this.props.onReload) this.props.onReload();
+		else window.location.reload();
+	};
+
+	override render(): ReactNode {
+		if (this.state.error !== undefined) {
+			return (
+				<div className="note" role="alert">
+					<span className="note-icon" aria-hidden="true">
+						<Icon name="alert" />
+					</span>
+					<p>{tr("This card couldn't load.")}</p>
+					<div className="note-actions">
+						<button type="button" className="ghost small" onClick={this.handleRetry}>
+							{tr("Retry")}
+						</button>
+						<button type="button" className="ghost small" onClick={this.handleReload}>
+							{tr("Reload page")}
+						</button>
+					</div>
+				</div>
+			);
+		}
+		return this.props.children;
+	}
+}
+
+function MountedPing({ onMount }: { onMount: () => void }) {
+	useEffect(() => {
+		onMount();
+	}, [onMount]);
+	return null;
 }
 
 function ChatHeader(props: {
@@ -343,6 +498,37 @@ export function Chat(props: {
 		{ files: readonly File[]; n: number } | undefined
 	>();
 	const [draggingFiles, setDraggingFiles] = useState(false);
+	const [jobCardTick, setJobCardTick] = useState(0);
+	const [failedJobEntries, setFailedJobEntries] = useState<ReadonlySet<number>>(() => new Set());
+	const [retryGens, setRetryGens] = useState({ job: 0, suggestion: 0, missed: 0 });
+	const bumpJobCardTick = useCallback(() => setJobCardTick((n) => n + 1), []);
+	const markJobCardFailed = useCallback((entry: number) => {
+		setFailedJobEntries((prev) => {
+			if (prev.has(entry)) return prev;
+			const next = new Set(prev);
+			next.add(entry);
+			return next;
+		});
+	}, []);
+	const clearJobCardFailed = useCallback((entry: number) => {
+		setFailedJobEntries((prev) => {
+			if (!prev.has(entry)) return prev;
+			const next = new Set(prev);
+			next.delete(entry);
+			return next;
+		});
+	}, []);
+	const onJobCardRetry = useCallback(() => {
+		setRetryGens((g) => ({ ...g, job: g.job + 1 }));
+	}, []);
+	const onSuggestionRetry = useCallback(
+		() => setRetryGens((g) => ({ ...g, suggestion: g.suggestion + 1 })),
+		[],
+	);
+	const onMissedRetry = useCallback(
+		() => setRetryGens((g) => ({ ...g, missed: g.missed + 1 })),
+		[],
+	);
 	const dragDepth = useRef(0);
 	const lastIncomingAttachments = useRef(0);
 	useEffect(() => {
@@ -579,6 +765,21 @@ export function Chat(props: {
 		});
 	};
 
+	const targetJobEntries: number[] = [];
+	if (props.openEntry !== undefined) {
+		for (const item of timeline) {
+			if (
+				item.type === "job" &&
+				(item.entry === props.openEntry.id ||
+					(props.openEntry.fallbackId !== undefined && item.entry === props.openEntry.fallbackId))
+			) {
+				targetJobEntries.push(item.entry);
+			}
+		}
+	}
+	const targetJobPending = targetJobEntries.some((entry) => !failedJobEntries.has(entry));
+	const targetJobFailed = targetJobEntries.length > 0 && !targetJobPending;
+
 	const { scroller, stickToBottom, onScroll, older } = useChatScroll({
 		entriesLength: chat.entries.length,
 		firstKey,
@@ -592,6 +793,9 @@ export function Chat(props: {
 		error,
 		loadOlder,
 		openEntry: props.openEntry,
+		pendingTarget: targetJobPending,
+		pendingTargetFailed: targetJobFailed,
+		targetVersion: jobCardTick,
 		onEntryNotFound: props.onEntryNotFound,
 		onEntryLoadFailed: props.onEntryLoadFailed,
 		onEntryTooFar: props.onEntryTooFar,
@@ -718,47 +922,73 @@ export function Chat(props: {
 									{item.text}
 								</div>
 							) : item.type === "job" ? (
-								<JobCard
+								<TimelineCardBoundary
 									key={item.key}
-									slug={slug}
-									id={item.jobId}
-									entry={item.entry}
-									title={item.title}
-									status={item.status}
-									summary={item.summary}
-									job={props.jobs?.data?.find((job) => job.id === item.jobId)}
-									lookup={
-										props.jobs?.data !== undefined &&
-										!props.jobs.data.some((job) => job.id === item.jobId)
-									}
-									approvalTarget={item.jobId ? jobApprovals.get(item.jobId) : undefined}
-									onRefresh={props.onJobsChanged ?? props.jobs?.reload}
-									onUnauthorized={onUnauthorized}
-								/>
+									resetKey={slug}
+									retryGen={retryGens.job}
+									onReset={resetJobCard}
+									onRetry={onJobCardRetry}
+									onError={() => markJobCardFailed(item.entry)}
+									onClearError={() => clearJobCardFailed(item.entry)}
+								>
+									<Suspense fallback={null}>
+										<JobCard
+											slug={slug}
+											id={item.jobId}
+											entry={item.entry}
+											title={item.title}
+											status={item.status}
+											summary={item.summary}
+											job={props.jobs?.data?.find((job) => job.id === item.jobId)}
+											lookup={
+												props.jobs?.data !== undefined &&
+												!props.jobs.data.some((job) => job.id === item.jobId)
+											}
+											approvalTarget={item.jobId ? jobApprovals.get(item.jobId) : undefined}
+											onRefresh={props.onJobsChanged ?? props.jobs?.reload}
+											onUnauthorized={onUnauthorized}
+										/>
+										<MountedPing onMount={bumpJobCardTick} />
+									</Suspense>
+								</TimelineCardBoundary>
 							) : item.type === "routine-suggestion" ? (
-								<RoutineSuggestionCard
+								<TimelineCardBoundary
 									key={item.key}
-									suggestion={item.suggestion}
-									opened={item.opened}
-									open={async (id, requestId) => {
-										setNotice(undefined);
-										try {
-											await api.reviewRoutineSuggestion(slug, id, requestId);
-											return true;
-										} catch (cause) {
-											if (cause instanceof UnauthorizedError) onUnauthorized();
-											else setNotice(cause instanceof Error ? cause.message : String(cause));
-											return false;
-										}
-									}}
-								/>
+									resetKey={slug}
+									retryGen={retryGens.suggestion}
+									onReset={resetRoutineSuggestionCard}
+									onRetry={onSuggestionRetry}
+								>
+									<Suspense fallback={null}>
+										<RoutineSuggestionCard
+											suggestion={item.suggestion}
+											opened={item.opened}
+											open={async (id, requestId) => {
+												setNotice(undefined);
+												try {
+													await api.reviewRoutineSuggestion(slug, id, requestId);
+													return true;
+												} catch (cause) {
+													if (cause instanceof UnauthorizedError) onUnauthorized();
+													else setNotice(cause instanceof Error ? cause.message : String(cause));
+													return false;
+												}
+											}}
+										/>
+									</Suspense>
+								</TimelineCardBoundary>
 							) : item.type === "routine-missed" ? (
-								<RoutineMissed
+								<TimelineCardBoundary
 									key={item.key}
-									slug={slug}
-									notice={item}
-									onUnauthorized={onUnauthorized}
-								/>
+									resetKey={slug}
+									retryGen={retryGens.missed}
+									onReset={resetRoutineMissed}
+									onRetry={onMissedRetry}
+								>
+									<Suspense fallback={null}>
+										<RoutineMissed slug={slug} notice={item} onUnauthorized={onUnauthorized} />
+									</Suspense>
+								</TimelineCardBoundary>
 							) : item.type === "spend-limit" ? (
 								<SpendLimitCard key={item.key} limitUsd={item.limitUsd} resetsOn={item.resetsOn} />
 							) : item.type === "weekly-limit" ? (
