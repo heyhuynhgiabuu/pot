@@ -212,6 +212,16 @@ export type UsageContext = Pick<HookApi, "snapshot" | "snapshotAsOf" | "conversa
 export type Usage = {
 	/** Record an auxiliary model response with the calling conversation's attribution. */
 	record(message: AssistantMessage, api: UsageContext): Promise<void>;
+	/** Record an image generation call even when a direct provider omits token or cost totals. */
+	recordImage(input: {
+		conversationId: ConversationId;
+		provider: string;
+		model: string;
+		input?: number;
+		output?: number;
+		cost?: number;
+		api?: UsageContext;
+	}): Promise<void>;
 	/** The recorder and the floor (installed in the baseline: every bot has them). */
 	extension: Extension;
 	/** Opens the ledger for the open harness (folds finished months) and attaches the compaction observer; before `resume()`. */
@@ -502,11 +512,12 @@ export function createUsage(options: {
 		cacheWrite: number;
 		cost: number;
 		auxiliary: boolean;
+		allowZeroTotals?: boolean;
 		api?: UsageContext;
 	}): Promise<void> => {
 		const { harness: h, ledger: l } = opened();
 		const tokens = input.input + input.output + input.cacheRead + input.cacheWrite;
-		if (tokens === 0 && input.cost === 0) return; // nothing was used (an attempt that never reached the provider)
+		if (!input.allowZeroTotals && tokens === 0 && input.cost === 0) return; // nothing was used (an attempt that never reached the provider)
 		const bot = await botForConversation(input.api ?? h, input.conversationId);
 		const [source, billing, { day }] = await Promise.all([
 			input.api ? sourceOf(input.api) : sourceForConversation(h, input.conversationId, bot),
@@ -616,6 +627,30 @@ export function createUsage(options: {
 			cost: finite(usage?.cost?.total),
 			auxiliary,
 			api,
+		});
+	};
+
+	const recordImage = async (input: {
+		conversationId: ConversationId;
+		provider: string;
+		model: string;
+		input?: number;
+		output?: number;
+		cost?: number;
+		api?: UsageContext;
+	}): Promise<void> => {
+		await appendUsageRecord({
+			conversationId: input.conversationId,
+			provider: input.provider,
+			model: input.model,
+			input: finite(input.input),
+			output: finite(input.output),
+			cacheRead: 0,
+			cacheWrite: 0,
+			cost: finite(input.cost),
+			auxiliary: true,
+			allowZeroTotals: true,
+			api: input.api,
 		});
 	};
 
@@ -740,6 +775,7 @@ export function createUsage(options: {
 
 	return {
 		record: (message, api) => record(message, api, true),
+		recordImage,
 		extension,
 		async attach(open) {
 			harness = open;

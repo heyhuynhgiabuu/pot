@@ -33,6 +33,7 @@ import {
 	botBySlug,
 	ensurePrimaryBot,
 	primarySlug,
+	registerImageToolAvailability,
 	setBotModel,
 	syncAllBotToolsIn,
 } from "./bots.ts";
@@ -45,6 +46,7 @@ import { DEFAULT_BOT_COMPACTION } from "./context-info.ts";
 import { type CookieJar, createCookieJar } from "./cookie-jar.ts";
 import { watchTurnFailures } from "./failure-log.ts";
 import { Identity } from "./identity.ts";
+import { createImageGen, type ImageGenOptions } from "./image-gen.ts";
 import { createJobs, type Jobs } from "./jobs.ts";
 import { Lead } from "./lead.ts";
 import type { LibraryRoots } from "./library.ts";
@@ -184,6 +186,8 @@ export type BotHarness = {
 		provider: string;
 		modelId: string;
 	}): { contextWindow?: number; maxTokens?: number } | undefined;
+	/** Re-check image provider availability and update `generate_image` tool gating across all bots. */
+	refreshImageTools(): Promise<boolean>;
 	/** Closes the harness, then every bot's environment (VM + launcher); idempotent like `harness.close`. */
 	close(): Promise<void>;
 };
@@ -349,6 +353,8 @@ export async function openBotHarness(options: {
 	>;
 	/** Browser automation overrides (tests: injectable mock engine, sessionStore, and snapshot cap). */
 	browser?: Partial<Pick<BrowserOptions, "engine" | "sessionStore" | "maxSnapshotChars">>;
+	/** Image generation overrides (tests: fake fetch, timeoutMs, rand, and afterOpen hook). */
+	imageGen?: Partial<Pick<ImageGenOptions, "fetch" | "timeoutMs" | "rand" | "afterOpen">>;
 	/** One stderr line per failed turn (never user aborts); default writes to `process.stderr`. */
 	log?: (line: string) => void;
 	/** Called when the `pi-images` WASM instance is released after idle timeout (`NodePiImagesOptions.onDropped`). */
@@ -597,6 +603,15 @@ export async function openBotHarness(options: {
 		...(options.web?.resolveDns ? { resolveDns: options.web.resolveDns } : {}),
 	});
 	install(appDesigner.extension);
+	// Image generation (`generate_image`): installed in the baseline, dynamically gated per bot by provider availability.
+	const imageGen = createImageGen({
+		models: observedModels,
+		usage,
+		workspaceFor: (slug) => envs.workspaceFor(slug),
+		now: options.now,
+		...options.imageGen,
+	});
+	install(imageGen.extension);
 	for (const extension of options.extraExtensions ?? []) install(extension);
 	// Last bash wrapper: approval-log collection stays inside the bot's exclusive command window.
 	install(createBotBashMutex());
@@ -796,6 +811,7 @@ export async function openBotHarness(options: {
 	approvals.onAllowApp(appDesigner.onAllowed);
 	web.attach(harness);
 	browser.attach(harness);
+	imageGen.attach(harness);
 	nativeSearch.attach(harness);
 	vaultLogin.attach(harness);
 	connectors.attach(harness, {
@@ -831,9 +847,11 @@ export async function openBotHarness(options: {
 	};
 	try {
 		await usage.attach(harness);
-		registerPermissionsSync(harness, syncAllBotToolsIn);
+		registerImageToolAvailability(harness, () => imageGen.isAvailableCached());
+		registerPermissionsSync(harness, (tx) => syncAllBotToolsIn(tx, harness));
 		const { conversation: root } = await ensurePrimaryBot(harness);
-		await harness.commit((tx) => syncAllBotToolsIn(tx), ctx);
+		await imageGen.refreshAvailability();
+		await harness.commit((tx) => syncAllBotToolsIn(tx, harness), ctx);
 		// The CLI's starting point: the primary bot's OWN conversation, else the root (no bot holds the role any more).
 		const primarySlugAtStart = await primarySlug(harness);
 		const primaryBotAtStart = await botBySlug(harness, primarySlugAtStart);
@@ -906,6 +924,11 @@ export async function openBotHarness(options: {
 				};
 			},
 			envFor: async (conversationId) => envs.resolve({ conversationId, read: harness }),
+			refreshImageTools: async () => {
+				const available = await imageGen.refreshAvailability();
+				await harness.commit((tx) => syncAllBotToolsIn(tx, harness), ctx);
+				return available;
+			},
 			close,
 		};
 

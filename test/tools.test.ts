@@ -43,6 +43,7 @@ const DOCUMENTED_TOOLS = [
 	...CODING_TOOLS,
 	...CORE_SERVER_TOOLS,
 	"ask_bot",
+	"generate_image",
 	"propose_app",
 	"propose_bot",
 ].sort();
@@ -54,7 +55,13 @@ const PRIMARY_SINGLE_ALLOW = [
 	"propose_bot",
 ].sort();
 const PRIMARY_SINGLE_NEVER = ["read", ...CORE_SERVER_TOOLS, "propose_app", "propose_bot"].sort();
-const PRIMARY_MULTI_ALLOW = [...DOCUMENTED_TOOLS];
+const PRIMARY_MULTI_ALLOW = [
+	...CODING_TOOLS,
+	...CORE_SERVER_TOOLS,
+	"ask_bot",
+	"propose_app",
+	"propose_bot",
+].sort();
 const SECONDARY_MULTI_ALLOW = [
 	...CODING_TOOLS,
 	...CORE_SERVER_TOOLS,
@@ -118,7 +125,9 @@ const ask = async (conversation: Conversation, content: string, requestId: strin
 test("contextual tool gating: single bot, computer never, multi-bot, primary swap, room, and delete back to 1 bot", async () => {
 	await withDir(async (dataDir) => {
 		const faux = fauxProvider({ provider: FAUX_PROVIDER, models: [{ id: FAUX_MODEL_ID }] });
-		const models = createBotModels(fileCredentialStore(`${dataDir}/nonexistent-auth.json`));
+		const models = createBotModels(fileCredentialStore(`${dataDir}/nonexistent-auth.json`), {
+			authContext: { env: async () => undefined, fileExists: async () => false },
+		});
 		models.setProvider(faux.provider);
 		const bot = await openBotHarness({
 			models,
@@ -184,16 +193,83 @@ test("contextual tool gating: single bot, computer never, multi-bot, primary swa
 	});
 });
 
+test("generate_image is dynamically gated by API-key provider availability, computer rule, and room scope", async () => {
+	await withDir(async (dataDir) => {
+		const credentials = fileCredentialStore(`${dataDir}/model-auth.json`);
+		const faux = fauxProvider({ provider: FAUX_PROVIDER, models: [{ id: FAUX_MODEL_ID }] });
+		const models = createBotModels(credentials, {
+			authContext: { env: async () => undefined, fileExists: async () => false },
+		});
+		models.setProvider(faux.provider);
+		const bot = await openBotHarness({
+			models,
+			dataDir,
+			model: { provider: FAUX_PROVIDER, modelId: FAUX_MODEL_ID },
+			sandbox: false,
+		});
+		try {
+			const seen: string[][] = [];
+			// 1. Absent when no image provider is connected.
+			faux.setResponses([offering(seen, fauxAssistantMessage("ok"))]);
+			assert.equal((await ask(bot.root, "hi", "img-gate:none")).status, "done");
+			assert.equal(seen.at(-1)?.includes("generate_image"), false);
+
+			// 2. OpenAI OAuth alone must NOT enable generate_image.
+			await credentials.modify("openai", async () => ({
+				type: "oauth",
+				access: "oauth-access-token",
+				refresh: "oauth-refresh-token",
+				expires: Date.now() + 60_000,
+			}));
+			assert.equal(await bot.refreshImageTools(), false);
+			faux.setResponses([offering(seen, fauxAssistantMessage("ok"))]);
+			assert.equal((await ask(bot.root, "hi", "img-gate:oauth")).status, "done");
+			assert.equal(seen.at(-1)?.includes("generate_image"), false);
+			await credentials.delete("openai");
+
+			// 3. Google API key enables generate_image in 1:1, not in rooms or Computer=Never.
+			await credentials.modify("google", async () => ({ type: "api_key", key: "test-key" }));
+			assert.equal(await bot.refreshImageTools(), true);
+			faux.setResponses([offering(seen, fauxAssistantMessage("ok"))]);
+			assert.equal((await ask(bot.root, "hi", "img-gate:google")).status, "done");
+			assert.equal(seen.at(-1)?.includes("generate_image"), true);
+
+			const roomId = await bot.harness.commit((tx) => ensureRoomConversation(tx, "pi", "r1"), ctx);
+			assert.ok(roomId !== undefined);
+			const roomConv = await bot.harness.conversation(roomId, ctx);
+			assert.ok(roomConv);
+			faux.setResponses([offering(seen, fauxAssistantMessage("ok"))]);
+			assert.equal((await ask(roomConv, "hi", "img-gate:room")).status, "done");
+			assert.equal(seen.at(-1)?.includes("generate_image"), false);
+
+			await setPermissions(bot.harness, { computer: "never" });
+			faux.setResponses([offering(seen, fauxAssistantMessage("ok"))]);
+			assert.equal((await ask(bot.root, "hi", "img-gate:never")).status, "done");
+			assert.equal(seen.at(-1)?.includes("generate_image"), false);
+			await setPermissions(bot.harness, { computer: "allow" });
+
+			// 4. Signing out hides generate_image again.
+			await credentials.delete("google");
+			assert.equal(await bot.refreshImageTools(), false);
+			faux.setResponses([offering(seen, fauxAssistantMessage("ok"))]);
+			assert.equal((await ask(bot.root, "hi", "img-gate:signed-out")).status, "done");
+			assert.equal(seen.at(-1)?.includes("generate_image"), false);
+		} finally {
+			await bot.close().catch(() => {});
+		}
+	});
+});
+
 test("the docs list exactly the tools a bot may be offered (AGENTS.md's invariant pins it)", () => {
 	const agents = readFileSync(path.join(root, "AGENTS.md"), "utf8");
 	assert.deepEqual(
-		documentedTools(agents, /Bots have at most fifteen tools:[^.]*\./),
+		documentedTools(agents, /Bots have at most sixteen tools:[^.]*\./),
 		DOCUMENTED_TOOLS,
 		"AGENTS.md's tool list",
 	);
 	const readme = readFileSync(path.join(root, "README.md"), "utf8");
 	assert.deepEqual(
-		documentedTools(readme, /A bot has at most fifteen tools:[^.]*\./),
+		documentedTools(readme, /A bot has at most sixteen tools:[^.]*\./),
 		DOCUMENTED_TOOLS,
 		"README.md's tool list",
 	);

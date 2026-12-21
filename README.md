@@ -92,7 +92,7 @@ Data lives in `./data` (`PI_BOT_DATA`). Secrets live in `data/state/` as `0600` 
 
 ## Tools
 
-A bot has at most fifteen tools: four sandboxed coding tools (`read`, `write`, `edit`, `bash` — inside the bot's VM; `write`, `edit`, and `bash` are hidden when Computer is *Never*), eight core server tools (`memory`, `search_chat`, `routine`, `job`, `skill`, `web_search`, `web_fetch` with conditional `login`, and `browser`), and three context-gated server tools (`ask_bot` when the install has >= 2 bots; `propose_bot` in the lead bot's 1:1 chat; `propose_app` in 1:1 owner chat). Details: [`docs/reference.md`](docs/reference.md).
+A bot has at most sixteen tools: four sandboxed coding tools (`read`, `write`, `edit`, `bash` — inside the bot's VM; `write`, `edit`, and `bash` are hidden when Computer is *Never*), eight core server tools (`memory`, `search_chat`, `routine`, `job`, `skill`, `web_search`, `web_fetch` with conditional `login`, and `browser`), and four context-gated server tools (`ask_bot` when the install has >= 2 bots; `propose_bot` in the lead bot's 1:1 chat; `propose_app` in 1:1 owner chat; `generate_image` in 1:1 owner chat when an image provider is connected and Computer is not *Never*). Details: [`docs/reference.md`](docs/reference.md).
 
 ## Security
 

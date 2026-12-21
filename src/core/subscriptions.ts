@@ -137,6 +137,7 @@ export type SubscriptionsOptions = {
 	log?: (message: string) => void;
 	getDeviceId?: () => string;
 	onConnected?: (providerId: string) => Promise<void> | void;
+	onDisconnected?: (providerId: string) => Promise<void> | void;
 	/** Optional override for pi coding-agent auth.json path (defaults to `~/.pi/agent/auth.json`). */
 	piAuthPath?: string;
 };
@@ -175,6 +176,7 @@ export class Subscriptions {
 	readonly #log: (message: string) => void;
 	readonly #getDeviceId: (() => string) | undefined;
 	readonly #onConnected: ((providerId: string) => Promise<void> | void) | undefined;
+	readonly #onDisconnected: ((providerId: string) => Promise<void> | void) | undefined;
 	readonly #piAuthPath: string;
 	readonly #byProvider = new Map<string, Login>();
 
@@ -185,6 +187,7 @@ export class Subscriptions {
 		this.#timeoutMs = options.timeoutMs ?? LOGIN_TIMEOUT_MS;
 		this.#getDeviceId = options.getDeviceId;
 		this.#onConnected = options.onConnected;
+		this.#onDisconnected = options.onDisconnected;
 		this.#piAuthPath = options.piAuthPath ?? defaultPiAuthPath();
 	}
 
@@ -211,6 +214,17 @@ export class Subscriptions {
 		} catch (error) {
 			this.#log(
 				`subscriptions: onConnected failed for ${providerId} (${error instanceof Error ? error.name : "non-Error"})`,
+			);
+		}
+	}
+
+	async #notifyDisconnected(providerId: string): Promise<void> {
+		if (!this.#onDisconnected) return;
+		try {
+			await this.#onDisconnected(providerId);
+		} catch (error) {
+			this.#log(
+				`subscriptions: onDisconnected failed for ${providerId} (${error instanceof Error ? error.name : "non-Error"})`,
 			);
 		}
 	}
@@ -532,6 +546,7 @@ export class Subscriptions {
 			this.#byProvider.delete(providerId);
 		}
 		await this.#models.logout(providerId);
+		await this.#notifyDisconnected(providerId);
 	}
 
 	/** Read-only preview of providers found in pi CLI auth.json (never returns secrets). */

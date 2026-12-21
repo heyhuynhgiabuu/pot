@@ -908,7 +908,7 @@ export async function createBot(
 							model: { provider: inherited.provider, modelId: inherited.modelId },
 						});
 					if (options.seed) await options.seed(tx, conversationId);
-					await syncAllBotToolsIn(tx);
+					await syncAllBotToolsIn(tx, harness);
 				},
 			},
 			ctx,
@@ -1033,16 +1033,24 @@ async function editGatedToolsIn(
 	else agent.tools = { remove: next };
 }
 
+const imageToolAvailability = new WeakMap<Harness, () => boolean>();
+
+/** Register the cached image-provider availability reader used by `syncAllBotToolsIn`. */
+export function registerImageToolAvailability(harness: Harness, available: () => boolean): void {
+	imageToolAvailability.set(harness, available);
+}
+
 /**
- * Inside `tx`: synchronize contextual tool gating (`propose_bot`, `ask_bot`, `bash`/`write`/`edit`) across every
- * registered bot's 1:1 and room conversations. Job children manage their own tool floor separately.
+ * Inside `tx`: synchronize contextual tool gating (`propose_bot`, `ask_bot`, `generate_image`, `bash`/`write`/`edit`)
+ * across every registered bot's 1:1 and room conversations. Job children manage their own tool floor separately.
  */
-export async function syncAllBotToolsIn(tx: Tx): Promise<void> {
+export async function syncAllBotToolsIn(tx: Tx, harness?: Harness): Promise<void> {
 	const index = await tx.doc(BotIndexDoc);
 	const primary = await primarySlugIn(tx);
 	const permissions = await tx.doc(PermissionsDoc);
 	const multiBot = index.slugs.length >= 2;
 	const globalNever = (permissions.computer ?? "allow") === "never";
+	const imageAvailable = harness ? (imageToolAvailability.get(harness)?.() ?? false) : false;
 
 	for (const slug of index.slugs) {
 		const entry = await tx.doc(BotDoc, slug, slug);
@@ -1055,11 +1063,13 @@ export async function syncAllBotToolsIn(tx: Tx): Promise<void> {
 		else ownRemove.push("propose_bot");
 		if (multiBot) ownRestore.push("ask_bot");
 		else ownRemove.push("ask_bot");
+		if (imageAvailable && !computerNever) ownRestore.push("generate_image");
+		else ownRemove.push("generate_image");
 		if (computerNever) ownRemove.push(...COMPUTER_MUTATION_TOOLS);
 		else ownRestore.push(...COMPUTER_MUTATION_TOOLS);
 		await editGatedToolsIn(tx, entry.conversationId, ownRemove, ownRestore);
 
-		const roomRemove: string[] = ["propose_bot", "propose_app"];
+		const roomRemove: string[] = ["propose_bot", "propose_app", "generate_image"];
 		const roomRestore: string[] = [];
 		if (multiBot) roomRestore.push("ask_bot");
 		else roomRemove.push("ask_bot");
@@ -1083,7 +1093,7 @@ export async function ensureRoomConversation(
 	const permissions = await tx.doc(PermissionsDoc);
 	const multiBot = index.slugs.length >= 2;
 	const computerNever = (permissions.computer ?? "allow") === "never" || entry.computer === "never";
-	const roomRemove: string[] = ["propose_bot", "propose_app"];
+	const roomRemove: string[] = ["propose_bot", "propose_app", "generate_image"];
 	const roomRestore: string[] = [];
 	if (multiBot) roomRestore.push("ask_bot");
 	else roomRemove.push("ask_bot");
@@ -1136,8 +1146,8 @@ export async function configureBotChild(
 		tx,
 		conversationId,
 		computerNever
-			? ["propose_bot", "propose_app", ...COMPUTER_MUTATION_TOOLS]
-			: ["propose_bot", "propose_app"],
+			? ["propose_bot", "propose_app", "generate_image", ...COMPUTER_MUTATION_TOOLS]
+			: ["propose_bot", "propose_app", "generate_image"],
 		computerNever ? [] : [...COMPUTER_MUTATION_TOOLS],
 	);
 	await hideJobTools(tx, conversationId);
@@ -1680,7 +1690,7 @@ async function deleteLocked(bot: BotHarness, slug: string): Promise<DeletedBot> 
 		await removeShare(tx, slug);
 		// Its approval cards and logs go with it (M3b): the docs here, the egress channel files right after the commit.
 		for (const { conversation, ids } of approvals) await retireApprovals(tx, conversation, ids);
-		await syncAllBotToolsIn(tx);
+		await syncAllBotToolsIn(tx, bot.harness);
 	}, ctx);
 	await cancelRoutineTasks(bot.harness, record.conversationId);
 	// Its connectors go with it: the extension that holds their tools leaves the registry, so nothing can reach a server
@@ -1846,7 +1856,7 @@ export async function updateBot(
 			else if (patch.notify === false) delete entry.notify;
 			if (patch.computer === null) delete entry.computer;
 			else if (patch.computer !== undefined) entry.computer = patch.computer;
-			if (patch.computer !== undefined) await syncAllBotToolsIn(tx);
+			if (patch.computer !== undefined) await syncAllBotToolsIn(tx, harness);
 			if (patch.before !== undefined || patch.top) {
 				// The group is the one the bot is in NOW (after pinned/hidden above). A hidden bot keeps its slot and is not
 				// movable: an implicit move (`top`) is skipped, an explicit `before` is refused.
@@ -1961,7 +1971,7 @@ export async function setPrimaryBot(
 			if (order.slugs.length > 0)
 				setOrder(order, [oldSlug, ...order.slugs.filter((s) => s !== oldSlug && s !== slug)]);
 			(await tx.doc(PrimaryDoc)).slug = slug;
-			await syncAllBotToolsIn(tx);
+			await syncAllBotToolsIn(tx, bot.harness);
 			return { primary: slug, changed: true };
 		}, ctx);
 	});

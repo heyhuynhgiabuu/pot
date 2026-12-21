@@ -154,6 +154,7 @@ export type EntryDto =
 			durationMs?: number;
 			calls?: AppCallDto[];
 			scriptFailureCovered?: true;
+			images?: readonly AttachmentDto[];
 	  }
 	| { id: number; kind: "reset" }
 	/** An egress approval card where it was raised (M3b; carries the card's status at load time), and a stream-only change to one. */

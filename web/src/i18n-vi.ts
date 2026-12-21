@@ -941,6 +941,7 @@ export const VI_MESSAGES: Record<string, string> = {
 	"search the web": "tìm kiếm web",
 	"read web pages": "đọc trang web",
 	"use skills": "dùng kỹ năng",
+	"create images": "tạo hình ảnh",
 	"{name} follows the new text from its next message.":
 		"{name} sẽ làm theo nội dung mới từ tin nhắn tiếp theo.",
 	"Couldn't save it.": "Không lưu được.",

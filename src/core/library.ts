@@ -160,10 +160,10 @@ type OpenedVerifiedFd = {
 
 /**
  * Open a regular file under `realRoot` without trusting pre-open leaf `lstat`:
- * walks every parent segment with `lstat`, opens directly with `O_RDONLY | O_NOFOLLOW`, then verifies the open
- * descriptor post-open (`/proc/self/fd/<fd>` on Linux; zero-yield sync parent/realpath/dev+ino re-check on macOS).
+ * walks every parent segment with `lstat`, opens directly with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, then verifies the
+ * open descriptor post-open (`/proc/self/fd/<fd>` on Linux; zero-yield sync parent/realpath/dev+ino re-check on macOS).
  */
-async function openVerifiedWorkspaceFd(
+export async function openVerifiedWorkspaceFd(
 	realRoot: string,
 	segments: readonly string[],
 	maxBytes: number,

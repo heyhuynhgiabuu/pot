@@ -702,7 +702,9 @@ const ROOM_TOOLS: OfferedTool[] = BOT_TOOLS.filter(
 /** A harness over the faux provider for `dataDir`; the caller closes it. */
 async function openTestHarness(dataDir: string): Promise<BotHarness> {
 	const faux = fauxProvider({ provider: FAUX_PROVIDER, models: [{ id: FAUX_MODEL_ID }] });
-	const models = createBotModels(fileCredentialStore(`${dataDir}/nonexistent-auth.json`));
+	const models = createBotModels(fileCredentialStore(`${dataDir}/nonexistent-auth.json`), {
+		authContext: { env: async () => undefined, fileExists: async () => false },
+	});
 	models.setProvider(faux.provider);
 	return openBotHarness({
 		models,
