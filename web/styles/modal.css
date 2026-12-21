@@ -188,6 +188,161 @@ dialog:modal {
 	background: var(--sheet);
 }
 
+.library-doc-modes {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px;
+	border-radius: 8px;
+	border: 1px solid var(--line);
+	background: var(--sunken);
+}
+
+.library-doc-mode {
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--ink-2);
+	padding: 3px 9px;
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
+	cursor: pointer;
+}
+
+.library-doc-mode.active {
+	background: var(--sheet);
+	color: var(--ink);
+}
+
+.library-doc-banner {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	flex-wrap: wrap;
+	padding: 8px 12px;
+	margin-bottom: 10px;
+	border-radius: 8px;
+	border: 1px solid var(--line);
+	background: var(--sunken);
+	color: var(--ink);
+	font-size: 13px;
+}
+
+.library-doc-banner-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+.library-doc-saved {
+	margin: 0 0 8px;
+	font-size: 12px;
+}
+
+.library-doc-editor {
+	width: 100%;
+	min-height: 46vh;
+	max-height: 65vh;
+	padding: 12px 14px;
+	border-radius: 10px;
+	border: 1px solid var(--line);
+	background: var(--sheet);
+	color: var(--ink);
+	font-family: var(--mono);
+	font-size: 13px;
+	line-height: 1.5;
+	resize: vertical;
+}
+
+.library-doc-comment-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.library-doc-comment-composer {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: 10px;
+	border: 1px solid var(--line);
+	background: var(--sunken);
+}
+
+.library-doc-comment-input {
+	width: 100%;
+	padding: 8px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--line);
+	background: var(--sheet);
+	color: var(--ink);
+	font: inherit;
+	resize: vertical;
+}
+
+.library-doc-comments {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: 10px;
+	border: 1px solid var(--line);
+	background: var(--sunken);
+}
+
+.library-doc-comment-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.library-doc-comment-item {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 8px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--line);
+	background: var(--sheet);
+}
+
+.library-doc-comment-copy {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.library-doc-comment-quote {
+	margin: 0;
+	padding: 2px 0 2px 8px;
+	border-left: 2px solid var(--link);
+	color: var(--ink-2);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+
+.library-doc-comment-text {
+	margin: 0;
+	color: var(--ink);
+	font-size: 13px;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.library-doc-comment-send {
+	display: flex;
+	justify-content: flex-end;
+}
+
 .library-doc-toolbar {
 	display: flex;
 	align-items: center;

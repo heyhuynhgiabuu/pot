@@ -10,12 +10,13 @@ import { RUNS_MOUNT } from "../sandbox/run-folders.ts";
 
 import {
 	isForcedAttachmentName,
+	LIBRARY_DOC_MAX_BYTES,
 	LIBRARY_MAX_FILE_BYTES,
 	LIBRARY_MEDIA_MAX_BYTES,
 } from "../shared/media-limits.ts";
 import { sniffFile } from "./file-sniff.ts";
 
-export { LIBRARY_MAX_FILE_BYTES, LIBRARY_MEDIA_MAX_BYTES };
+export { LIBRARY_DOC_MAX_BYTES, LIBRARY_MAX_FILE_BYTES, LIBRARY_MEDIA_MAX_BYTES };
 
 /** Entries returned by `listLibrary`. */
 export const LIBRARY_MAX_ENTRIES = 500;
@@ -31,8 +32,22 @@ export type LibraryListing = { files: LibraryFile[]; truncated: boolean };
 /** Physical roots that compose one bot's workspace view. */
 export type LibraryRoots = { workspace: string; runs: string };
 
-/** `bad-path` (HTTP 400), `not-found` (404: missing, a symlink, not a regular file, or outside the workspace), `too-large` (413). */
-export type LibraryProblem = "bad-path" | "not-found" | "too-large";
+/** `bad-path` (400), `not-found` (404), `conflict` (409: stale If-Match), `too-large` (413). */
+export type LibraryProblem = "bad-path" | "not-found" | "conflict" | "too-large";
+
+/** Strong ETag derived from file size and whole-ms mtime, shared by GET and PUT. */
+export function libraryEtag(size: number, mtimeMs: number): string {
+	return `"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`;
+}
+
+/** True when a workspace-relative path names a Markdown file eligible for in-app editing (`.md`, `.markdown`). */
+export function isEditableMarkdownPath(relative: string): boolean {
+	const name = relative.slice(relative.lastIndexOf("/") + 1);
+	const dot = name.lastIndexOf(".");
+	if (dot <= 0) return false;
+	const ext = name.slice(dot + 1).toLowerCase();
+	return ext === "md" || ext === "markdown";
+}
 
 export class LibraryError extends Error {
 	readonly problem: LibraryProblem;
@@ -154,6 +169,7 @@ async function openVerifiedWorkspaceFd(
 	maxBytes: number,
 	notFound: () => LibraryError,
 	tooLargeMessage: string,
+	openFlags: number = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
 ): Promise<OpenedVerifiedFd> {
 	const parents: Array<{ dirPath: string; dev: number; ino: number }> = [];
 	let cursor = realRoot;
@@ -172,7 +188,7 @@ async function openVerifiedWorkspaceFd(
 	let handle: Awaited<ReturnType<typeof open>>;
 	try {
 		// O_NONBLOCK prevents opening a workspace FIFO from hanging indefinitely and stalling libuv workers.
-		handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		handle = await open(target, openFlags);
 	} catch {
 		throw notFound();
 	}
@@ -548,5 +564,87 @@ export async function stageContainedWorkspaceFile(
 	} finally {
 		await srcHandle.close().catch(() => {});
 		if (dstHandle) await dstHandle.close().catch(() => {});
+	}
+}
+
+/** Check whether an `If-Match` header matches `etag` (comma list, optional `W/`; wildcard `*` rejected). */
+function matchesIfMatch(header: string | undefined, etag: string): boolean {
+	if (!header) return false;
+	return header
+		.split(",")
+		.map((part) => part.trim().replace(/^W\//, ""))
+		.some((part) => part !== "" && part !== "*" && part === etag);
+}
+
+/** Result of saving an edited workspace Markdown file over its verified descriptor. */
+export type LibraryWriteResult = { path: string; size: number; mtime: number; etag: string };
+
+/**
+ * Overwrite an existing workspace Markdown file (`.md`/`.markdown`, never under `runs/` or dot segments) using a
+ * single verified `O_WRONLY | O_NOFOLLOW | O_NONBLOCK` descriptor (no `O_CREAT`, no `O_TRUNC`, no temp+rename in a
+ * VM-writable directory). Enforces `If-Match` against the open descriptor's ETag unless `force: true`.
+ */
+export async function writeLibraryMarkdownFile(
+	roots: LibraryRoots,
+	relative: string,
+	content: string,
+	options: { ifMatch?: string; force?: boolean },
+): Promise<LibraryWriteResult> {
+	const buf = Buffer.from(content, "utf8");
+	if (buf.length > LIBRARY_DOC_MAX_BYTES) {
+		throw new LibraryError("too-large", "Markdown file is too big to edit here (over 512 KiB)");
+	}
+	const segments = checkRelativePath(relative);
+	if (segments.some((segment) => segment === "")) {
+		throw new LibraryError("bad-path", "path contains an empty segment");
+	}
+	if (segments[0] === RUNS_MOUNT) {
+		throw new LibraryError("bad-path", "run files cannot be edited");
+	}
+	if (!isEditableMarkdownPath(relative)) {
+		throw new LibraryError("bad-path", "only Markdown files (.md, .markdown) can be edited");
+	}
+	const notFound = () => new LibraryError("not-found", "no such file in the library");
+	const resolvedRoot = path.resolve(roots.workspace);
+	const lexical = path.resolve(resolvedRoot, ...segments);
+	if (!lexical.startsWith(resolvedRoot + path.sep)) {
+		throw new LibraryError("bad-path", "path leaves the workspace");
+	}
+	let realRoot: string;
+	try {
+		realRoot = await realpath(resolvedRoot);
+	} catch (error) {
+		throw error instanceof LibraryError ? error : notFound();
+	}
+	const { handle, opened } = await openVerifiedWorkspaceFd(
+		realRoot,
+		segments,
+		LIBRARY_DOC_MAX_BYTES,
+		notFound,
+		"Markdown file is too big to edit here (over 512 KiB)",
+		constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+	);
+	try {
+		const currentEtag = libraryEtag(opened.size, opened.mtimeMs);
+		if (options.force !== true && !matchesIfMatch(options.ifMatch, currentEtag)) {
+			throw new LibraryError("conflict", "file changed on disk since you opened it");
+		}
+		await handle.truncate(0);
+		let written = 0;
+		while (written < buf.length) {
+			const { bytesWritten } = await handle.write(buf, written, buf.length - written, written);
+			if (bytesWritten === 0) throw new Error("short write while saving Markdown file");
+			written += bytesWritten;
+		}
+		const after = await handle.stat();
+		const mtimeMs = Math.floor(after.mtimeMs);
+		return {
+			path: relative,
+			size: after.size,
+			mtime: mtimeMs,
+			etag: libraryEtag(after.size, mtimeMs),
+		};
+	} finally {
+		await handle.close();
 	}
 }

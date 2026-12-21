@@ -140,7 +140,14 @@ import {
 	jobTranscriptApi,
 	stopJobApi,
 } from "./jobs-api.ts";
-import { deleteLibraryFileApi, libraryApi, libraryFileApi, putPinsApi } from "./library-api.ts";
+import {
+	deleteLibraryFileApi,
+	LIBRARY_DOC_BODY_LIMIT,
+	libraryApi,
+	libraryFileApi,
+	putLibraryFileApi,
+	putPinsApi,
+} from "./library-api.ts";
 import {
 	availableModelsApi,
 	defaultModelApi,
@@ -889,6 +896,14 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			pattern: new RegExp(`^/api/bots/${SLUG}/library/file$`),
 			handler: ({ req, res, params, url }) =>
 				libraryFileApi(bot, params[0] as string, req, res, url),
+		},
+		{
+			method: "PUT",
+			pattern: new RegExp(`^/api/bots/${SLUG}/library/file$`),
+			body: true,
+			bodyLimit: LIBRARY_DOC_BODY_LIMIT,
+			handler: ({ req, params, url, body }) =>
+				putLibraryFileApi(bot, params[0] as string, req, url, body),
 		},
 		{
 			method: "DELETE",

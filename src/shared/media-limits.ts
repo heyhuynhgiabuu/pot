@@ -8,6 +8,8 @@ export const UPLOAD_MEDIA_MAX_BYTES = 100 * 1024 * 1024;
 export const LIBRARY_MAX_FILE_BYTES = UPLOAD_MAX_BYTES;
 /** Maximum size for sniffed playable video/audio library streaming (100 MiB). */
 export const LIBRARY_MEDIA_MAX_BYTES = UPLOAD_MEDIA_MAX_BYTES;
+/** Maximum raw byte size previewed or edited inside `LibraryDocModal` (512 KiB). */
+export const LIBRARY_DOC_MAX_BYTES = 512 * 1024;
 
 /** File names that browsers may execute as markup/script if served inline, regardless of byte content. */
 export const FORCED_ATTACHMENT_NAME_RE = /\.(?:html?|svg|xhtml)$/i;

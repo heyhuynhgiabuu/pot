@@ -1722,4 +1722,26 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Last used: {when}": "Dùng gần nhất: {when}",
 	"Added: {when}": "Đã thêm: {when}",
 	"Remove passkey {name}": "Xóa passkey {name}",
+	"Document view": "Chế độ xem tài liệu",
+	Read: "Đọc",
+	"Discard unsaved changes?": "Bỏ các thay đổi chưa lưu?",
+	"Keep editing": "Tiếp tục sửa",
+	"This file changed on disk since you opened it.":
+		"Tệp này đã thay đổi trên ổ đĩa sau khi bạn mở.",
+	Overwrite: "Ghi đè",
+	"Couldn't save the file.": "Không lưu được tệp.",
+	"Markdown file is too large to save (over 512 KiB).":
+		"Tệp Markdown quá lớn để lưu ở đây (trên 512 KiB).",
+	"Comment on selection": "Góp ý đoạn đã chọn",
+	"Add comment": "Thêm góp ý",
+	"{n} queued comment": "{n} góp ý đang chờ gửi",
+	"{n} queued comments": "{n} góp ý đang chờ gửi",
+	"Review comment": "Góp ý tài liệu",
+	"Write a comment for the bot…": "Viết góp ý cho trợ lý…",
+	"Couldn't send comments.": "Không gửi được góp ý.",
+	"Send {n} comment to chat": "Gửi {n} góp ý vào chat",
+	"Send {n} comments to chat": "Gửi {n} góp ý vào chat",
+	"Comments are too long to send in one message ({n} characters).":
+		"Các góp ý quá dài để gửi trong một tin nhắn ({n} ký tự).",
+	"Add a comment before sending.": "Hãy thêm góp ý trước khi gửi.",
 };

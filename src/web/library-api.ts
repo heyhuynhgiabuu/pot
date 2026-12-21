@@ -12,8 +12,10 @@ import {
 	LIBRARY_MAX_FILE_BYTES,
 	LIBRARY_MEDIA_MAX_BYTES,
 	LibraryError,
+	libraryEtag,
 	listLibrary,
 	openLibraryFile,
+	writeLibraryMarkdownFile,
 } from "../core/library.ts";
 import { RUNS_MOUNT } from "../sandbox/run-folders.ts";
 import { isForcedAttachmentName } from "../shared/media-limits.ts";
@@ -23,6 +25,8 @@ import { HttpError } from "./http.ts";
 
 /** Largest file served `inline`; a bigger one is an attachment (5 MiB). */
 export const LIBRARY_INLINE_MAX_BYTES = 5 * 1024 * 1024;
+/** Maximum JSON body size for `PUT /api/bots/:slug/library/file` (room for JSON-escaped 512 KiB Markdown). */
+export const LIBRARY_DOC_BODY_LIMIT = 3 * 1024 * 1024;
 
 /**
  * `GET /api/bots/:slug/library` → `{ files: [{ path, size, mtime, pinned? }], truncated }`: the regular files of the
@@ -194,7 +198,7 @@ export async function libraryFileApi(
 				throw new HttpError(413, "that file is too big to open here (over 20 MiB)");
 			}
 		}
-		const etag = `"${handle.size.toString(16)}-${handle.mtimeMs.toString(16)}"`;
+		const etag = libraryEtag(handle.size, handle.mtimeMs);
 		const common = {
 			"Content-Security-Policy": "default-src 'none'; sandbox",
 			"Cross-Origin-Resource-Policy": "same-origin",
@@ -370,10 +374,56 @@ export async function deleteLibraryFileApi(
 	return { status: 200, json: { ok: true, path: relative } };
 }
 
+/**
+ * `PUT /api/bots/:slug/library/file?path=<relative path>` `{ content: string, force?: boolean }` → 200
+ * `{ ok: true, path, size, mtime, etag }`. Overwrites an existing workspace Markdown file (`.md`/`.markdown`, never
+ * `runs/` or dot segments) over a verified FD with `If-Match` concurrency protection (409 on mismatch unless `force: true`).
+ */
+export async function putLibraryFileApi(
+	bot: BotHarness,
+	slug: string,
+	req: IncomingMessage,
+	url: URL,
+	body: Record<string, unknown>,
+): Promise<ApiResult> {
+	const { record } = await resolveBot(bot, slug); // 404 first
+	if (typeof body.content !== "string") {
+		throw new HttpError(400, '"content" must be a string');
+	}
+	if (body.content.includes("\0")) {
+		throw new HttpError(400, '"content" must not contain NUL bytes');
+	}
+	if (body.force !== undefined && typeof body.force !== "boolean") {
+		throw new HttpError(400, '"force" must be true or false');
+	}
+	const force = body.force === true;
+	const rawIfMatch = req.headers["if-match"];
+	const ifMatch = typeof rawIfMatch === "string" ? rawIfMatch.trim() : "";
+	if (!force && ifMatch === "") {
+		throw new HttpError(400, '"If-Match" header is required unless force is true');
+	}
+	try {
+		const saved = await writeLibraryMarkdownFile(
+			bot.libraryRootsFor(record.slug),
+			url.searchParams.get("path") ?? "",
+			body.content,
+			{ ifMatch: ifMatch || undefined, force },
+		);
+		return { status: 200, json: { ok: true, ...saved } };
+	} catch (error) {
+		throw libraryHttpError(error);
+	}
+}
+
 function libraryHttpError(error: unknown): unknown {
 	if (!(error instanceof LibraryError)) return error;
-	return new HttpError(
-		error.problem === "bad-path" ? 400 : error.problem === "too-large" ? 413 : 404,
-		error.message,
-	);
+	const status =
+		error.problem === "bad-path"
+			? 400
+			: error.problem === "conflict"
+				? 409
+				: error.problem === "too-large"
+					? 413
+					: 404;
+	return new HttpError(status, error.message);
 }

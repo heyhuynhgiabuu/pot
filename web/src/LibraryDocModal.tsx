@@ -1,6 +1,7 @@
-// Lazy-loaded rich preview modal for Markdown (.md/.markdown) and delimited table (.csv/.tsv) Library files (Phase A+ Slice 4).
-import { useEffect, useMemo, useState } from "react";
+// Lazy-loaded rich preview, editor, and inline review modal for Markdown (.md/.markdown) and table (.csv/.tsv) Library files.
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "./Alert.tsx";
+import { ApiError, UnauthorizedError } from "./api.ts";
 import { displayName as fileDisplayName } from "./attachments.ts";
 import {
 	filterTableRows,
@@ -18,6 +19,12 @@ import {
 	libraryFileUrl,
 	splitPath,
 } from "./library.ts";
+import {
+	buildDocumentCommentsMessage,
+	type DocComment,
+	MAX_DOC_COMMENT_QUOTE_CHARS,
+	saveLibraryMarkdown,
+} from "./library-doc.ts";
 import { Modal } from "./Modal.tsx";
 import { Markdown } from "./markdown.tsx";
 
@@ -27,21 +34,69 @@ type LoadState =
 	| { status: "error"; message: string }
 	| { status: "ready"; text: string };
 
-/** Modal viewer for `.md`/`.markdown` (via safe `<Markdown>`) and `.csv`/`.tsv` (sortable/searchable `<table>`), capped at 512 KB. */
+/** Modal viewer/editor for `.md`/`.markdown` (read, edit+save, inline review comments) and `.csv`/`.tsv` tables, capped at 512 KiB. */
 export function LibraryDocModal(props: {
 	slug: string;
 	file: LibraryFile;
 	onClose: () => void;
 	onAttach?: () => void;
+	onSaved?: () => void;
+	onSendComments?: (text: string, requestId: string) => Promise<void>;
+	onDismissOverlay?: () => void;
 	onUnauthorized?: () => void;
 }) {
-	const { slug, file, onClose, onAttach, onUnauthorized } = props;
+	const {
+		slug,
+		file,
+		onClose,
+		onAttach,
+		onSaved,
+		onSendComments,
+		onDismissOverlay,
+		onUnauthorized,
+	} = props;
 	const fileName = fileDisplayName(splitPath(file.path).name);
 	const fileUrl = libraryFileUrl(slug, file.path);
 	const kind = libraryDocKind(file.path) ?? "markdown";
+	const isRunFile = file.path.startsWith("runs/");
+	const [fileSize, setFileSize] = useState(file.size);
+	const [etag, setEtag] = useState<string | undefined>(undefined);
+	const [reloadNonce, setReloadNonce] = useState(0);
 	const [loadState, setLoadState] = useState<LoadState>(() =>
 		file.size > LIBRARY_DOC_MAX_BYTES ? { status: "too-large" } : { status: "loading" },
 	);
+	const [mode, setMode] = useState<"read" | "edit">("read");
+	const [draft, setDraft] = useState("");
+	const [saving, setSaving] = useState(false);
+	const [saveError, setSaveError] = useState<string | undefined>(undefined);
+	const [conflict, setConflict] = useState(false);
+	const [savedNotice, setSavedNotice] = useState(false);
+	const [confirmDiscard, setConfirmDiscard] = useState<"close" | "read" | undefined>(undefined);
+
+	const [selectionQuote, setSelectionQuote] = useState("");
+	const [composerOpen, setComposerOpen] = useState(false);
+	const [composerQuote, setComposerQuote] = useState("");
+	const [composerText, setComposerText] = useState("");
+	const [comments, setComments] = useState<DocComment[]>([]);
+	const [sendingComments, setSendingComments] = useState(false);
+	const [commentError, setCommentError] = useState<string | undefined>(undefined);
+	const mdRef = useRef<HTMLDivElement | null>(null);
+	const editorRef = useRef<HTMLTextAreaElement | null>(null);
+	const commentInputRef = useRef<HTMLTextAreaElement | null>(null);
+	const commentCounter = useRef(0);
+	const pendingRequestId = useRef<string | undefined>(undefined);
+	const onUnauthorizedRef = useRef(onUnauthorized);
+	onUnauthorizedRef.current = onUnauthorized;
+	const initialFileSize = useRef(file.size);
+	const alive = useRef(true);
+
+	useEffect(() => {
+		alive.current = true;
+		return () => {
+			alive.current = false;
+		};
+	}, []);
+
 	const [query, setQuery] = useState("");
 	const [sort, setSort] = useState<TableSort | undefined>(undefined);
 	const [sortAnnouncement, setSortAnnouncement] = useState("");
@@ -50,7 +105,15 @@ export function LibraryDocModal(props: {
 		setQuery("");
 		setSort(undefined);
 		setSortAnnouncement("");
-		if (file.size > LIBRARY_DOC_MAX_BYTES) {
+		setMode("read");
+		setDraft("");
+		setSaveError(undefined);
+		setConflict(false);
+		setSavedNotice(false);
+		setConfirmDiscard(undefined);
+		setEtag(undefined);
+		setFileSize(initialFileSize.current);
+		if (reloadNonce === 0 && initialFileSize.current > LIBRARY_DOC_MAX_BYTES) {
 			setLoadState({ status: "too-large" });
 			return;
 		}
@@ -59,7 +122,7 @@ export function LibraryDocModal(props: {
 		void fetch(fileUrl, { credentials: "same-origin", signal: controller.signal })
 			.then(async (res) => {
 				if (res.status === 401) {
-					onUnauthorized?.();
+					onUnauthorizedRef.current?.();
 					return;
 				}
 				if (!res.ok) {
@@ -82,10 +145,14 @@ export function LibraryDocModal(props: {
 				}
 				const text = await res.text();
 				if (controller.signal.aborted) return;
-				if (new TextEncoder().encode(text).byteLength > LIBRARY_DOC_MAX_BYTES) {
+				const byteLength = new TextEncoder().encode(text).byteLength;
+				if (byteLength > LIBRARY_DOC_MAX_BYTES) {
 					setLoadState({ status: "too-large" });
 					return;
 				}
+				setEtag(res.headers.get("etag") ?? undefined);
+				setFileSize(byteLength);
+				setDraft(text);
 				setLoadState({ status: "ready", text });
 			})
 			.catch((cause: unknown) => {
@@ -96,7 +163,51 @@ export function LibraryDocModal(props: {
 				});
 			});
 		return () => controller.abort();
-	}, [fileUrl, file.size, onUnauthorized]);
+	}, [fileUrl, reloadNonce]);
+
+	useEffect(() => {
+		if (mode === "edit") editorRef.current?.focus();
+	}, [mode]);
+
+	useEffect(() => {
+		if (composerOpen) commentInputRef.current?.focus();
+	}, [composerOpen]);
+
+	const editable = kind === "markdown" && !isRunFile && loadState.status === "ready";
+	const canComment =
+		kind === "markdown" && loadState.status === "ready" && onSendComments !== undefined;
+
+	useEffect(() => {
+		if (!canComment || mode !== "read" || typeof document === "undefined") {
+			setSelectionQuote("");
+			return;
+		}
+		const syncSelection = (): void => {
+			const root = mdRef.current;
+			if (!root) {
+				setSelectionQuote("");
+				return;
+			}
+			const sel = document.getSelection();
+			if (!sel || sel.isCollapsed) {
+				setSelectionQuote("");
+				return;
+			}
+			const anchorInside = sel.anchorNode !== null && root.contains(sel.anchorNode);
+			const focusInside = sel.focusNode !== null && root.contains(sel.focusNode);
+			if (!anchorInside || !focusInside) {
+				setSelectionQuote("");
+				return;
+			}
+			setSelectionQuote(sel.toString().trim().slice(0, MAX_DOC_COMMENT_QUOTE_CHARS));
+		};
+		document.addEventListener("selectionchange", syncSelection);
+		return () => document.removeEventListener("selectionchange", syncSelection);
+	}, [canComment, mode]);
+	const dirty = mode === "edit" && loadState.status === "ready" && draft !== loadState.text;
+	const hasUnsavedComments = comments.length > 0 || composerText.trim() !== "";
+	const busy = saving || sendingComments;
+	const hasPendingWork = dirty || hasUnsavedComments || composerOpen;
 
 	const parsedTable = useMemo(() => {
 		if (loadState.status !== "ready" || kind === "markdown") return undefined;
@@ -127,23 +238,214 @@ export function LibraryDocModal(props: {
 		);
 	};
 
+	const requestClose = (): void => {
+		if (busy) return;
+		if (dirty || hasUnsavedComments) {
+			setConfirmDiscard("close");
+			return;
+		}
+		onClose();
+	};
+
+	const switchMode = (next: "read" | "edit"): void => {
+		if (busy || next === mode || loadState.status !== "ready") return;
+		if (next === "edit") {
+			setConfirmDiscard(undefined);
+			setSaveError(undefined);
+			setSavedNotice(false);
+			setConflict(false);
+			setDraft(loadState.text);
+			setMode("edit");
+			return;
+		}
+		if (dirty) {
+			setConfirmDiscard("read");
+			return;
+		}
+		setConfirmDiscard(undefined);
+		setSaveError(undefined);
+		setConflict(false);
+		setMode("read");
+	};
+
+	const discardChanges = (): void => {
+		const target = confirmDiscard;
+		setConfirmDiscard(undefined);
+		setSaveError(undefined);
+		setConflict(false);
+		if (target === "close") {
+			onClose();
+			return;
+		}
+		if (loadState.status === "ready") setDraft(loadState.text);
+		setMode("read");
+	};
+
+	const handleSave = async (force: boolean): Promise<void> => {
+		if (saving || loadState.status !== "ready" || !editable) return;
+		if (new TextEncoder().encode(draft).byteLength > LIBRARY_DOC_MAX_BYTES) {
+			setSaveError(tr("Markdown file is too large to save (over 512 KiB)."));
+			return;
+		}
+		setSaving(true);
+		setSaveError(undefined);
+		setSavedNotice(false);
+		setConfirmDiscard(undefined);
+		try {
+			const saved = await saveLibraryMarkdown(slug, file.path, draft, {
+				ifMatch: etag,
+				force,
+			});
+			if (!alive.current) return;
+			setEtag(saved.etag);
+			setFileSize(saved.size);
+			setConflict(false);
+			setLoadState({ status: "ready", text: draft });
+			setSavedNotice(true);
+			onSaved?.();
+		} catch (cause) {
+			if (!alive.current) return;
+			if (cause instanceof UnauthorizedError) {
+				onUnauthorizedRef.current?.();
+			} else if (cause instanceof ApiError && cause.status === 409) {
+				setConflict(true);
+				setSaveError(undefined);
+			} else {
+				setSaveError(cause instanceof Error ? cause.message : String(cause));
+			}
+		} finally {
+			if (alive.current) setSaving(false);
+		}
+	};
+
+	const onEditorKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+			event.preventDefault();
+			if (dirty && !saving) void handleSave(false);
+		}
+	};
+
+	const openCommentComposer = (quote: string): void => {
+		setCommentError(undefined);
+		setComposerQuote(quote.slice(0, MAX_DOC_COMMENT_QUOTE_CHARS));
+		setComposerText("");
+		setComposerOpen(true);
+	};
+
+	const addComment = (): void => {
+		const text = composerText.trim();
+		if (text === "") return;
+		pendingRequestId.current = undefined;
+		commentCounter.current += 1;
+		setComments((prev) => [
+			...prev,
+			{ id: `c-${commentCounter.current}`, quote: composerQuote.trim(), text },
+		]);
+		setComposerText("");
+		setComposerQuote("");
+		setComposerOpen(false);
+		setCommentError(undefined);
+	};
+
+	const removeComment = (id: string): void => {
+		pendingRequestId.current = undefined;
+		setComments((prev) => prev.filter((item) => item.id !== id));
+		setCommentError(undefined);
+	};
+
+	const sendComments = async (): Promise<void> => {
+		if (!onSendComments || sendingComments) return;
+		const built = buildDocumentCommentsMessage(file.path, comments);
+		if (!built.ok) {
+			setCommentError(
+				built.reason === "too-long"
+					? tr("Comments are too long to send in one message ({n} characters).", {
+							n: built.length,
+						})
+					: tr("Add a comment before sending."),
+			);
+			return;
+		}
+		if (!pendingRequestId.current) {
+			pendingRequestId.current =
+				typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+					? crypto.randomUUID()
+					: `doc-${Date.now()}-${commentCounter.current}`;
+		}
+		setSendingComments(true);
+		setCommentError(undefined);
+		try {
+			await onSendComments(built.message, pendingRequestId.current);
+			if (!alive.current) return;
+			pendingRequestId.current = undefined;
+			setComments([]);
+			setComposerOpen(false);
+			onDismissOverlay?.();
+			onClose();
+		} catch (cause) {
+			if (!alive.current) return;
+			if (cause instanceof UnauthorizedError) {
+				onUnauthorizedRef.current?.();
+			} else {
+				setCommentError(cause instanceof Error ? cause.message : String(cause));
+			}
+		} finally {
+			if (alive.current) setSendingComments(false);
+		}
+	};
+
 	return (
 		<Modal
 			className="modal library-doc-modal"
 			labelledBy="library-doc-title"
-			onClose={onClose}
-			dismissOnBackdrop
+			onClose={requestClose}
+			canClose={!busy}
+			dismissOnBackdrop={!hasPendingWork && !busy}
 		>
 			<div className="modal-head library-doc-head">
 				<div className="library-doc-meta">
 					<h2 id="library-doc-title">{fileName}</h2>
-					<span className="library-doc-size quiet tnum">{formatSize(file.size)}</span>
+					<span className="library-doc-size quiet tnum">{formatSize(fileSize)}</span>
 				</div>
 				<div className="library-doc-actions">
+					{editable ? (
+						// biome-ignore lint/a11y/useSemanticElements: compact segmented toggle matching modal header pills
+						<div className="library-doc-modes" role="group" aria-label={tr("Document view")}>
+							<button
+								type="button"
+								className={mode === "read" ? "library-doc-mode active" : "library-doc-mode"}
+								aria-pressed={mode === "read"}
+								disabled={busy}
+								onClick={() => switchMode("read")}
+							>
+								{tr("Read")}
+							</button>
+							<button
+								type="button"
+								className={mode === "edit" ? "library-doc-mode active" : "library-doc-mode"}
+								aria-pressed={mode === "edit"}
+								disabled={busy}
+								onClick={() => switchMode("edit")}
+							>
+								{tr("Edit")}
+							</button>
+						</div>
+					) : null}
+					{mode === "edit" && editable ? (
+						<button
+							type="button"
+							className="primary small"
+							disabled={saving || !dirty}
+							onClick={() => void handleSave(false)}
+						>
+							{saving ? tr("Saving…") : tr("Save")}
+						</button>
+					) : null}
 					{onAttach ? (
 						<button
 							type="button"
 							className="ghost small"
+							disabled={busy || dirty}
 							onClick={() => {
 								onAttach();
 								onClose();
@@ -156,11 +458,63 @@ export function LibraryDocModal(props: {
 						<Icon name="install" size={14} />
 						{tr("Download")}
 					</a>
-					<button type="button" className="ghost small" onClick={onClose}>
+					<button type="button" className="ghost small" disabled={busy} onClick={requestClose}>
 						{tr("Close")}
 					</button>
 				</div>
 			</div>
+
+			{confirmDiscard ? (
+				<div className="library-doc-banner" role="alert">
+					<span>{tr("Discard unsaved changes?")}</span>
+					<div className="library-doc-banner-actions">
+						<button
+							type="button"
+							className="ghost small"
+							onClick={() => setConfirmDiscard(undefined)}
+						>
+							{tr("Keep editing")}
+						</button>
+						<button type="button" className="danger small" onClick={discardChanges}>
+							{tr("Discard")}
+						</button>
+					</div>
+				</div>
+			) : null}
+
+			{conflict ? (
+				<div className="library-doc-banner" role="alert">
+					<span>{tr("This file changed on disk since you opened it.")}</span>
+					<div className="library-doc-banner-actions">
+						<button
+							type="button"
+							className="ghost small"
+							disabled={saving}
+							onClick={() => setReloadNonce((n) => n + 1)}
+						>
+							{tr("Reload")}
+						</button>
+						<button
+							type="button"
+							className="danger small"
+							disabled={saving}
+							onClick={() => void handleSave(true)}
+						>
+							{tr("Overwrite")}
+						</button>
+					</div>
+				</div>
+			) : null}
+
+			{saveError ? (
+				<Alert message={tr("Couldn't save the file.")} details={saveError} live />
+			) : null}
+
+			{savedNotice && !dirty && !conflict && !saveError ? (
+				<p className="quiet library-doc-saved" role="status">
+					{tr("Saved.")}
+				</p>
+			) : null}
 
 			{loadState.status === "loading" ? (
 				<p className="quiet library-doc-status" role="status">
@@ -182,9 +536,145 @@ export function LibraryDocModal(props: {
 				<Alert message={tr("Couldn't open the file.")} details={loadState.message} live />
 			) : null}
 
-			{loadState.status === "ready" && kind === "markdown" ? (
-				<div className="library-doc-body library-doc-md">
-					<Markdown text={loadState.text} />
+			{loadState.status === "ready" && kind === "markdown" && mode === "read" ? (
+				<div className="library-doc-body">
+					{canComment ? (
+						<div className="library-doc-comment-bar">
+							{selectionQuote ? (
+								<button
+									type="button"
+									className="primary small"
+									disabled={busy}
+									onPointerDown={(event) => event.preventDefault()}
+									onClick={() => openCommentComposer(selectionQuote)}
+								>
+									{tr("Comment on selection")}
+								</button>
+							) : null}
+							<button
+								type="button"
+								className="ghost small"
+								disabled={busy}
+								onClick={() => openCommentComposer("")}
+							>
+								{tr("Add comment")}
+							</button>
+							{comments.length > 0 ? (
+								<span className="quiet library-doc-count tnum">
+									{trPlural(comments.length, "{n} queued comment", "{n} queued comments")}
+								</span>
+							) : null}
+						</div>
+					) : null}
+					<div ref={mdRef} className="library-doc-md">
+						<Markdown text={loadState.text} />
+					</div>
+					{composerOpen ? (
+						<div className="library-doc-comment-composer">
+							{composerQuote ? (
+								<blockquote className="library-doc-comment-quote">{composerQuote}</blockquote>
+							) : null}
+							<label className="sr-only" htmlFor="library-doc-comment-input">
+								{tr("Review comment")}
+							</label>
+							<textarea
+								id="library-doc-comment-input"
+								ref={commentInputRef}
+								className="library-doc-comment-input"
+								rows={3}
+								value={composerText}
+								onChange={(event) => setComposerText(event.target.value)}
+								placeholder={tr("Write a comment for the bot…")}
+							/>
+							<div className="library-doc-banner-actions">
+								<button
+									type="button"
+									className="ghost small"
+									onClick={() => {
+										setComposerOpen(false);
+										setComposerText("");
+										setComposerQuote("");
+									}}
+								>
+									{tr("Cancel")}
+								</button>
+								<button
+									type="button"
+									className="primary small"
+									disabled={composerText.trim() === ""}
+									onClick={addComment}
+								>
+									{tr("Add")}
+								</button>
+							</div>
+						</div>
+					) : null}
+					{comments.length > 0 ? (
+						<div className="library-doc-comments">
+							<ul className="library-doc-comment-list">
+								{comments.map((item) => (
+									<li key={item.id} className="library-doc-comment-item">
+										<div className="library-doc-comment-copy">
+											{item.quote ? (
+												<blockquote className="library-doc-comment-quote">{item.quote}</blockquote>
+											) : null}
+											<p className="library-doc-comment-text">{item.text}</p>
+										</div>
+										<button
+											type="button"
+											className="ghost small"
+											disabled={sendingComments}
+											onClick={() => removeComment(item.id)}
+										>
+											{tr("Remove")}
+										</button>
+									</li>
+								))}
+							</ul>
+							{commentError ? (
+								<Alert message={tr("Couldn't send comments.")} details={commentError} live />
+							) : null}
+							<div className="library-doc-comment-send">
+								<button
+									type="button"
+									className="primary small"
+									disabled={sendingComments}
+									onClick={() => void sendComments()}
+								>
+									{sendingComments
+										? tr("Sending…")
+										: trPlural(
+												comments.length,
+												"Send {n} comment to chat",
+												"Send {n} comments to chat",
+											)}
+								</button>
+							</div>
+						</div>
+					) : commentError ? (
+						<Alert message={tr("Couldn't send comments.")} details={commentError} live />
+					) : null}
+				</div>
+			) : null}
+
+			{loadState.status === "ready" && kind === "markdown" && mode === "edit" ? (
+				<div className="library-doc-body">
+					<label className="sr-only" htmlFor="library-doc-editor">
+						{tr("Edit {name}", { name: fileName })}
+					</label>
+					<textarea
+						id="library-doc-editor"
+						ref={editorRef}
+						className="library-doc-editor"
+						value={draft}
+						disabled={saving}
+						spellCheck={false}
+						onChange={(event) => {
+							setDraft(event.target.value);
+							setSavedNotice(false);
+						}}
+						onKeyDown={onEditorKeyDown}
+					/>
 				</div>
 			) : null}
 
