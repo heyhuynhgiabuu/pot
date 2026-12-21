@@ -185,18 +185,21 @@ export class PasskeyStore {
 			throw new PasskeyStoreError("corrupt", "passkey disappeared during sign-in");
 		}
 		const existing = records[index] as PasskeyRecord;
-		this.lastUsed.set(id, Math.max(this.lastUsed.get(id) ?? 0, now));
 		const counterIncreased = nextSignCount > existing.signCount;
 		const dueForLastUsed =
 			existing.lastUsedAt === undefined ||
 			now - existing.lastUsedAt >= PASSKEY_LAST_USED_PERSIST_MS;
-		if (!counterIncreased && !dueForLastUsed) return;
+		if (!counterIncreased && !dueForLastUsed) {
+			this.lastUsed.set(id, Math.max(this.lastUsed.get(id) ?? 0, now));
+			return;
+		}
 		records[index] = {
 			...existing,
 			signCount: Math.max(existing.signCount, nextSignCount),
 			lastUsedAt: Math.max(existing.lastUsedAt ?? 0, now),
 		};
 		this.write(records);
+		this.lastUsed.set(id, Math.max(this.lastUsed.get(id) ?? 0, now));
 	}
 
 	/** Remove one passkey by hex SHA-256 id; throws on corrupt store so corruption is never silently wiped. */
@@ -305,7 +308,8 @@ function validateRecord(raw: unknown): PasskeyRecord | undefined {
 	if (
 		typeof item.publicKeySpki !== "string" ||
 		item.publicKeySpki.length === 0 ||
-		!BASE64_PATTERN.test(item.publicKeySpki)
+		!BASE64_PATTERN.test(item.publicKeySpki) ||
+		Buffer.from(item.publicKeySpki, "base64").toString("base64") !== item.publicKeySpki
 	) {
 		return undefined;
 	}

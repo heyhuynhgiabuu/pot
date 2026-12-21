@@ -200,21 +200,21 @@ async function rawRequest(
 	} = {},
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; text: string }> {
 	return new Promise((resolve, reject) => {
-		const req = http.request(
-			url,
-			{ method: options.method ?? "GET", headers: options.headers },
-			(res) => {
-				const chunks: Buffer[] = [];
-				res.on("data", (chunk) => chunks.push(chunk));
-				res.on("end", () =>
-					resolve({
-						status: res.statusCode ?? 0,
-						headers: res.headers,
-						text: Buffer.concat(chunks).toString("utf8"),
-					}),
-				);
-			},
-		);
+		const headers: Record<string, string> = { ...options.headers };
+		if (options.body !== undefined && !("Content-Length" in headers)) {
+			headers["Content-Length"] = String(Buffer.byteLength(options.body));
+		}
+		const req = http.request(url, { method: options.method ?? "GET", headers }, (res) => {
+			const chunks: Buffer[] = [];
+			res.on("data", (chunk) => chunks.push(chunk));
+			res.on("end", () =>
+				resolve({
+					status: res.statusCode ?? 0,
+					headers: res.headers,
+					text: Buffer.concat(chunks).toString("utf8"),
+				}),
+			);
+		});
 		req.on("error", reject);
 		if (options.body !== undefined) req.end(options.body);
 		else req.end();
@@ -1032,6 +1032,21 @@ test("PasskeyStore enforces 0600, MAX_PASSKEYS cap, throttled lastUsedAt, corrup
 		);
 		assert.equal(readFileSync(file, "utf8"), "{not-json");
 		assert.equal(logs.length, 1);
+
+		// Non-canonical publicKeySpki ("===") is rejected as corrupt.
+		writeFileSync(
+			file,
+			JSON.stringify({
+				version: 1,
+				passkeys: [{ ...makeRec(1), publicKeySpki: "===" }],
+			}),
+			{ mode: 0o600 },
+		);
+		assert.equal(store.hasAnyForRpId("localhost"), false);
+		assert.throws(
+			() => store.listStrict(),
+			(err: unknown) => err instanceof PasskeyStoreError && err.code === "corrupt",
+		);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -1068,5 +1083,300 @@ test("SIGNIN_FILES serves /signin.js and /signin.css without cookie, refuses POS
 		await web?.close();
 		await bot.close();
 		rmSync(uiDir, { recursive: true, force: true });
+	}
+});
+
+test("challenge expiry, caps (32/64 -> 429), session binding, logout clear, userHandle mismatch, ED=0 trailing, even RSA, and DELETE", async () => {
+	const dir = tempDir();
+	let now = 1_700_000_000_000;
+	const bot = await openFauxBot(dir, { now: () => now });
+	const auth = new Auth(
+		Buffer.alloc(32, 14),
+		new (await import("../../src/web/session-store.ts")).SessionStore(bot.stateDir),
+		() => now,
+	);
+	const web = await startWebServer({
+		bot,
+		auth,
+		host: "127.0.0.1",
+		port: 0,
+		authRate: { burst: 200, perMinute: 200, globalBurst: 200, globalPerMinute: 200 },
+	});
+	try {
+		const localHost = `localhost:${web.port}`;
+		const localOrigin = `http://${localHost}`;
+		const signInNewSession = async (): Promise<string> => {
+			const link = new URL(web.signinUrl());
+			const res = await rawRequest(`${web.url}${link.pathname}${link.search}`);
+			return res.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+		};
+		const cookieA = await signInNewSession();
+		const cookieB = await signInNewSession();
+
+		const beginReg = async (cookie: string) =>
+			rawRequest(`${web.url}/api/passkeys/register/options`, {
+				method: "POST",
+				headers: {
+					Host: localHost,
+					Origin: localOrigin,
+					Cookie: cookie,
+					"Content-Type": "application/json",
+				},
+				body: "{}",
+			});
+
+		const ec = makeEcPair();
+		const credId = randomBytes(20);
+		const credB64 = credId.toString("base64url");
+		const makeRegBody = (ceremonyId: string, challenge: string, att: Buffer) =>
+			JSON.stringify({
+				ceremonyId,
+				id: credB64,
+				rawId: credB64,
+				type: "public-key",
+				response: {
+					clientDataJSON: Buffer.from(
+						JSON.stringify({ type: "webauthn.create", challenge, origin: localOrigin }),
+					).toString("base64url"),
+					attestationObject: att.toString("base64url"),
+				},
+			});
+
+		// Cross-session verifyRegistration fails with 401.
+		const crossOpt = JSON.parse((await beginReg(cookieA)).text) as {
+			ceremonyId: string;
+			publicKey: { challenge: string };
+		};
+		const crossRes = await rawRequest(`${web.url}/api/passkeys/register/verify`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				Cookie: cookieB,
+				"Content-Type": "application/json",
+			},
+			body: makeRegBody(
+				crossOpt.ceremonyId,
+				crossOpt.publicKey.challenge,
+				buildAttestation({ rpId: "localhost", credId, cose: ec.cose }),
+			),
+		});
+		assert.equal(crossRes.status, 401);
+
+		// POST /api/logout clears pending register challenges for that session.
+		const logoutOpt = JSON.parse((await beginReg(cookieB)).text) as {
+			ceremonyId: string;
+			publicKey: { challenge: string };
+		};
+		const logoutRes = await rawRequest(`${web.url}/api/logout`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				Cookie: cookieB,
+				"Content-Type": "application/json",
+			},
+			body: "{}",
+		});
+		assert.equal(logoutRes.status, 200);
+		const afterLogout = await rawRequest(`${web.url}/api/passkeys/register/verify`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				Cookie: cookieA,
+				"Content-Type": "application/json",
+			},
+			body: makeRegBody(
+				logoutOpt.ceremonyId,
+				logoutOpt.publicKey.challenge,
+				buildAttestation({ rpId: "localhost", credId, cose: ec.cose }),
+			),
+		});
+		assert.equal(afterLogout.status, 401);
+
+		// Challenge TTL expiry (> 5 minutes) returns 401.
+		const expOpt = JSON.parse((await beginReg(cookieA)).text) as {
+			ceremonyId: string;
+			publicKey: { challenge: string };
+		};
+		now += 5 * 60 * 1000 + 1;
+		const expiredRes = await rawRequest(`${web.url}/api/passkeys/register/verify`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				Cookie: cookieA,
+				"Content-Type": "application/json",
+			},
+			body: makeRegBody(
+				expOpt.ceremonyId,
+				expOpt.publicKey.challenge,
+				buildAttestation({ rpId: "localhost", credId, cose: ec.cose }),
+			),
+		});
+		assert.equal(expiredRes.status, 401);
+
+		// Even RSA modulus is rejected with 400.
+		const evenRsa = makeRsaPair(2048);
+		const evenN = Buffer.from(evenRsa.cose.get(-1n) as Uint8Array);
+		evenN[evenN.length - 1] = (evenN[evenN.length - 1] as number) & 0xfe;
+		evenRsa.cose.set(-1n, evenN);
+		const evenOpt = JSON.parse((await beginReg(cookieA)).text) as {
+			ceremonyId: string;
+			publicKey: { challenge: string };
+		};
+		const evenRes = await rawRequest(`${web.url}/api/passkeys/register/verify`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				Cookie: cookieA,
+				"Content-Type": "application/json",
+			},
+			body: makeRegBody(
+				evenOpt.ceremonyId,
+				evenOpt.publicKey.challenge,
+				buildAttestation({ rpId: "localhost", credId, cose: evenRsa.cose }),
+			),
+		});
+		assert.equal(evenRes.status, 400);
+
+		// ED=0 with trailing bytes in authData is rejected with 400.
+		const trailingHeader = Buffer.alloc(37 + 16 + 2);
+		sha256("localhost").copy(trailingHeader, 0);
+		trailingHeader[32] = 0x45;
+		trailingHeader.writeUInt16BE(credId.length, 53);
+		const trailingAtt = encodeCbor(
+			new Map<string, Encodable>([
+				["fmt", "none"],
+				["attStmt", new Map()],
+				[
+					"authData",
+					Buffer.concat([trailingHeader, credId, encodeCbor(ec.cose), Buffer.from([0x01])]),
+				],
+			]),
+		);
+		const trailOpt = JSON.parse((await beginReg(cookieA)).text) as {
+			ceremonyId: string;
+			publicKey: { challenge: string };
+		};
+		const trailRes = await rawRequest(`${web.url}/api/passkeys/register/verify`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				Cookie: cookieA,
+				"Content-Type": "application/json",
+			},
+			body: makeRegBody(trailOpt.ceremonyId, trailOpt.publicKey.challenge, trailingAtt),
+		});
+		assert.equal(trailRes.status, 400);
+
+		// Register valid credential, verify userHandle mismatch -> 401.
+		const goodOpt = JSON.parse((await beginReg(cookieA)).text) as {
+			ceremonyId: string;
+			publicKey: { challenge: string };
+		};
+		const savedRes = await rawRequest(`${web.url}/api/passkeys/register/verify`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				Cookie: cookieA,
+				"Content-Type": "application/json",
+			},
+			body: makeRegBody(
+				goodOpt.ceremonyId,
+				goodOpt.publicKey.challenge,
+				buildAttestation({ rpId: "localhost", credId, cose: ec.cose }),
+			),
+		});
+		assert.equal(savedRes.status, 201);
+		const savedId = (JSON.parse(savedRes.text) as { passkey: { id: string } }).passkey.id;
+
+		const authOpt = JSON.parse(
+			(
+				await rawRequest(`${web.url}/api/auth/passkey/options`, {
+					method: "POST",
+					headers: { Host: localHost, Origin: localOrigin, "Content-Type": "application/json" },
+					body: "{}",
+				})
+			).text,
+		) as { ceremonyId: string; publicKey: { challenge: string } };
+		const wrongHandle = await rawRequest(`${web.url}/api/auth/passkey/verify`, {
+			method: "POST",
+			headers: { Host: localHost, Origin: localOrigin, "Content-Type": "application/json" },
+			body: JSON.stringify({
+				ceremonyId: authOpt.ceremonyId,
+				id: credB64,
+				rawId: credB64,
+				type: "public-key",
+				response: {
+					...buildAssertion({
+						rpId: "localhost",
+						privateKey: ec.privateKey,
+						alg: "ES256",
+						challenge: authOpt.publicKey.challenge,
+						origin: localOrigin,
+					}),
+					userHandle: Buffer.alloc(32, 0xaa).toString("base64url"),
+				},
+			}),
+		});
+		assert.equal(wrongHandle.status, 401);
+
+		// Register challenge cap (32 -> 429) and auth challenge cap (64 -> 429).
+		for (let i = 0; i < 32; i++) assert.equal((await beginReg(cookieA)).status, 200);
+		const regCap = await beginReg(cookieA);
+		assert.equal(regCap.status, 429);
+		assert.ok(Number(regCap.headers["retry-after"]) >= 1);
+
+		for (let i = 0; i < 64; i++) {
+			const res = await rawRequest(`${web.url}/api/auth/passkey/options`, {
+				method: "POST",
+				headers: { Host: localHost, Origin: localOrigin, "Content-Type": "application/json" },
+				body: "{}",
+			});
+			assert.equal(res.status, 200);
+		}
+		const authCap = await rawRequest(`${web.url}/api/auth/passkey/options`, {
+			method: "POST",
+			headers: { Host: localHost, Origin: localOrigin, "Content-Type": "application/json" },
+			body: "{}",
+		});
+		assert.equal(authCap.status, 429);
+		assert.ok(Number(authCap.headers["retry-after"]) >= 1);
+
+		// DELETE /api/passkeys/:id returns 200, second delete 404, list is empty.
+		const del1 = await rawRequest(`${web.url}/api/passkeys/${savedId}`, {
+			method: "DELETE",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				Cookie: cookieA,
+				"Content-Type": "application/json",
+			},
+			body: "{}",
+		});
+		assert.equal(del1.status, 200, del1.text);
+		const del2 = await rawRequest(`${web.url}/api/passkeys/${savedId}`, {
+			method: "DELETE",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				Cookie: cookieA,
+				"Content-Type": "application/json",
+			},
+			body: "{}",
+		});
+		assert.equal(del2.status, 404);
+		const listAfter = await rawRequest(`${web.url}/api/passkeys`, {
+			headers: { Host: localHost, Cookie: cookieA },
+		});
+		assert.deepEqual(JSON.parse(listAfter.text).passkeys, []);
+	} finally {
+		await web.close();
+		await bot.close();
 	}
 });

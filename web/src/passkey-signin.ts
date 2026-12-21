@@ -56,6 +56,7 @@ export async function signInWithPasskey(): Promise<PasskeySignInResult> {
 		});
 		if (res.status === 409) return { ok: false, code: "none" };
 		if (res.status === 429) return { ok: false, code: "rate_limited" };
+		if (res.status === 400) return { ok: false, code: "unsupported" };
 		if (!res.ok) return { ok: false, code: "failed" };
 		optionsReply = (await res.json()) as PasskeyAuthOptionsReply;
 	} catch {

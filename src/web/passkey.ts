@@ -680,7 +680,12 @@ function coseKeyToSpki(value: CborValue): { algorithm: PasskeyAlgorithm; spkiDer
 	} else if (kty === 3n && alg === -257n) {
 		const n = value.get(-1n);
 		const e = value.get(-2n);
-		if (!(n instanceof Uint8Array) || n.length === 0 || n[0] === 0) {
+		if (
+			!(n instanceof Uint8Array) ||
+			n.length === 0 ||
+			n[0] === 0 ||
+			((n[n.length - 1] as number) & 1) === 0
+		) {
 			throw new HttpError(400, "invalid RSA modulus");
 		}
 		const nBits = bitLength(n);
