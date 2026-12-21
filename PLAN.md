@@ -8,6 +8,8 @@ owner's words.
 
 ## Now
 
+**`v0.1.5` (`#40`–`#43`):** added iOS-reusable `PotCore` and Remote HTTPS server mode in `apps/pot-mac` (`#40`), upgraded to Gondolin `0.15.0` with HTTP `Range` `206` inline media players, `LibraryMediaModal`, `pot-alpine` custom VM image + `media-tools` skill, and ~35% prompt/tool-schema diet (`#41`), switched uploads to disk-streaming with a `100 MiB` playable-media / `20 MiB` general split cap plus narrow-viewport lightbox stacking and focus-restore fixes (`#42`), and pinned verified auto-download of prebuilt `pot-alpine` VM images (`vm-image-v0.15.0-1`) in `ensure-guest-assets.ts` with automatic offline fallback to stock Gondolin (`#43`).
+
 **Hardening & `v0.1.3`–`v0.1.4` (`#33`–`#38`):** upgraded to `pi-images` (`createNodePiImages` + `createFitImagesExtension`), MCP `isMcpInputSchemaDeclarable` + `ToolNamespace.pending` + compact codemode catalogs (`#33`), custom AI providers with model discovery and context/output limit overrides (`#34`), SQLite-backed `notify.sqlite` / `push-outbox.sqlite` with retry backoff and signal-driven job/voice wakeups (`#35`), sticky 1:1 memory taint quarantine + compact index + lossless dreaming, native `pi-durable` parked approvals (`beforeTool` `sleep` + `ApprovalDecisionSignal`), file-locked atomic egress (`grants.lock`, `active-run.json`, `blocked.<runId>.jsonl` / `blocked.ambiguous.jsonl`), durable denial circuit breaker, focus-gated `useSeen`/`sw.js` (`#36`), edge-case hardening + `v0.1.3` (`#37`), and named revocable device sessions (`GET/DELETE /api/sessions`, `PotMac/1.0` macOS label) + `PI_BOT_EXTERNAL_URL` / `pot login --url` (`#38`).
 
 **Phase A+ (`#211`–`#215`)**, clipboard image/video paste & inline image previews (`ace63f4`, `65bed51`), and

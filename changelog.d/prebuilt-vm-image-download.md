@@ -1,0 +1,1 @@
+Installing or updating Pot now automatically downloads the prebuilt bot computer image with media and document tools included, so you no longer need to build it manually. If the download is unavailable, Pot falls back to the standard image automatically.

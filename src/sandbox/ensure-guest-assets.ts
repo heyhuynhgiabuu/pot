@@ -10,7 +10,7 @@ import {
 	hasGuestAssets,
 } from "@earendil-works/gondolin";
 
-import { inspectActiveGuestImage } from "./pot-image.ts";
+import { ensurePinnedPotImage, inspectActiveGuestImage } from "./pot-image.ts";
 
 /** Injectable dependencies for testing `ensureGuestAssetsCli` without network access. */
 export type EnsureGuestDeps = {
@@ -21,33 +21,44 @@ export type EnsureGuestDeps = {
 	ensureGuestAssets: () => Promise<GuestAssets>;
 	getAssetDirectory: () => string;
 	hasCustomImage?: () => Promise<{ imagePath: string; buildId?: string } | undefined>;
+	ensureCustomImage?: () => Promise<
+		{ imagePath: string; buildId: string; downloaded: boolean } | undefined
+	>;
 };
 
-/** Ensures the Gondolin guest VM image is present, printing where it is stored and skipping when already present or sandbox is off. */
-export async function ensureGuestAssetsCli(
-	deps: EnsureGuestDeps = {
+function defaultEnsureGuestDeps(out: (line: string) => void): EnsureGuestDeps {
+	return {
 		sandboxEnv: process.env.PI_BOT_SANDBOX,
 		guestDir: process.env.GONDOLIN_GUEST_DIR,
 		potVmImageDir: process.env.POT_VM_IMAGE_DIR,
 		hasGuestAssets,
 		ensureGuestAssets,
 		getAssetDirectory,
-	},
+		ensureCustomImage: () => ensurePinnedPotImage({ onStatus: out }),
+	};
+}
+
+/** Ensures a verified Pot custom image or stock Gondolin guest VM image is present, falling back to stock if custom download fails. */
+export async function ensureGuestAssetsCli(
+	deps?: EnsureGuestDeps,
 	out: (line: string) => void = (line) => console.log(line),
+	err: (line: string) => void = (line) => console.error(line),
 ): Promise<number> {
-	if (deps.sandboxEnv === "off") {
+	const resolved = deps ?? defaultEnsureGuestDeps(out);
+	const guestDir = resolved.guestDir?.trim() || undefined;
+	if (resolved.sandboxEnv === "off") {
 		out("Skipping guest VM image download (PI_BOT_SANDBOX=off).");
 		return 0;
 	}
-	if (!deps.guestDir?.trim()) {
+	if (!guestDir) {
 		const checkCustom =
-			deps.hasCustomImage ??
+			resolved.hasCustomImage ??
 			(async () => {
 				const customEnv: NodeJS.ProcessEnv = { ...process.env };
-				if (deps.guestDir === undefined) delete customEnv.GONDOLIN_GUEST_DIR;
-				else customEnv.GONDOLIN_GUEST_DIR = deps.guestDir;
-				if (deps.potVmImageDir === undefined) delete customEnv.POT_VM_IMAGE_DIR;
-				else customEnv.POT_VM_IMAGE_DIR = deps.potVmImageDir;
+				if (guestDir === undefined) delete customEnv.GONDOLIN_GUEST_DIR;
+				else customEnv.GONDOLIN_GUEST_DIR = guestDir;
+				if (resolved.potVmImageDir === undefined) delete customEnv.POT_VM_IMAGE_DIR;
+				else customEnv.POT_VM_IMAGE_DIR = resolved.potVmImageDir;
 				const active = await inspectActiveGuestImage({ env: customEnv });
 				return active?.source === "pot-custom"
 					? { imagePath: active.imagePath, buildId: active.buildId }
@@ -60,20 +71,35 @@ export async function ensureGuestAssetsCli(
 			);
 			return 0;
 		}
-		if (deps.potVmImageDir?.trim()) {
-			throw new Error(`POT_VM_IMAGE_DIR (${deps.potVmImageDir}) does not hold a valid guest image`);
+		if (resolved.potVmImageDir?.trim()) {
+			throw new Error(
+				`POT_VM_IMAGE_DIR (${resolved.potVmImageDir}) does not hold a valid guest image`,
+			);
+		}
+		if (resolved.ensureCustomImage) {
+			try {
+				const fetched = await resolved.ensureCustomImage();
+				if (fetched) {
+					out(`Pot custom VM image ready at ${fetched.imagePath} (${fetched.buildId}).`);
+					return 0;
+				}
+			} catch (error) {
+				err(
+					`Warning: failed to download Pot custom VM image (${error instanceof Error ? error.message : String(error)}); falling back to stock Gondolin image.`,
+				);
+			}
 		}
 	}
-	if (deps.hasGuestAssets()) {
-		out(`Gondolin guest VM image already present at ${deps.getAssetDirectory()}.`);
+	if (resolved.hasGuestAssets()) {
+		out(`Gondolin guest VM image already present at ${resolved.getAssetDirectory()}.`);
 		return 0;
 	}
 	// gondolin only loads from GONDOLIN_GUEST_DIR and never downloads into it.
-	if (deps.guestDir)
-		throw new Error(`GONDOLIN_GUEST_DIR (${deps.guestDir}) does not hold a complete guest image`);
-	const targetDir = deps.getAssetDirectory();
+	if (guestDir)
+		throw new Error(`GONDOLIN_GUEST_DIR (${guestDir}) does not hold a complete guest image`);
+	const targetDir = resolved.getAssetDirectory();
 	out(`Downloading Gondolin guest VM image (~330 MB) to ${targetDir}...`);
-	const assets = await deps.ensureGuestAssets();
+	const assets = await resolved.ensureGuestAssets();
 	out(`Gondolin guest VM image ready at ${path.dirname(assets.rootfsPath)}.`);
 	return 0;
 }

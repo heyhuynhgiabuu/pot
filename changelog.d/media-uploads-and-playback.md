@@ -1,0 +1,1 @@
+Videos and audio files up to 100 MB can now be uploaded, played right inside chat and the Library, and scrubbed smoothly without reloading. Bots also come with built-in media, PDF, and data tools in their computers out of the box.
