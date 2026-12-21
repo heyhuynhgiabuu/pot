@@ -122,7 +122,7 @@ export function LibraryDocModal(props: {
 		void fetch(fileUrl, { credentials: "same-origin", signal: controller.signal })
 			.then(async (res) => {
 				if (res.status === 401) {
-					onUnauthorizedRef.current?.();
+					if (!controller.signal.aborted) onUnauthorizedRef.current?.();
 					return;
 				}
 				if (!res.ok) {
@@ -207,7 +207,7 @@ export function LibraryDocModal(props: {
 	const dirty = mode === "edit" && loadState.status === "ready" && draft !== loadState.text;
 	const hasUnsavedComments = comments.length > 0 || composerText.trim() !== "";
 	const busy = saving || sendingComments;
-	const hasPendingWork = dirty || hasUnsavedComments || composerOpen;
+	const hasPendingWork = dirty || hasUnsavedComments;
 
 	const parsedTable = useMemo(() => {
 		if (loadState.status !== "ready" || kind === "markdown") return undefined;
@@ -326,13 +326,20 @@ export function LibraryDocModal(props: {
 	};
 
 	const openCommentComposer = (quote: string): void => {
+		if (sendingComments) return;
 		setCommentError(undefined);
-		setComposerQuote(quote.slice(0, MAX_DOC_COMMENT_QUOTE_CHARS));
-		setComposerText("");
+		const trimmed = quote.slice(0, MAX_DOC_COMMENT_QUOTE_CHARS);
+		if (!composerOpen || composerText.trim() === "") {
+			setComposerQuote(trimmed);
+			setComposerText("");
+		} else if (trimmed !== "") {
+			setComposerQuote(trimmed);
+		}
 		setComposerOpen(true);
 	};
 
 	const addComment = (): void => {
+		if (sendingComments) return;
 		const text = composerText.trim();
 		if (text === "") return;
 		pendingRequestId.current = undefined;
@@ -348,13 +355,14 @@ export function LibraryDocModal(props: {
 	};
 
 	const removeComment = (id: string): void => {
+		if (sendingComments) return;
 		pendingRequestId.current = undefined;
 		setComments((prev) => prev.filter((item) => item.id !== id));
 		setCommentError(undefined);
 	};
 
 	const sendComments = async (): Promise<void> => {
-		if (!onSendComments || sendingComments) return;
+		if (!onSendComments || sendingComments || composerText.trim() !== "") return;
 		const built = buildDocumentCommentsMessage(file.path, comments);
 		if (!built.ok) {
 			setCommentError(
@@ -445,7 +453,7 @@ export function LibraryDocModal(props: {
 						<button
 							type="button"
 							className="ghost small"
-							disabled={busy || dirty}
+							disabled={busy || dirty || hasUnsavedComments}
 							onClick={() => {
 								onAttach();
 								onClose();
@@ -583,6 +591,7 @@ export function LibraryDocModal(props: {
 								className="library-doc-comment-input"
 								rows={3}
 								value={composerText}
+								disabled={busy}
 								onChange={(event) => setComposerText(event.target.value)}
 								placeholder={tr("Write a comment for the bot…")}
 							/>
@@ -590,6 +599,7 @@ export function LibraryDocModal(props: {
 								<button
 									type="button"
 									className="ghost small"
+									disabled={busy}
 									onClick={() => {
 										setComposerOpen(false);
 										setComposerText("");
@@ -601,7 +611,7 @@ export function LibraryDocModal(props: {
 								<button
 									type="button"
 									className="primary small"
-									disabled={composerText.trim() === ""}
+									disabled={busy || composerText.trim() === ""}
 									onClick={addComment}
 								>
 									{tr("Add")}
@@ -638,7 +648,7 @@ export function LibraryDocModal(props: {
 								<button
 									type="button"
 									className="primary small"
-									disabled={sendingComments}
+									disabled={sendingComments || composerText.trim() !== ""}
 									onClick={() => void sendComments()}
 								>
 									{sendingComments

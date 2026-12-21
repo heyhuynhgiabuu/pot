@@ -119,12 +119,18 @@ test("PUT /library/file: enforces If-Match concurrency (400 missing, 409 stale o
 		});
 		assert.equal(missing.status, 400);
 
-		// Wildcard * must not bypass conflict detection.
+		// Wildcard * and weak W/ ETags must not satisfy strong If-Match comparison.
 		const wildcard = await fetchRaw(h, "PUT", fileUrl("note.MD"), {
 			headers: { "If-Match": "*" },
 			body: JSON.stringify({ content: "v2" }),
 		});
 		assert.equal(wildcard.status, 409);
+
+		const weak = await fetchRaw(h, "PUT", fileUrl("note.MD"), {
+			headers: { "If-Match": `W/${etag1}` },
+			body: JSON.stringify({ content: "v2" }),
+		});
+		assert.equal(weak.status, 409);
 
 		// External modification makes etag1 stale -> 409 and preserves disk content.
 		writeFileSync(full, "external-v2-longer", "utf8");

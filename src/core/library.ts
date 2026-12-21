@@ -567,12 +567,12 @@ export async function stageContainedWorkspaceFile(
 	}
 }
 
-/** Check whether an `If-Match` header matches `etag` (comma list, optional `W/`; wildcard `*` rejected). */
+/** Check whether an `If-Match` header strongly matches `etag` (comma list; weak `W/` and wildcard `*` rejected). */
 function matchesIfMatch(header: string | undefined, etag: string): boolean {
 	if (!header) return false;
 	return header
 		.split(",")
-		.map((part) => part.trim().replace(/^W\//, ""))
+		.map((part) => part.trim())
 		.some((part) => part !== "" && part !== "*" && part === etag);
 }
 
