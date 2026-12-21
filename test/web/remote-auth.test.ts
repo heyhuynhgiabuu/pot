@@ -174,6 +174,7 @@ test("/signin rate limits GET and POST per IP with trustProxy isolation and neve
 		assert.ok(Number(a3.headers["retry-after"]) >= 1);
 		assert.equal(a3.headers["content-security-policy"], HTML_CSP);
 		assert.equal(a3.headers["cache-control"], "no-store");
+		assert.equal(a3.headers["referrer-policy"], "no-referrer");
 		assert.equal(a3.text, SIGN_IN_RATE_LIMITED_HTML);
 
 		// IP B is completely unaffected; HEAD /signin returns 405 without spending a rate-limit token.
@@ -182,10 +183,19 @@ test("/signin rate limits GET and POST per IP with trustProxy isolation and neve
 			headers: { "X-Forwarded-For": "198.51.100.2" },
 		});
 		assert.equal(headB.status, 405);
-		const b1 = await rawRequest(`${web.url}/signin?token=bad-b`, {
+		assert.equal(headB.headers.allow, "GET, POST");
+		const b1 = await rawRequest(`${web.url}/signin?token=bad-b1`, {
 			headers: { "X-Forwarded-For": "198.51.100.2" },
 		});
 		assert.equal(b1.status, 401);
+		const b2 = await rawRequest(`${web.url}/signin?token=bad-b2`, {
+			headers: { "X-Forwarded-For": "198.51.100.2" },
+		});
+		assert.equal(b2.status, 401);
+		const b3 = await rawRequest(`${web.url}/signin?token=bad-b3`, {
+			headers: { "X-Forwarded-For": "198.51.100.2" },
+		});
+		assert.equal(b3.status, 429);
 
 		// `/` and PWA manifest are never rate-limited even for IP A.
 		const home = await rawRequest(`${web.url}/`, {
@@ -352,6 +362,14 @@ test("GET /api/server and POST /api/sessions/handoff enforce externalUrl, Host, 
 		const setCookie = redeem.headers["set-cookie"]?.[0] ?? "";
 		assert.ok(setCookie.startsWith(`${SESSION_COOKIE}=v2.`));
 		assert.match(setCookie, /;\s*Secure\b/);
+
+		// X-Forwarded-Proto: https alone sets Secure even on a loopback Host.
+		const loopLink = new URL(web.signinUrl());
+		const loopRedeem = await rawRequest(`${web.url}${loopLink.pathname}${loopLink.search}`, {
+			headers: { "X-Forwarded-Proto": "https" },
+		});
+		assert.equal(loopRedeem.status, 200);
+		assert.match(loopRedeem.headers["set-cookie"]?.[0] ?? "", /;\s*Secure\b/);
 
 		// Valid handoff also succeeds when Host matches externalUrl.
 		const okExternalHost = await rawRequest(`${web.url}/api/sessions/handoff`, {

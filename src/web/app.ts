@@ -1685,7 +1685,8 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 					"Content-Type": "text/html; charset=utf-8",
 					"Content-Security-Policy": HTML_CSP,
 					"Cache-Control": "no-store",
-					"Referrer-Policy": "same-origin",
+					// No form on this page, only /icon-192.png and <a href="/">: never leak ?token= via Referer.
+					"Referrer-Policy": "no-referrer",
 					"Retry-After": String(retryAfter),
 				});
 				res.end(SIGN_IN_RATE_LIMITED_HTML);

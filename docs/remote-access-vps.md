@@ -81,7 +81,7 @@ pot.example.com {
 
 	header {
 		Strict-Transport-Security "max-age=31536000"
-		# Do NOT override Referrer-Policy: Pot sets same-origin on sign-in pages so POST /signin sends Origin.
+		# Do NOT override Referrer-Policy: Pot sets same-origin on 401 sign-in pages so POST /signin sends Origin, and no-referrer on 200/429.
 	}
 
 	# Never log one-time ?token=... values from /signin links.
@@ -99,6 +99,7 @@ pot.example.com {
 				request>uri query {
 					delete token
 				}
+				request>headers>Referer delete
 			}
 		}
 	}
@@ -110,9 +111,11 @@ pot.example.com {
 }
 ```
 
+Ensure `/var/log/caddy` is restricted to the Caddy user (`0750`) and log files are mode `0600`.
+
 ### Verify Log Redaction & Rate Limiting Before Sharing the URL
 
-1. **Canary test:** run `curl -sS "https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" >/dev/null` and confirm `grep CANARY_DO_NOT_LOG /var/log/caddy/pot.log` returns zero matches (and that Pot logs do not contain it either).
+1. **Canary test:** run `curl -sS "https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" >/dev/null` and `curl -sS -H "Referer: https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" "https://pot.example.com/icon-192.png" >/dev/null`, then confirm `grep CANARY_DO_NOT_LOG /var/log/caddy/pot.log` returns zero matches (and that Pot logs do not contain it either). Verify once from a real browser hitting `/signin?token=CANARY_DO_NOT_LOG` so favicon fetches are covered too.
 2. **Per-IP rate-limit test:** from two separate networks (e.g. Wi-Fi and mobile data), exhaust `/signin` on IP A until you receive `429 Too Many Requests` with `Retry-After`, then confirm IP B still receives `401` (not `429`).
 3. **Upload & stream check:** verify SSE live updates arrive immediately, Live Voice WebSocket connects (`/api/voice/live/ws`), and a > 20 MiB MP4 upload succeeds with `201`.
 
@@ -125,7 +128,7 @@ pot.example.com {
 On Oracle Cloud Linux instances, traffic must be allowed in **both** places:
 
 1. **OCI VCN Security List (or NSG):** allow ingress TCP `443` (Caddy), TCP `80` (ACME HTTP-01 unless using DNS-01), and TCP `7000` (`frps`, optionally restricted to your home IP range if static). Keep TCP `8787` closed externally.
-2. **VM OS firewall (`iptables` / `nftables` / `ufw`):** mirror the exact same rules (`443`, `80`, `7000`). Confirm `127.0.0.1:8787` is never exposed publicly (`ss -lntp`).
+2. **VM OS firewall (`iptables` / `nftables` / `ufw`):** mirror the exact same rules (`443`, `80`, `7000`), keeping SSH (`22`) open so you do not lock yourself out. Confirm `127.0.0.1:8787` is never exposed publicly (`ss -lntp`).
 
 ---
 

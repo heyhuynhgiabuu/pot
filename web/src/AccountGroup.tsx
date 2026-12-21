@@ -249,14 +249,11 @@ function SignedInDevices({ onUnauthorized }: { onUnauthorized: () => void }) {
 export function ExternalDeviceSignIn({
 	externalUrl,
 	onUnauthorized,
-	initialQrSvg,
 }: {
 	externalUrl: string;
 	onUnauthorized: () => void;
-	/** Optional pre-built QR data for SSR tests only. */
-	initialQrSvg?: QrSvgData;
 }) {
-	const [qrSvg, setQrSvg] = useState<QrSvgData | undefined>(initialQrSvg);
+	const [qrSvg, setQrSvg] = useState<QrSvgData | undefined>(undefined);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | undefined>();
 	const [copiedKind, setCopiedKind] = useState<"link" | "token" | undefined>();
@@ -397,6 +394,7 @@ export function ExternalDeviceSignIn({
 	};
 
 	const copyValue = (kind: "link" | "token"): void => {
+		if (inFlightRef.current) return;
 		const seq = seqRef.current;
 		const value = kind === "link" ? linkRef.current : tokenRef.current;
 		if (!value) return;
@@ -404,7 +402,14 @@ export function ExternalDeviceSignIn({
 			setError(tr("Could not copy. Try again."));
 			return;
 		}
-		void navigator.clipboard.writeText(value).then(
+		let write: Promise<void>;
+		try {
+			write = navigator.clipboard.writeText(value);
+		} catch {
+			setError(tr("Could not copy. Try again."));
+			return;
+		}
+		void write.then(
 			() => {
 				const current = kind === "link" ? linkRef.current : tokenRef.current;
 				if (!mountedRef.current || seqRef.current !== seq || current !== value) return;
@@ -444,7 +449,7 @@ export function ExternalDeviceSignIn({
 						ref={showBtnRef}
 						type="button"
 						className="primary small"
-						disabled={busy}
+						aria-disabled={busy || undefined}
 						aria-busy={busy}
 						onClick={requestCode}
 					>
@@ -480,7 +485,7 @@ export function ExternalDeviceSignIn({
 							<button
 								type="button"
 								className="ghost small"
-								disabled={busy}
+								aria-disabled={busy || undefined}
 								onClick={() => copyValue("link")}
 							>
 								{copiedKind === "link" ? tr("Copied") : tr("Copy link")}
@@ -488,12 +493,17 @@ export function ExternalDeviceSignIn({
 							<button
 								type="button"
 								className="ghost small"
-								disabled={busy}
+								aria-disabled={busy || undefined}
 								onClick={() => copyValue("token")}
 							>
 								{copiedKind === "token" ? tr("Copied") : tr("Copy token")}
 							</button>
-							<button type="button" className="ghost small" disabled={busy} onClick={requestCode}>
+							<button
+								type="button"
+								className="ghost small"
+								aria-disabled={busy || undefined}
+								onClick={requestCode}
+							>
 								{tr("New code")}
 							</button>
 						</div>
