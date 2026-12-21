@@ -468,6 +468,28 @@ button.attach-image-btn:hover .attach-image {
 	border-color: var(--ink-3);
 }
 
+.generated-media {
+	margin: 6px 0;
+}
+
+.generated-media .attach-media {
+	justify-content: flex-start;
+	margin-top: 0;
+}
+
+.generated-media .attach-media.single > button.attach-image-btn {
+	max-width: min(380px, 100%);
+}
+
+.generated-media .attach-media.single .attach-image {
+	max-height: 420px;
+}
+
+.generated-media .attach-media:not(.single) .attach-image {
+	width: 160px;
+	height: 160px;
+}
+
 .attach-media-players {
 	display: flex;
 	flex-direction: column;

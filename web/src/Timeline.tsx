@@ -72,6 +72,8 @@ export function stepIconFor(family: Family): StepIconName {
 			return "clock";
 		case "share":
 			return "share";
+		case "generate_image":
+			return "image";
 		default:
 			return "dot";
 	}
@@ -884,6 +886,11 @@ export function TurnView(props: {
 				<Fragment key={turn.open ? "sharing-live" : "sharing-finished"}>
 					<div className="share-cards">{shareCards}</div>
 				</Fragment>
+			) : null}
+			{props.slug && turn.generatedImages?.length ? (
+				<div className="generated-media">
+					<AttachmentChips slug={props.slug} attachments={turn.generatedImages} />
+				</div>
 			) : null}
 			{turn.answer ? (
 				// The bot's answer is prose, not a bubble; the group floats in its right gutter, so revealing it never

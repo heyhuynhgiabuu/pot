@@ -228,7 +228,16 @@ export async function main({
 			models,
 			credentials,
 			getDeviceId: () => loadOrCreateDeviceId(bot.stateDir),
-			onConnected: (providerId) => assignDefaultModelOnConnect(bot, models, providerId),
+			onConnected: async (providerId) => {
+				try {
+					await assignDefaultModelOnConnect(bot, models, providerId);
+				} finally {
+					await bot.refreshImageTools();
+				}
+			},
+			onDisconnected: async () => {
+				await bot.refreshImageTools();
+			},
 		});
 		const syncRunningServer = (reply?: SecureAccessReply): void => {
 			if (shuttingDown || !web) return;

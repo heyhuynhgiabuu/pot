@@ -25,6 +25,7 @@ const toolsInWords: Readonly<Record<string, string>> = {
 	web_search: "search the web",
 	web_fetch: "read web pages",
 	skill: "use skills",
+	generate_image: "create images",
 };
 
 /** Show/edit the bot's role and list the capabilities it has in this context. */

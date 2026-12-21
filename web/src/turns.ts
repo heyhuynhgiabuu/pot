@@ -33,6 +33,7 @@ export type Category =
 	| "web_search"
 	| "web_fetch"
 	| "browser"
+	| "generate_image"
 	| "start_job"
 	| "follow_up_job"
 	| "read_job"
@@ -79,6 +80,8 @@ export type Call = {
 	appCall?: AppCallDto;
 	/** Current resolution of the card raised by this call, if loaded. */
 	appDecision?: Exclude<ApprovalInfo["status"], "pending">;
+	/** Images generated and saved to the workspace by a successful `generate_image` call. */
+	images?: readonly AttachmentDto[];
 };
 
 export type Explanation = {
@@ -161,6 +164,8 @@ export type Turn = {
 	durationMs?: number;
 	/** One sentence: "Looked at 3 files and ran a command" ("" when there are no steps). */
 	summary: string;
+	/** Generated images emitted during this turn, shown inline outside folded steps. */
+	generatedImages?: AttachmentDto[];
 };
 
 /** A job's single position in the parent timeline and its durable fallback if it ages out of the list. */
@@ -361,6 +366,7 @@ function categoryOf(name: string): Category {
 		case "web_search":
 		case "web_fetch":
 		case "browser":
+		case "generate_image":
 		case "start_job":
 		case "follow_up_job":
 		case "read_job":
@@ -454,9 +460,13 @@ function makeCall(callId: string, name: string, args: string): Call {
 	return call;
 }
 
-function finish(call: Call, result: { ok: boolean; text: string; durationMs?: number }): void {
+function finish(
+	call: Call,
+	result: { ok: boolean; text: string; durationMs?: number; images?: readonly AttachmentDto[] },
+): void {
 	call.output = result.text;
 	if (result.durationMs !== undefined) call.durationMs = result.durationMs;
+	if (result.ok && result.images?.length) call.images = result.images;
 	// `curl -s` of a blocked host exits 0 with the policy's 403 body: still a failed step for the reader. Only for a
 	// curl/wget call — fetched page text and commands that merely print the phrase are still successful.
 	const blocked = call.category === "web" && EGRESS_BLOCKED.test(result.text);
@@ -651,6 +661,14 @@ function titleOf(
 		}
 		case "web_search":
 			return pickTitle("Searching the web…", "Searched the web", "Couldn't search the web");
+		case "generate_image": {
+			const created = first.images?.length ?? 0;
+			return pickTitle(
+				"Creating an image…",
+				created > 1 ? `Created ${created} images` : "Created an image",
+				"Couldn't create that image",
+			);
+		}
 		case "start_job":
 			return pickTitle(
 				first.subject ? `Starting "${first.subject}"…` : "Starting a background job…",
@@ -831,6 +849,11 @@ export function summarize(calls: readonly Call[]): string {
 			case "web_search":
 				parts.push("searched the web");
 				break;
+			case "generate_image": {
+				const count = list.reduce((sum, call) => sum + (call.images?.length || 1), 0);
+				parts.push(`created ${plural(count, "an image", "images")}`);
+				break;
+			}
 			case "start_job":
 				parts.push(`started ${plural(n, "a background job", "background jobs")}`);
 				break;
@@ -1079,6 +1102,19 @@ function fillTurn(
 		};
 	}
 	turn.summary = summarize(turn.steps.flatMap((step) => step.calls));
+	const seenImages = new Set<string>();
+	const generatedImages: AttachmentDto[] = [];
+	for (const step of turn.steps) {
+		for (const call of step.calls) {
+			if (call.status === "error" || !call.images?.length) continue;
+			for (const image of call.images) {
+				if (seenImages.has(image.path)) continue;
+				seenImages.add(image.path);
+				generatedImages.push(image);
+			}
+		}
+	}
+	if (generatedImages.length > 0) turn.generatedImages = generatedImages;
 	if (firstAt !== undefined) {
 		turn.startedAt = firstAt;
 		if (last?.at !== undefined && last.at > firstAt) turn.durationMs = last.at - firstAt;

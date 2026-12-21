@@ -130,7 +130,9 @@ export async function openFauxBot(
 		models: [{ id: FAUX_MODEL_ID }],
 	});
 	faux.setResponses(options.responses ?? scriptedFauxResponses());
-	const models = createBotModels(fileCredentialStore(`${dataDir}/nonexistent-auth.json`));
+	const models = createBotModels(fileCredentialStore(`${dataDir}/nonexistent-auth.json`), {
+		authContext: { env: async () => undefined, fileExists: async () => false },
+	});
 	models.setProvider(faux.provider);
 	const bot = await openBotHarness({
 		models,

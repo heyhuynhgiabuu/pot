@@ -37,10 +37,16 @@ function About({
 	onUnauthorized: () => void;
 	inGroupChat?: boolean;
 }) {
-	// Group-chat turns never offer `propose_bot`, `propose_app`, or `job` (bots.ts): About in a room does not list them.
+	// Group-chat turns never offer `propose_bot`, `propose_app`, `generate_image`, or `job` (bots.ts): About in a room does not list them.
 	const aboutTools = (bot.tools ?? []).filter(
 		(tool) =>
-			!(inGroupChat && (tool === "propose_bot" || tool === "propose_app" || tool === "job")),
+			!(
+				inGroupChat &&
+				(tool === "propose_bot" ||
+					tool === "propose_app" ||
+					tool === "generate_image" ||
+					tool === "job")
+			),
 	);
 	return (
 		<Card id="about" title={tr("About")}>

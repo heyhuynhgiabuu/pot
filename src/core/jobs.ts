@@ -1529,6 +1529,7 @@ export type Jobs = ReturnType<typeof createJobs>;
 
 async function configureRoutineFloor(tx: Tx, conversation: ConversationId): Promise<void> {
 	// Keep these callable so the routine beforeTool floor returns ROUTINE_RUN_BLOCK, not "unknown tool".
+	// `generate_image` intentionally stays removed on job/routine children via `configureBotChild`.
 	const agent = await tx.doc(AgentDoc, conversation);
 	const blocked = ["routine", "ask_bot", "job", "propose_bot", "propose_app"];
 	if (Array.isArray(agent.tools)) agent.tools = [...new Set([...agent.tools, ...blocked])];

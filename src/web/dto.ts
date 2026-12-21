@@ -24,6 +24,11 @@ import {
 import { connectorBlockText } from "../core/connectors.ts";
 import { type ConnectorRecord, connectorToolName } from "../core/connectors-store.ts";
 import { COMPACTION_ERROR_TEXT } from "../core/context-info.ts";
+import {
+	GENERATED_IMAGE_PATH_RE,
+	IMAGE_GEN_MAX_BYTES,
+	IMAGE_GEN_MAX_COUNT,
+} from "../core/image-gen.ts";
 import type { Reaction } from "../core/reactions.ts";
 import { resultFailureText, resultOutputText } from "../core/render.ts";
 import { ROOM_ENTRY_KIND, ROOM_MSG_KIND, ROOM_NOTE_KIND } from "../core/rooms-store.ts";
@@ -232,6 +237,7 @@ export type EntryDto =
 			durationMs?: number;
 			calls?: AppCallDto[];
 			scriptFailureCovered?: true;
+			images?: readonly MessageAttachment[];
 	  }
 	| { id: number; kind: "reset" };
 
@@ -627,6 +633,10 @@ export function entryDto(
 		const appSteps = script
 			? storedAppCalls(message.toolCallId, message.details, connectors, output)
 			: undefined;
+		const images =
+			!message.isError && message.toolName === "generate_image"
+				? storedGeneratedImages(message.details)
+				: undefined;
 		const text = message.isError ? resultFailureText(entry.data.diagnostics ?? [], output) : output;
 		const durationMs =
 			typeof message.durationMs === "number" &&
@@ -643,6 +653,7 @@ export function entryDto(
 			text: script ? "" : clip(text, MAX_TOOL_TEXT),
 			...(durationMs !== undefined ? { durationMs } : {}),
 			...appSteps,
+			...(images?.length ? { images } : {}),
 		};
 	}
 	if (ResetEntry.is(entry)) return { id, kind: "reset" };
@@ -660,6 +671,45 @@ function toolCalls(message: AssistantMessage): { callId: string; name: string; a
 					? ""
 					: clip(jsonText(redactToolArgs(block.name, block.arguments)), MAX_TOOL_TEXT),
 		}));
+}
+
+function storedGeneratedImages(details: unknown): MessageAttachment[] | undefined {
+	const raw = (details as { generatedImages?: unknown } | undefined)?.generatedImages;
+	if (!Array.isArray(raw)) return undefined;
+	const images: MessageAttachment[] = [];
+	for (const item of raw) {
+		if (images.length >= IMAGE_GEN_MAX_COUNT) break;
+		if (!item || typeof item !== "object") continue;
+		const {
+			path: relPath,
+			name,
+			size,
+		} = item as {
+			path?: unknown;
+			name?: unknown;
+			size?: unknown;
+		};
+		if (typeof relPath !== "string" || !GENERATED_IMAGE_PATH_RE.test(relPath)) continue;
+		if (
+			typeof name !== "string" ||
+			name.length === 0 ||
+			name.length > 200 ||
+			name.includes("/") ||
+			name.includes("\\")
+		) {
+			continue;
+		}
+		if (
+			typeof size !== "number" ||
+			!Number.isSafeInteger(size) ||
+			size <= 0 ||
+			size > IMAGE_GEN_MAX_BYTES
+		) {
+			continue;
+		}
+		images.push({ path: relPath, name, size });
+	}
+	return images.length > 0 ? images : undefined;
 }
 
 function storedAppCalls(

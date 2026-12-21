@@ -8,6 +8,8 @@ owner's words.
 
 ## Now
 
+**Post-`v0.1.6` (`#52` + `generate_image`):** added live SSE transcript streaming and per-bot (`BotRecord.jobModel`) / per-job (`job.start` `model`) model selection for background jobs (`#52`, 0 new tools), plus the context-gated `generate_image` server tool (1 new tool, max 15 → 16) supporting `pi-ai` image providers (`openrouter`/`radius`) and direct Google Gemini (`gemini-3.1-flash-image`) / OpenAI (`gpt-image-2.6-flare`) API keys with symlink-safe `generated/` storage, 5 MiB cap, 4-image per-run cap, spend-limit checks, and inline chat rendering with Lightbox.
+
 **`v0.1.6` (`#44`–`#51`):** added auth rate limiting, `PI_BOT_EXTERNAL_URL` device sign-in, and the VPS + `frp` + Caddy guide (`#44`, `#46`), zero-dependency WebAuthn passkeys (`#45`), encrypted backup of `passkeys.json` plus `Cmd+K` Vietnamese-aware full-text message search (`#47`), in-place Library Markdown editing with strong `If-Match` and inline `<document-comments>` review (`#48`), sandboxed opaque-origin HTML widget preview modal with `APP_CSP` (`#49`), lazy-loading of `JobCard`, routine cards, `ShareDeleteDialog`, and image optimizer with failure-gated `lazyScreen` resets and per-entry jump gating (`#50`), and final search/Library/widget polish plus `v0.1.6` release docs (`#51`).
 
 **`v0.1.5` (`#40`–`#43`):** added iOS-reusable `PotCore` and Remote HTTPS server mode in `apps/pot-mac` (`#40`), upgraded to Gondolin `0.15.0` with HTTP `Range` `206` inline media players, `LibraryMediaModal`, `pot-alpine` custom VM image + `media-tools` skill, and ~35% prompt/tool-schema diet (`#41`), switched uploads to disk-streaming with a `100 MiB` playable-media / `20 MiB` general split cap plus narrow-viewport lightbox stacking and focus-restore fixes (`#42`), and pinned verified auto-download of prebuilt `pot-alpine` VM images (`vm-image-v0.15.0-1`) in `ensure-guest-assets.ts` with automatic offline fallback to stock Gondolin (`#43`).
@@ -125,7 +127,7 @@ change of mind).
 A tool exists only when a bot must cross its sandbox to touch state pi-bot owns (memory, other bots, schedules, jobs,
 a proposed bot, its own transcript). Anything doable with bash/read/write in the VM gets no tool;
 approvals are hooks; files, skills, template sharing, notifications and channels are server work. Connectors never add one tool per
-endpoint. Today: at most 15 tools (4 coding + 8 core server + 3 context-gated; `AGENTS.md` lists them, `test/tools.test.ts` pins them). A new tool needs the owner's OK.
+endpoint. Today: at most 16 tools (4 coding + 8 core server + 4 context-gated; `AGENTS.md` lists them, `test/tools.test.ts` pins them). A new tool needs the owner's OK.
 
 ## Security notes
 

@@ -31,10 +31,11 @@ follow upstream `earendil-works/pi`.
 
 ## Invariants (do not break; each has tests)
 
-- **Tools.** Bots have at most fifteen tools: four VM coding tools (`read`, `write`, `edit`, `bash`; `write`/`edit`/`bash`
+- **Tools.** Bots have at most sixteen tools: four VM coding tools (`read`, `write`, `edit`, `bash`; `write`/`edit`/`bash`
   hidden when Computer is Never), eight core server tools (`memory`, `search_chat`, `routine`, `job`, `skill`,
-  `web_search`, `web_fetch`, `browser`), and three context-gated server tools (`ask_bot` with >= 2 bots; `propose_bot`
-  in lead bot 1:1 owner chat; `propose_app` in 1:1 owner chat). A tool exists only when a bot must cross its sandbox to
+  `web_search`, `web_fetch`, `browser`), and four context-gated server tools (`ask_bot` with >= 2 bots; `propose_bot`
+  in lead bot 1:1 owner chat; `propose_app` in 1:1 owner chat; `generate_image` in 1:1 owner chat when an image provider
+  is connected and Computer is not Never). A tool exists only when a bot must cross its sandbox to
   touch pi-bot state (`PLAN.md` "Built-in tools"). Template sharing is a UI-initiated server flow
   (`POST /api/bots/:slug/share/stage`), not a chat tool; models never write skills directly or see Vault credentials
   (folded into `web_fetch.login`); `web_fetch` and `browser` enforce DNS-pinned SSRF blocking and URL-provenance /
