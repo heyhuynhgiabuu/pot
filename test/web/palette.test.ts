@@ -288,7 +288,40 @@ test("CommandPalette resets active row in the query event handler without a sett
 	assert.doesNotMatch(src, /a new query starts again at the first row/);
 	assert.match(
 		src,
-		/const updateQuery = \(next: string\): void => \{\s*setQuery\(next\);\s*setActive\(0\);\s*\}/,
+		/const updateQuery = \(next: string\): void => \{\s*setQuery\(next\);\s*setActive\(0\);/,
 	);
 	assert.match(src, /onChange=\{\(event\) => updateQuery\(event\.target\.value\)\}/);
+});
+
+test("findEntryTarget matches #entry-, merged data-entry-ids, #ask-, and #job-card-; nextEntryJumpStep returns too-far at maxPages", async () => {
+	const { findEntryTarget, nextEntryJumpStep } = await import("../../web/src/desk.ts");
+	const queried: string[] = [];
+	const target = { id: "hit" };
+	const hit = findEntryTarget(
+		{
+			querySelector(sel: string) {
+				queried.push(sel);
+				return sel.includes("#entry-42") ? target : null;
+			},
+		},
+		{ id: 42 },
+	);
+	assert.equal(hit, target);
+	assert.equal(queried[0], '#entry-42, [data-entry-ids~="42"], #ask-42, #job-card-42');
+	assert.deepEqual(
+		nextEntryJumpStep({
+			nonce: 1,
+			loaded: true,
+			needsRefetch: false,
+			settledNonce: undefined,
+			triedLoadNonce: 1,
+			found: false,
+			loadingOlder: false,
+			error: undefined,
+			nextBefore: 100,
+			pagesLoaded: 20,
+			maxPages: 20,
+		}),
+		{ kind: "too-far" },
+	);
 });

@@ -81,3 +81,45 @@
 	padding: 12px 8px;
 	color: var(--ink-2);
 }
+
+.palette-status {
+	padding: 8px;
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.palette-msg-meta {
+	display: flex;
+	align-items: baseline;
+	gap: 4px;
+	min-width: 0;
+}
+
+.palette-msg-target {
+	font-size: 13px;
+	line-height: 18px;
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.palette-msg-time {
+	margin-left: auto;
+	flex-shrink: 0;
+	color: var(--ink-3);
+	font-size: 11px;
+	line-height: 16px;
+}
+
+.palette-msg-snippet {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 17px;
+	word-break: break-word;
+}

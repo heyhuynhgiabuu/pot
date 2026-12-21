@@ -31,6 +31,7 @@ export function useChatScroll(options: {
 	openEntry: { id: number; fallbackId?: number; nonce: number } | undefined;
 	onEntryNotFound?: () => void;
 	onEntryLoadFailed?: () => void;
+	onEntryTooFar?: () => void;
 	onEntrySettled?: (nonce: number) => void;
 	openCard: { conversation: number; id: string; nonce: number } | undefined;
 }): {
@@ -56,6 +57,7 @@ export function useChatScroll(options: {
 		openEntry,
 		onEntryNotFound,
 		onEntryLoadFailed,
+		onEntryTooFar,
 		onEntrySettled,
 		openCard,
 	} = options;
@@ -86,8 +88,22 @@ export function useChatScroll(options: {
 	entryNotFound.current = onEntryNotFound;
 	const entryLoadFailed = useRef(onEntryLoadFailed);
 	entryLoadFailed.current = onEntryLoadFailed;
+	const entryTooFar = useRef(onEntryTooFar);
+	entryTooFar.current = onEntryTooFar;
 	const entrySettled = useRef(onEntrySettled);
 	entrySettled.current = onEntrySettled;
+	const jumpFlashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const flashedEl = useRef<HTMLElement | undefined>(undefined);
+	useEffect(
+		() => () => {
+			clearTimeout(jumpFlashTimer.current);
+			if (flashedEl.current) {
+				delete flashedEl.current.dataset.jumpFlash;
+				flashedEl.current = undefined;
+			}
+		},
+		[],
+	);
 
 	// Older entries were prepended: keep what the reader looks at where it is. The owner's own new message: follow it
 	// wherever the reader was. Other new output: follow it while at the bottom.
@@ -127,11 +143,16 @@ export function useChatScroll(options: {
 
 	const openedEntry = useRef<number | undefined>(undefined);
 	const triedLoadNonce = useRef<number | undefined>(undefined);
+	const jumpPages = useRef<{ nonce: number; count: number }>({ nonce: -1, count: 0 });
 	useEffect(() => {
 		if (openEntry === undefined) {
 			openedEntry.current = undefined;
 			triedLoadNonce.current = undefined;
+			jumpPages.current = { nonce: -1, count: 0 };
 			return;
+		}
+		if (jumpPages.current.nonce !== openEntry.nonce) {
+			jumpPages.current = { nonce: openEntry.nonce, count: 0 };
 		}
 		const question = findEntryTarget<HTMLElement>(scroller.current, openEntry);
 		const step = nextEntryJumpStep({
@@ -144,15 +165,28 @@ export function useChatScroll(options: {
 			loadingOlder,
 			error,
 			nextBefore,
+			pagesLoaded: jumpPages.current.count,
+			maxPages: 20,
 		});
 		if (step.kind === "focus" && question) {
 			openedEntry.current = openEntry.nonce;
 			stick.current = false;
 			question.scrollIntoView({ block: "center" });
 			question.focus({ preventScroll: true });
+			if (flashedEl.current && flashedEl.current !== question) {
+				delete flashedEl.current.dataset.jumpFlash;
+			}
+			flashedEl.current = question;
+			question.dataset.jumpFlash = "true";
+			clearTimeout(jumpFlashTimer.current);
+			jumpFlashTimer.current = setTimeout(() => {
+				delete question.dataset.jumpFlash;
+				if (flashedEl.current === question) flashedEl.current = undefined;
+			}, 1800);
 			entrySettled.current?.(openEntry.nonce);
 		} else if (step.kind === "load-older") {
 			triedLoadNonce.current = openEntry.nonce;
+			jumpPages.current.count += 1;
 			// The jump places the card itself: a reader's pending "Load older" anchor must not move that page.
 			anchor.current = undefined;
 			forgetShown.current();
@@ -160,6 +194,10 @@ export function useChatScroll(options: {
 		} else if (step.kind === "load-failed") {
 			openedEntry.current = openEntry.nonce;
 			entryLoadFailed.current?.();
+			entrySettled.current?.(openEntry.nonce);
+		} else if (step.kind === "too-far") {
+			openedEntry.current = openEntry.nonce;
+			entryTooFar.current?.();
 			entrySettled.current?.(openEntry.nonce);
 		} else if (step.kind === "not-found") {
 			openedEntry.current = openEntry.nonce;

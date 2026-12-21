@@ -1418,3 +1418,21 @@ button.chip-button:hover:not(:disabled) {
 		min-height: 44px;
 	}
 }
+
+@keyframes jump-flash {
+	0% {
+		outline: 2px solid var(--link);
+		outline-offset: 2px;
+		background: color-mix(in srgb, var(--link) 14%, transparent);
+	}
+	100% {
+		outline: 2px solid transparent;
+		outline-offset: 2px;
+		background: transparent;
+	}
+}
+
+[data-jump-flash="true"] {
+	border-radius: 10px;
+	animation: jump-flash 1.8s ease-out;
+}

@@ -786,7 +786,7 @@ test("room chat: header pill (stacked avatar, title, status), user bubbles, labe
 		const label = html.slice(html.indexOf('class="bubble-row room-bot msg"'));
 		assert.match(
 			label,
-			/^class="bubble-row room-bot msg"><div class="bubble-label">Scout<\/div><div class="msg-inner bot"><div class="room-bot-line"><span class="avatar s20 av-\d"[^>]*>[\s\S]*?<\/span><div class="bubble bot"><div class="md">/,
+			/^class="bubble-row room-bot msg" id="entry-\d+" tabindex="-1"><div class="bubble-label">Scout<\/div><div class="msg-inner bot"><div class="room-bot-line"><span class="avatar s20 av-\d"[^>]*>[\s\S]*?<\/span><div class="bubble bot"><div class="md">/,
 			"label, then avatar + bubble in one line",
 		);
 		assert.doesNotMatch(

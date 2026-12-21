@@ -132,6 +132,8 @@ export type Turn = {
 	/** The text after the last tool call (or the whole text of a turn without tools). */
 	answer?: {
 		id: number;
+		/** Every assistant entry ID merged into this final answer (for jump-to-message anchors). */
+		entryIds?: number[];
 		text: string;
 		at?: number;
 		reactions?: ReactionDto[];
@@ -1058,6 +1060,7 @@ function fillTurn(
 		const sources = normalizeWebSources(answers.flatMap((answer) => answer.sources ?? []));
 		turn.answer = {
 			id: last.id,
+			...(answers.length > 1 ? { entryIds: answers.map((answer) => answer.id) } : {}),
 			text: answers
 				.map((answer) => answer.text)
 				.filter((text) => text.trim() !== "")

@@ -8,8 +8,15 @@ import type {
 	PiAuthImportResult,
 } from "../../src/core/pi-auth-import.ts";
 import type { ProviderQuotaSnapshot } from "../../src/core/provider-quota.ts";
+import type { SearchMessageHit, SearchMessagesResponse } from "../../src/shared/search.ts";
 
-export type { PiAuthImportItem, PiAuthImportPreview, PiAuthImportResult };
+export type {
+	PiAuthImportItem,
+	PiAuthImportPreview,
+	PiAuthImportResult,
+	SearchMessageHit,
+	SearchMessagesResponse,
+};
 
 import type { RunReceipt } from "../../src/core/run-receipt.ts";
 import type { VaultItemView } from "../../src/core/vault-items.ts";
@@ -873,6 +880,15 @@ export const api = {
 		}),
 	messages: (slug: string, before?: number): Promise<MessagesPage> =>
 		call("GET", `${bot(slug)}/messages${before !== undefined ? `?before=${before}` : ""}`),
+	searchMessages: (
+		query: string,
+		options?: { limit?: number; scope?: string; signal?: AbortSignal },
+	): Promise<SearchMessagesResponse> => {
+		const params = new URLSearchParams({ q: query });
+		if (options?.limit !== undefined) params.set("limit", String(options.limit));
+		if (options?.scope) params.set("scope", options.scope);
+		return call("GET", `/api/search?${params.toString()}`, undefined, options?.signal);
+	},
 	/** `answers` = the id of the bot's answer whose choices this message picks from (the chat then shows that card as answered). */
 	send: (
 		slug: string,

@@ -1,7 +1,7 @@
 // The ⌘K palette (docs/design.md §3, docs/grok-parity-plan.md §4 decision 5, §5 P1c; Grok Bot S7/S38): the rows it offers —
 // every bot, then the actions — the accent- and case-insensitive filter, the shortcut, and the keys of the list.
 // Pure: no React, no DOM.
-import type { BotInfo } from "./api.ts";
+import type { BotInfo, SearchMessageHit } from "./api.ts";
 import { displayName } from "./avatar.ts";
 import { tr } from "./i18n.ts";
 import { memberLine, type RoomInfo, type RoomMember, sortRooms } from "./rooms.ts";
@@ -44,6 +44,10 @@ export type PaletteItem =
 			line: string;
 	  }
 	| {
+			kind: "message";
+			hit: SearchMessageHit;
+	  }
+	| {
 			kind: "action";
 			label: string;
 			icon:
@@ -63,7 +67,11 @@ export type PaletteItem =
 	  };
 
 /** A titled group of rows; the title is drawn but is not a row (the arrow keys skip it). */
-export type PaletteGroup = { id: "bots" | "actions"; label: string; items: PaletteItem[] };
+export type PaletteGroup = {
+	id: "bots" | "messages" | "actions";
+	label: string;
+	items: PaletteItem[];
+};
 
 /**
  * `text` folded for matching: lower case, without accents (Vietnamese included: "Đ" is "d", "ộ" is "o"), so "khoi" finds
@@ -193,6 +201,7 @@ export function paletteActions(bots: readonly BotInfo[], rooms?: PaletteRooms): 
 function searchTexts(item: PaletteItem): string[] {
 	if (item.kind === "bot") return [item.name];
 	if (item.kind === "room") return [item.title, ...item.members.map((member) => member.name)];
+	if (item.kind === "message") return [item.hit.targetName, item.hit.snippet];
 	return [item.label];
 }
 

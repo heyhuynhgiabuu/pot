@@ -82,3 +82,9 @@
 :root[data-motion="reduced"] .avatar.blob-avatar[data-state="thinking"] .blob-eye + .blob-eye {
 	cx: 30px;
 }
+
+:root[data-motion="reduced"] [data-jump-flash="true"] {
+	border-radius: 10px;
+	outline: 2px solid var(--link);
+	outline-offset: 2px;
+}

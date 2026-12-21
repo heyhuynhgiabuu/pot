@@ -70,6 +70,7 @@ const STATE_SECRET_FILES = [
 	"push-subscriptions.json",
 	"push-outbox.sqlite",
 	"device.id",
+	"passkeys.json",
 ] as const;
 
 /** Explicit allowlist of secret directories under `<dataDir>/state/` (exported ONLY inside `secrets.enc`). */
@@ -480,7 +481,7 @@ export async function restoreBackup(options: RestoreOptions): Promise<RestoreRes
 		const notices: string[] = [];
 		if (!restoredSecrets) {
 			notices.push(
-				"Secrets were not restored. Sign in to AI accounts and Vault again after starting Pot.",
+				"Secrets were not restored. Sign in to AI accounts, Vault, and passkeys again after starting Pot.",
 			);
 		}
 		notices.push("Bot VM disks are recreated automatically on next start.");

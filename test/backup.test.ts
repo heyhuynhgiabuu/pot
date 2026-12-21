@@ -99,6 +99,11 @@ test("backup and restore round-trips SQLite, workspace, skills, vm run outputs, 
 	writeFileSync(path.join(dataDir, "state", "server.json"), '{"pid":1}');
 	writeFileSync(path.join(dataDir, "state", "model-auth.json"), '{"apiKey":"sk-secret-123"}');
 	writeFileSync(path.join(dataDir, "state", "owner.key"), "deadbeef");
+	writeFileSync(
+		path.join(dataDir, "state", "passkeys.json"),
+		'[{"id":"pk-nonsecret-test","credentialId":"cred-nonsecret-123"}]',
+		{ mode: 0o600 },
+	);
 	mkdirSync(path.join(dataDir, "trash"), { recursive: true });
 	writeFileSync(path.join(dataDir, "trash", "deleted.txt"), "gone");
 
@@ -132,6 +137,7 @@ test("backup and restore round-trips SQLite, workspace, skills, vm run outputs, 
 		assert.ok(!snapFiles.includes("state/server.json"));
 		assert.ok(!snapFiles.includes("state/model-auth.json"));
 		assert.ok(!snapFiles.includes("state/owner.key"));
+		assert.ok(!snapFiles.includes("state/passkeys.json"));
 		assert.ok(!snapFiles.includes("trash/deleted.txt"));
 		assert.ok(!snapFiles.includes("secrets.enc"));
 
@@ -153,6 +159,7 @@ test("backup and restore round-trips SQLite, workspace, skills, vm run outputs, 
 			"job output ok",
 		);
 		assert.equal(existsSync(path.join(restoredDir, "state", "model-auth.json")), false);
+		assert.equal(existsSync(path.join(restoredDir, "state", "passkeys.json")), false);
 
 		// Reopen harness on restored dataDir and verify durable bot & transcript survived.
 		const reopened = await openFauxBot(restoredDir);
@@ -222,6 +229,8 @@ test("encrypted --include-secrets writes 0600 secrets.enc without plaintext leak
 	const backupDir = path.join(root, "snap");
 	const restoredDir = path.join(root, "restored");
 	const secretToken = "sk-ant-ultra-secret-value-99887766";
+	const passkeyCredId = "passkey-cred-id-99887766";
+	const passkeyPubKey = "passkey-pub-key-spki-99887766";
 
 	const bot = await openFauxBot(dataDir);
 	await bot.close();
@@ -229,6 +238,11 @@ test("encrypted --include-secrets writes 0600 secrets.enc without plaintext leak
 	writeFileSync(
 		path.join(dataDir, "state", "model-auth.json"),
 		JSON.stringify({ anthropic: { apiKey: secretToken } }),
+		{ mode: 0o600 },
+	);
+	writeFileSync(
+		path.join(dataDir, "state", "passkeys.json"),
+		JSON.stringify([{ id: "pk-1", credentialId: passkeyCredId, publicKey: passkeyPubKey }]),
 		{ mode: 0o600 },
 	);
 	writeFileSync(path.join(dataDir, "state", "vault.json"), JSON.stringify({ k: "vault-secret" }), {
@@ -265,6 +279,8 @@ test("encrypted --include-secrets writes 0600 secrets.enc without plaintext leak
 			const content = readFileSync(path.join(backupDir, rel), "utf8");
 			assert.equal(content.includes(secretToken), false, `secret leaked in ${rel}`);
 			assert.equal(content.includes("secret-cookie"), false, `cookie leaked in ${rel}`);
+			assert.equal(content.includes(passkeyCredId), false, `passkey id leaked in ${rel}`);
+			assert.equal(content.includes(passkeyPubKey), false, `passkey key leaked in ${rel}`);
 		}
 
 		// Wrong passphrase fails closed before creating targetDir.
@@ -305,6 +321,10 @@ test("encrypted --include-secrets writes 0600 secrets.enc without plaintext leak
 		const authPath = path.join(restoredDir, "state", "model-auth.json");
 		assert.equal(readFileSync(authPath, "utf8").includes(secretToken), true);
 		assert.equal(statSync(authPath).mode & 0o777, 0o600);
+		const passkeysPath = path.join(restoredDir, "state", "passkeys.json");
+		assert.equal(readFileSync(passkeysPath, "utf8").includes(passkeyCredId), true);
+		assert.equal(readFileSync(passkeysPath, "utf8").includes(passkeyPubKey), true);
+		assert.equal(statSync(passkeysPath).mode & 0o777, 0o600);
 		assert.equal(
 			readFileSync(
 				path.join(restoredDir, "state", "browser-sessions", "main.json"),

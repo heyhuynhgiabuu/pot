@@ -1,22 +1,47 @@
 // The ⌘K palette (docs/design.md §3, docs/grok-parity-plan.md §4 decision 5, §5 P1c; Grok Bot S7/S38): a centred modal over
-// the dimmed app with a search field — "Search Bots, Chats, Settings…" — and two groups of rows, Bots (every bot, hidden ones
-// marked) and Actions (New bot, Settings and each Settings page). A combobox over a listbox (the filter, the groups and the
-// keys are in palette.ts): the field keeps the focus, the active row is named by aria-activedescendant, the group labels are
-// not rows, and no row is a Tab stop. Esc and a choice give the focus back to what opened it.
+// the dimmed app with a search field — "Search bots, messages, settings…" — and groups of rows: Bots/Rooms, Actions, and
+// matching Messages from `GET /api/search`. A combobox over a listbox (the filter, the groups and the keys are in palette.ts):
+// the field keeps the focus, the active row is named by aria-activedescendant, the group labels are not rows, and no row is
+// a Tab stop. Esc and non-message choices give the focus back to what opened it; choosing a message leaves focus on the jump target.
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import type { BotInfo } from "./api.ts";
+import { api, type BotInfo, type SearchMessageHit, UnauthorizedError } from "./api.ts";
 import { restoreFocus } from "./dialog.ts";
 import { tr } from "./i18n.ts";
 import { Avatar, Icon } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
-import { type PaletteItem, paletteGroups, paletteKey, paletteOptions } from "./palette.ts";
+import {
+	type PaletteGroup,
+	type PaletteItem,
+	paletteGroups,
+	paletteKey,
+	paletteOptions,
+} from "./palette.ts";
 import { StackedAvatar } from "./RoomStack.tsx";
 import { type RoomInfo, roleOf } from "./rooms.ts";
 import type { SettingsPlace } from "./settings.ts";
+import { relativeTime } from "./sidebar.ts";
+
+const MESSAGE_SEARCH_DEBOUNCE_MS = 180;
+const MESSAGE_SEARCH_LIMIT = 12;
+
+type MessageSearchState =
+	| { status: "idle" }
+	| { status: "loading"; query: string }
+	| { status: "done"; query: string; results: SearchMessageHit[] }
+	| { status: "error"; query: string };
 
 /** The id of the row at `at` (the combobox's aria-activedescendant). */
 function optionId(at: number): string {
 	return `palette-option-${at}`;
+}
+
+function messageItemKey(hit: SearchMessageHit): string {
+	return `msg:${hit.kind}:${hit.target}:${hit.entryId}`;
+}
+
+function messageAuthorLabel(hit: SearchMessageHit): string {
+	if (hit.authorKind === "user") return tr("You");
+	return hit.authorName || hit.targetName;
 }
 
 export function CommandPalette(props: {
@@ -29,6 +54,10 @@ export function CommandPalette(props: {
 	onClose: () => void;
 	/** A bot row was chosen: open its chat. */
 	onSelectBot: (slug: string) => void;
+	/** A message hit was chosen: open its bot or group chat and focus that message. */
+	onSelectMessage?: (hit: SearchMessageHit) => void;
+	/** Session expired while searching messages. */
+	onUnauthorized?: () => void;
 	/** "New bot" was chosen: open the New bot dialog. */
 	onNewBot: () => void;
 	/** "Keyboard shortcuts" was chosen (P2): open that dialog. */
@@ -46,35 +75,105 @@ export function CommandPalette(props: {
 	const { bots, busyOf, onClose, onSelectBot, onNewBot, onOpenSettings } = props;
 	const [query, setQuery] = useState("");
 	const [active, setActive] = useState(0);
+	const [messageSearch, setMessageSearch] = useState<MessageSearchState>({ status: "idle" });
 	const field = useRef<HTMLInputElement>(null);
+	const skipRestoreFocus = useRef(false);
+	const onUnauthorized = useRef(props.onUnauthorized);
+	onUnauthorized.current = props.onUnauthorized;
+	const trimmedQuery = query.trim();
 	const groups = paletteGroups(bots ?? [], query, busyOf);
 	// With group chats the Bots group gains their rows and Actions its two (the bots-only groups stay as they were).
-	const shown = props.rooms
+	const baseShown = props.rooms
 		? paletteGroups(bots ?? [], query, busyOf, { rooms: props.rooms, open: props.roomOpen })
 		: groups;
+	const matchingMessages =
+		trimmedQuery.length >= 2 &&
+		messageSearch.status === "done" &&
+		messageSearch.query === trimmedQuery
+			? messageSearch.results
+			: [];
+	const shown: PaletteGroup[] =
+		matchingMessages.length > 0
+			? [
+					...baseShown,
+					{
+						id: "messages",
+						label: tr("Messages"),
+						items: matchingMessages.map((hit) => ({ kind: "message" as const, hit })),
+					},
+				]
+			: baseShown;
 	const options = paletteOptions(shown);
 	const here = Math.min(active, Math.max(options.length - 1, 0));
 	const opener = props.opener;
+	const searchingMessages =
+		trimmedQuery.length >= 2 &&
+		messageSearch.status === "loading" &&
+		messageSearch.query === trimmedQuery;
+	const searchFailed =
+		trimmedQuery.length >= 2 &&
+		messageSearch.status === "error" &&
+		messageSearch.query === trimmedQuery;
 
-	// The field takes the focus when the palette opens; it goes back to the opener when the palette closes (a choice closes
-	// it first, so the New bot dialog remembers the same opener).
+	// The field takes the focus when the palette opens; it goes back to the opener when the palette closes,
+	// unless a message jump closed it so focus stays on the jumped-to entry.
 	useEffect(() => {
 		field.current?.focus();
-		return () => restoreFocus(opener);
+		return () => {
+			if (!skipRestoreFocus.current) restoreFocus(opener);
+		};
 	}, [opener]);
 	// The active row stays in sight (the list scrolls): Enter never runs a row the user cannot see.
 	useEffect(() => {
 		document.getElementById(optionId(here))?.scrollIntoView?.({ block: "nearest" });
 	}, [here]);
 
+	useEffect(() => {
+		if (!props.onSelectMessage || trimmedQuery.length < 2) return;
+		const controller = new AbortController();
+		const timer = setTimeout(() => {
+			void api
+				.searchMessages(trimmedQuery, { limit: MESSAGE_SEARCH_LIMIT, signal: controller.signal })
+				.then((response) => {
+					if (controller.signal.aborted) return;
+					setMessageSearch({ status: "done", query: trimmedQuery, results: response.results });
+				})
+				.catch((cause: unknown) => {
+					if (controller.signal.aborted) return;
+					if (cause instanceof DOMException && cause.name === "AbortError") return;
+					if (cause instanceof UnauthorizedError) {
+						onUnauthorized.current?.();
+						return;
+					}
+					setMessageSearch({ status: "error", query: trimmedQuery });
+				});
+		}, MESSAGE_SEARCH_DEBOUNCE_MS);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+	}, [trimmedQuery, props.onSelectMessage]);
+
 	// A new search starts again at the first row (the first row is active when the palette opens).
 	const updateQuery = (next: string): void => {
 		setQuery(next);
 		setActive(0);
+		const trimmed = next.trim();
+		if (!props.onSelectMessage || trimmed.length < 2) {
+			setMessageSearch({ status: "idle" });
+		} else {
+			setMessageSearch({ status: "loading", query: trimmed });
+		}
 	};
 
 	const run = (item: PaletteItem | undefined): void => {
 		if (!item) return;
+		if (item.kind === "message") {
+			skipRestoreFocus.current = true;
+			onClose();
+			props.onSelectMessage?.(item.hit);
+			return;
+		}
 		onClose();
 		if (item.kind === "bot") onSelectBot(item.slug);
 		else if (item.kind === "room") props.onSelectRoom?.(item.id);
@@ -103,6 +202,8 @@ export function CommandPalette(props: {
 		else run(options[here]);
 	};
 
+	const now = Date.now();
+
 	return (
 		<Modal
 			label={tr("Search")}
@@ -120,8 +221,8 @@ export function CommandPalette(props: {
 				aria-controls="palette-listbox"
 				aria-activedescendant={options.length > 0 ? optionId(here) : undefined}
 				aria-autocomplete="list"
-				aria-label={tr("Search Bots, Chats, Settings")}
-				placeholder={tr("Search Bots, Chats, Settings…")}
+				aria-label={tr("Search bots, messages, settings")}
+				placeholder={tr("Search bots, messages, settings…")}
 				value={query}
 				onChange={(event) => updateQuery(event.target.value)}
 				autoComplete="off"
@@ -156,7 +257,9 @@ export function CommandPalette(props: {
 											? item.slug
 											: item.kind === "room"
 												? `room:${item.id}`
-												: item.label
+												: item.kind === "message"
+													? messageItemKey(item.hit)
+													: item.label
 									}
 									type="button"
 									id={optionId(at)}
@@ -174,35 +277,65 @@ export function CommandPalette(props: {
 										<Avatar slug={item.slug} name={item.name} role={item.role} size={20} />
 									) : item.kind === "room" ? (
 										<StackedAvatar members={item.members} roleOf={(slug) => roleOf(bots, slug)} />
+									) : item.kind === "message" ? (
+										<Icon name="search" size={14} />
 									) : (
 										<Icon name={item.icon} size={14} />
 									)}
 									<span className="palette-text">
-										<span className="palette-name">
-											{item.kind === "bot"
-												? item.name
-												: item.kind === "room"
-													? item.title
-													: item.label}
-											{item.kind === "bot" && item.hidden ? (
-												<span className="palette-tag">{tr("Hidden")}</span>
-											) : null}
-											{item.kind === "action" && item.tag ? (
-												<span className="palette-tag">{item.tag}</span>
-											) : null}
-										</span>
-										{item.kind === "bot" ? (
-											<span className="palette-sentence">{item.sentence}</span>
-										) : item.kind === "room" ? (
-											<span className="palette-sentence">{item.line}</span>
-										) : null}
+										{item.kind === "message" ? (
+											<>
+												<span className="palette-msg-meta">
+													<span className="palette-msg-target">{item.hit.targetName}</span>
+													<span className="palette-tag">{messageAuthorLabel(item.hit)}</span>
+													{item.hit.at !== undefined ? (
+														<span className="palette-msg-time tnum">
+															{relativeTime(item.hit.at, now)}
+														</span>
+													) : null}
+												</span>
+												<span className="palette-msg-snippet">{item.hit.snippet}</span>
+											</>
+										) : (
+											<>
+												<span className="palette-name">
+													{item.kind === "bot"
+														? item.name
+														: item.kind === "room"
+															? item.title
+															: item.label}
+													{item.kind === "bot" && item.hidden ? (
+														<span className="palette-tag">{tr("Hidden")}</span>
+													) : null}
+													{item.kind === "action" && item.tag ? (
+														<span className="palette-tag">{item.tag}</span>
+													) : null}
+												</span>
+												{item.kind === "bot" ? (
+													<span className="palette-sentence">{item.sentence}</span>
+												) : item.kind === "room" ? (
+													<span className="palette-sentence">{item.line}</span>
+												) : null}
+											</>
+										)}
 									</span>
 								</button>
 							);
 						})}
 					</div>
 				))}
-				{options.length === 0 ? <p className="palette-empty">{tr("No results")}</p> : null}
+				{searchingMessages ? (
+					<p className="palette-status" role="status">
+						{tr("Searching messages…")}
+					</p>
+				) : searchFailed ? (
+					<p className="palette-status" role="status">
+						{tr("Couldn't search messages.")}
+					</p>
+				) : null}
+				{options.length === 0 && !searchingMessages && !searchFailed ? (
+					<p className="palette-empty">{tr("No results")}</p>
+				) : null}
 			</div>
 		</Modal>
 	);
