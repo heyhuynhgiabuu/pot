@@ -25,10 +25,12 @@ export function ModelSelect(props: {
 	value: ModelRef | null | undefined;
 	empty: ReactNode;
 	unset?: string;
+	allowUnset?: boolean;
 	disabled?: boolean;
 	onPick: (model: ModelRef) => void;
+	onClear?: () => void;
 }) {
-	const { id, label, groups, value, empty, unset, disabled, onPick } = props;
+	const { id, label, groups, value, empty, unset, allowUnset, disabled, onPick, onClear } = props;
 	if (groups.length === 0 && !value)
 		return (
 			<p className="quiet" id={id}>
@@ -47,11 +49,15 @@ export function ModelSelect(props: {
 				value={current}
 				disabled={disabled}
 				onChange={(event) => {
+					if (event.target.value === "") {
+						if (allowUnset) onClear?.();
+						return;
+					}
 					const picked = decodeModel(event.target.value);
 					if (picked) onPick(picked);
 				}}
 			>
-				{value ? null : <option value="">{unset ?? tr("Choose a model")}</option>}
+				{!value || allowUnset ? <option value="">{unset ?? tr("Choose a model")}</option> : null}
 				{value && !listed ? (
 					<option value={current}>{tr("{model} (not connected)", { model: current })}</option>
 				) : null}
@@ -118,10 +124,34 @@ export function BotModelSection(props: {
 	const [pending, setPending] = useState<ModelRef | undefined>();
 	const queue = useRef<Promise<unknown>>(Promise.resolve());
 	const latest = useRef(0);
+	const [jobError, setJobError] = useState<string | undefined>();
+	const [jobPending, setJobPending] = useState<ModelRef | null | undefined>();
+	const jobQueue = useRef<Promise<unknown>>(Promise.resolve());
+	const jobLatest = useRef(0);
 	const groups = props.groups ?? loaded.data ?? [];
 	// No account connected: only once the list has answered or failed (not while it loads), so the link never flashes.
 	const noAccount = groups.length === 0 && (props.groups !== undefined || !loaded.loading);
 	const connect = <a href={formatPlace({ page: "models" })}>{tr("Connect an AI account")}</a>;
+	const saveJobModel = (next: ModelRef | null) => {
+		const pick = ++jobLatest.current;
+		setJobError(undefined);
+		setJobPending(next);
+		jobQueue.current = jobQueue.current.then(() =>
+			api.setBotJobModel(bot.slug, next).then(
+				({ bot: updated }) => {
+					if (pick !== jobLatest.current) return;
+					onChanged(updated);
+					setJobPending(undefined);
+				},
+				(cause) => {
+					if (cause instanceof UnauthorizedError) return onUnauthorized();
+					if (pick !== jobLatest.current) return;
+					setJobPending(undefined);
+					setJobError(cause instanceof Error ? cause.message : String(cause));
+				},
+			),
+		);
+	};
 	return (
 		<Card id="model" title={tr("Model")}>
 			{error ? <Alert message={tr("Couldn't change the model.")} details={error} /> : null}
@@ -159,6 +189,29 @@ export function BotModelSection(props: {
 				<p className="quiet">
 					{tr("{name} is busy. Change this when it's done.", { name: botName })}
 				</p>
+			) : null}
+			{groups.length > 0 || bot.jobModel ? (
+				<>
+					{jobError ? (
+						<Alert message={tr("Couldn't change the background job model.")} details={jobError} />
+					) : null}
+					<ModelSelect
+						id="bot-job-model"
+						label={tr("Background job model")}
+						groups={groups}
+						value={jobPending !== undefined ? jobPending : (bot.jobModel ?? null)}
+						empty={tr("Loading…")}
+						unset={tr("Same as bot")}
+						allowUnset
+						onPick={(model) => saveJobModel(model)}
+						onClear={() => saveJobModel(null)}
+					/>
+					<p className="quiet">
+						{tr(
+							"Used for future background jobs and routines. In-flight jobs keep their current model.",
+						)}
+					</p>
+				</>
 			) : null}
 		</Card>
 	);

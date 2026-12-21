@@ -2,7 +2,7 @@
 // and mobile visibilitychange / online sleep-wake recovery.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openStream, type StreamStatus } from "../../web/src/stream.ts";
+import { openJobStream, openStream, type StreamStatus } from "../../web/src/stream.ts";
 
 class FakeEventSource {
 	static readonly CONNECTING = 0;
@@ -137,6 +137,63 @@ test("openStream deduplicates reconnect timers, ignores stale EventSource events
 		assert.equal(FakeEventSource.instances[2]?.closed, true);
 		assert.equal(winListeners.get("online")?.size ?? 0, 0);
 		assert.equal(docListeners.get("visibilitychange")?.size ?? 0, 0);
+	} finally {
+		if (prevEs === undefined) delete g.EventSource;
+		else g.EventSource = prevEs;
+		if (prevWin === undefined) delete g.window;
+		else g.window = prevWin;
+		if (prevDoc === undefined) delete g.document;
+		else g.document = prevDoc;
+	}
+});
+
+test("openJobStream stops permanently when shouldReconnect returns false on end or error", async () => {
+	FakeEventSource.instances = [];
+	const g = globalThis as unknown as {
+		EventSource?: unknown;
+		window?: unknown;
+		document?: unknown;
+	};
+	const prevEs = g.EventSource;
+	const prevWin = g.window;
+	const prevDoc = g.document;
+	g.EventSource = FakeEventSource;
+	g.window = { addEventListener: () => {}, removeEventListener: () => {} };
+	g.document = {
+		visibilityState: "visible",
+		addEventListener: () => {},
+		removeEventListener: () => {},
+	};
+	try {
+		let active = true;
+		let probes = 0;
+		const statuses: StreamStatus[] = [];
+		const stop = openJobStream(
+			"pi",
+			"j1",
+			{
+				cursor: () => 10,
+				shouldReconnect: () => active,
+				onSnapshot: () => {},
+				onUpdate: () => {},
+				onStatus: (s) => statuses.push(s),
+				onUnauthorized: () => {},
+			},
+			{
+				probe: async () => {
+					probes += 1;
+				},
+			},
+		);
+		assert.equal(FakeEventSource.instances.length, 1);
+		assert.equal(FakeEventSource.instances[0]?.url, "/api/bots/pi/jobs/j1/stream?lastEventId=10");
+		active = false;
+		FakeEventSource.instances[0]?.emit("end");
+		await Promise.resolve();
+		assert.equal(FakeEventSource.instances[0]?.closed, true);
+		assert.equal(probes, 0);
+		assert.deepEqual(statuses, ["connecting"]);
+		stop();
 	} finally {
 		if (prevEs === undefined) delete g.EventSource;
 		else g.EventSource = prevEs;

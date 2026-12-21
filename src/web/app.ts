@@ -138,6 +138,7 @@ import {
 	jobReceiptApi,
 	jobsApi,
 	jobTranscriptApi,
+	resolveJobStream,
 	stopJobApi,
 } from "./jobs-api.ts";
 import {
@@ -152,6 +153,7 @@ import {
 import {
 	availableModelsApi,
 	defaultModelApi,
+	setBotJobModelApi,
 	setBotModelApi,
 	setDefaultModelApi,
 } from "./models-api.ts";
@@ -650,6 +652,31 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		},
 		{
 			method: "GET",
+			pattern: new RegExp(`^/api/bots/${SLUG}/jobs/${SLUG}/stream$`),
+			handler: async ({ req, res, params, url }) => {
+				const { conversation, connectors } = await resolveJobStream(
+					bot,
+					params[0] as string,
+					params[1] as string,
+				);
+				if (registry.full) throw new HttpError(503, "too many open streams");
+				await serveStream({
+					req,
+					res,
+					conversation,
+					registry,
+					heartbeatMs,
+					signedIn: () => auth.verifySession(cookieValue(req.headers.cookie, SESSION_COOKIE)),
+					resumeFrom: parseLastEventId(req, url),
+					window: options.streamWindow,
+					toLive: (view) => viewLive(view, connectors),
+					toDtos: (entries) => entryDtos(entries, undefined, undefined, connectors),
+				});
+				return undefined;
+			},
+		},
+		{
+			method: "GET",
 			pattern: new RegExp(`^/api/bots/${SLUG}/jobs/${SLUG}/receipt$`),
 			handler: ({ params }) => jobReceiptApi(bot, params[0] as string, params[1] as string),
 		},
@@ -775,6 +802,13 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			body: true,
 			handler: ({ params, body }) =>
 				setBotModelApi(bot, options.subscriptions, params[0] as string, body),
+		},
+		{
+			method: "PUT",
+			pattern: new RegExp(`^/api/bots/${SLUG}/job-model$`),
+			body: true,
+			handler: ({ params, body }) =>
+				setBotJobModelApi(bot, options.subscriptions, params[0] as string, body),
 		},
 		{
 			method: "PATCH",

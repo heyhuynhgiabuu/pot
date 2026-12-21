@@ -145,6 +145,13 @@ const JOB_TOOLS: OfferedTool[] = [
 					description:
 						'start only: "on_done" (default) posts result to chat; "silent" logs quietly without pinging.',
 				},
+				model: {
+					type: "string",
+					minLength: 1,
+					maxLength: 160,
+					description:
+						"start only: optional provider/modelId or modelId when the user explicitly names a model; omit to use the bot's background job model.",
+				},
 			},
 			required: ["action"],
 			additionalProperties: false,

@@ -26,11 +26,23 @@ const job = (status, extra = {}) => ({
 	summary: status === "failed" ? evil : "", quiet: false, ...extra,
 });
 
-export function card(status, hasTranscript) {
-	const current = job(status, hasTranscript === undefined ? {} : { hasTranscript });
+export function card(status, hasTranscript, extra = {}) {
+	const current = job(status, { ...(hasTranscript === undefined ? {} : { hasTranscript }), ...extra });
 	return render(e(JobCard, {
 		slug: "pi", entry: 12, id: current.id, status: current.status, title: current.title,
 		summary: "", job: current, onUnauthorized: noop,
+	}));
+}
+
+export function liveTranscript() {
+	return render(e(JobTranscriptEntries, {
+		entries: [{ id: 1, kind: "user", text: "Start work" }],
+		live: {
+			busy: true,
+			partial: "Streaming reply…",
+			tools: [{ callId: "t1", name: "bash", status: "running", args: "" }],
+			nested: [{ id: "n1", parentCallId: "t2", server: "app-notion", app: "Notion", tool: "search", verb: "read", object: "pages", status: "running" }],
+		},
 	}));
 }
 
@@ -120,7 +132,8 @@ const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-jobs-ui-"));
 const outfile = path.join(dir, "ssr.cjs");
 let ssr: {
 	appTranscript(): string;
-	card(status: string, hasTranscript?: boolean): string;
+	card(status: string, hasTranscript?: boolean, extra?: Record<string, unknown>): string;
+	liveTranscript(): string;
 	legacy(): Promise<string>;
 	needsYou(): Promise<string>;
 	jobsPanel(): string;
@@ -242,4 +255,15 @@ test("sidebar job count is singular, plural, and spaced for screen readers in ra
 	assert.match(ssr.sidebar(1, false), />1 active job<\/span>/);
 	assert.match(ssr.sidebar(2, false), />2 active jobs<\/span>/);
 	assert.match(ssr.sidebar(2, true), />2<\/span><span class="sr-only"> active jobs<\/span>/);
+});
+
+test("JobCard shows model badge when overridden and JobTranscriptEntries renders live tool and partial rows", () => {
+	const withModel = ssr.card("running", true, {
+		model: { provider: "cheap-prov", modelId: "cheap-model" },
+	});
+	assert.match(withModel, /class="job-model" title="cheap-prov\/cheap-model">cheap-model<\/span>/);
+	const liveHtml = ssr.liveTranscript();
+	assert.match(liveHtml, /<strong>bash<\/strong><p>running<\/p>/);
+	assert.match(liveHtml, /<strong>Notion<\/strong><p>read · pages · running<\/p>/);
+	assert.match(liveHtml, /<strong>Bot<\/strong><p>Streaming reply…<\/p>/);
 });

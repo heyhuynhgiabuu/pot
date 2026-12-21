@@ -1,7 +1,7 @@
 // Model pickers (M2/M3): what the connected subscriptions allow, the saved default model, a bot's own model.
 // Session, Origin and JSON rules are the router's; no response carries a credential.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { BotBusyError, configureUnsetModels, setBotModel } from "../core/bots.ts";
+import { BotBusyError, configureUnsetModels, setBotJobModel, setBotModel } from "../core/bots.ts";
 import type { BotHarness } from "../core/harness.ts";
 import { getDefaultModel, OwnerDoc, saveDefaultModel } from "../core/routine-store.ts";
 import type { SubscriptionModels, Subscriptions } from "../core/subscriptions.ts";
@@ -62,6 +62,24 @@ export async function setBotModelApi(
 	} catch (error) {
 		if (error instanceof BotBusyError) throw new HttpError(409, error.message);
 		throw error;
+	}
+	const { record } = await resolveBot(bot, slug);
+	return { status: 200, json: { bot: await botDto(bot, record) } };
+}
+
+/** `PUT /api/bots/:slug/job-model {provider, modelId} | {model: null}`: set or clear the bot's background job model. */
+export async function setBotJobModelApi(
+	bot: BotHarness,
+	subs: Subscriptions | undefined,
+	slug: string,
+	body: Record<string, unknown>,
+): Promise<ApiResult> {
+	await resolveBot(bot, slug);
+	if (body.model === null || body.provider === null) {
+		await setBotJobModel(bot.harness, slug, null);
+	} else {
+		const model = await chosen(subs, body);
+		await setBotJobModel(bot.harness, slug, model);
 	}
 	const { record } = await resolveBot(bot, slug);
 	return { status: 200, json: { bot: await botDto(bot, record) } };

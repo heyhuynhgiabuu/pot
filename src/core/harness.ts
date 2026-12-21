@@ -455,9 +455,12 @@ export async function openBotHarness(options: {
 		sealOutput(job) {
 			sealRunFolder(envs.runStorageFor(job.bot), job.routineId ?? job.id, job.id);
 		},
+		models: observedModels,
 		blocked: (conversation) => usage.blocks(conversation),
 		blockNote: (conversation) => usage.blockNote(conversation),
-		noteLimit: (conversation) => usage.noteLimit(conversation),
+		blockNoteForProvider: (provider, conversation) =>
+			usage.blockNoteForProvider(provider, conversation),
+		noteLimit: (conversation, providerOverride) => usage.noteLimit(conversation, providerOverride),
 		now: options.now,
 		deadlineMs: options.jobDeadlineMs,
 		checkInMs: options.jobCheckInMs,

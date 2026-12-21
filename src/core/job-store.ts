@@ -53,6 +53,8 @@ export type Job = {
 	pendingFollowUps?: Record<string, string>;
 	/** Parent taint sources snapshotted when the model started or followed up this job. */
 	parentTaintSources?: string[];
+	/** Optional model override snapshotted for this job; absent = bot's main model. */
+	model?: { provider: string; modelId: string };
 };
 const checkpointWhen = (_value: unknown, _ops: unknown, info: { deltasSinceBase: number }) =>
 	info.deltasSinceBase >= 16;

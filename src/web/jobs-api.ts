@@ -1,6 +1,6 @@
 // Jobs S5 owner API. Resolve jobs through the URL bot's parent conversation before reading any child data.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ConversationId, EntryId } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId, EntryId } from "@earendil-works/pi-durable";
 import { listBots } from "../core/bots.ts";
 import type { BotHarness } from "../core/harness.ts";
 import { type Job, JobIndexDoc, jobTerminal, readJob } from "../core/job-store.ts";
@@ -34,6 +34,7 @@ function jobDto(job: Readonly<Job>) {
 		hasTranscript: job.conversation !== 0,
 		summary: quiet ? "" : job.summary || job.error,
 		quiet,
+		...(job.model ? { model: job.model } : {}),
 	};
 }
 
@@ -169,6 +170,23 @@ export async function followUpJobApi(
 		throw error;
 	}
 	return { status: 200, json: { ok: true } };
+}
+
+/** Resolve a job's child conversation and connector catalog for live SSE streaming (`GET .../jobs/:id/stream`). */
+export async function resolveJobStream(
+	bot: BotHarness,
+	slug: string,
+	id: string,
+): Promise<{
+	conversation: Conversation;
+	connectors: Awaited<ReturnType<typeof resolveJob>>["connectors"];
+}> {
+	const { job, connectors } = await resolveJob(bot, slug, id);
+	const child = job.conversation
+		? await bot.harness.conversation(job.conversation as ConversationId, ctx)
+		: undefined;
+	if (!child) throw new HttpError(404, "This job has no transcript yet.");
+	return { conversation: child, connectors };
 }
 
 /** One read-only page of the attributed child transcript, in chronological order. */

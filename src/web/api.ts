@@ -213,6 +213,7 @@ export async function botDto(bot: BotHarness, record: BotRecord, order?: readonl
 		...(record.computer ? { computer: record.computer } : {}),
 		tools: (agent?.tools ?? []).map((tool) => tool.name),
 		model: agent?.model ? { provider: agent.model.provider, modelId: agent.model.modelId } : null,
+		...(record.jobModel ? { jobModel: record.jobModel } : {}),
 		nextRun: nextAt === undefined ? null : describeNext(nextAt, zone, bot.now()),
 	};
 }

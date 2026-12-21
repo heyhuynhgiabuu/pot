@@ -15,6 +15,7 @@
 // dist/harness/types.d.ts:23-26 typed input provenance, :857-876 passive model writes/admission,
 // :89 submission waits, :682-690 restartLimit, :676-681 failed-run queue policy.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Models } from "@earendil-works/pi-ai";
 import type {
 	ConversationId,
 	Cursor,
@@ -113,6 +114,7 @@ type Start = {
 	startBy?: number;
 	deadlineMs?: number;
 	parentTaintSources?: readonly string[];
+	model?: { provider: string; modelId: string };
 };
 
 /** Error notes that mark a failed routine job as skipped rather than failed. */
@@ -134,9 +136,14 @@ export type JobsOptions = {
 	checkInMs?: number;
 	queuePollMs?: number;
 	globalCap: number;
+	models?: Pick<Models, "getAvailable">;
 	blocked?: (conversation: ConversationId) => Promise<boolean>;
 	blockNote?: (conversation: ConversationId) => Promise<string | undefined>;
-	noteLimit?: (conversation: ConversationId) => Promise<void>;
+	blockNoteForProvider?: (
+		provider: string | undefined,
+		conversation?: ConversationId,
+	) => Promise<string | undefined>;
+	noteLimit?: (conversation: ConversationId, providerOverride?: string) => Promise<void>;
 	cancelApprovals?: (tx: Tx, conversation: ConversationId) => Promise<unknown>;
 	/** Sweep past-TTL cards inside the caller's commit — job cards expire on the job's own clock, no UI poll needed. */
 	expireApprovals?: (tx: Tx, conversation: ConversationId) => Promise<unknown>;
@@ -211,14 +218,21 @@ export function createJobs(options: JobsOptions) {
 		initial: () => ({ phase: "queued" }),
 		phases: {
 			queued: async (running, runtime, context) => {
-				const job = await readJob(runtime, parentOf(running.input), running.input.id);
-				const limitNote = options.blockNote
-					? await options.blockNote(parentOf(running.input))
-					: (await options.blocked?.(parentOf(running.input)))
-						? SPEND_LIMIT_NOTE
-						: undefined;
+				const parentId = parentOf(running.input);
+				const job = await readJob(runtime, parentId, running.input.id);
+				const bot = await botForConversation(runtime, parentId);
+				const parentAgent = await runtime.snapshot(AgentDoc, parentId, context);
+				const effectiveProvider =
+					job?.model?.provider ?? bot?.jobModel?.provider ?? parentAgent?.model?.provider;
+				const limitNote = options.blockNoteForProvider
+					? await options.blockNoteForProvider(effectiveProvider, parentId)
+					: options.blockNote
+						? await options.blockNote(parentId)
+						: (await options.blocked?.(parentId))
+							? SPEND_LIMIT_NOTE
+							: undefined;
 				if (limitNote) {
-					await options.noteLimit?.(parentOf(running.input));
+					await options.noteLimit?.(parentId, effectiveProvider);
 					await runtime.commit(
 						async () => ({
 							status: "running",
@@ -295,17 +309,46 @@ export function createJobs(options: JobsOptions) {
 				}, context);
 			},
 			setup: async (running, runtime, context) => {
-				await runtime.commit(async (tx) => {
-					const job = await tx.doc(
-						JobDoc,
-						parentOf(running.input),
-						running.input.id,
-						running.input.id,
+				const parentId = parentOf(running.input);
+				const jobSnap = await readJob(runtime, parentId, running.input.id);
+				const botSnap = await botForConversation(runtime, parentId);
+				const override = jobSnap?.model ?? botSnap?.jobModel;
+				if (override && options.models) {
+					const available = await options.models.getAvailable().catch(() => undefined);
+					const matched = available?.some(
+						(model) =>
+							model.provider === override.provider &&
+							model.id === override.modelId &&
+							(model.type === undefined || model.type === "chat"),
 					);
+					if (!matched) {
+						await runtime.commit(
+							async () => ({
+								status: "running",
+								checkpoint: {
+									phase: "finalize",
+									status: "failed",
+									summary: "",
+									error: `Background job model ${override.provider}/${override.modelId} is no longer available.`,
+								},
+							}),
+							context,
+						);
+						return;
+					}
+				}
+				await runtime.commit(async (tx) => {
+					const job = await tx.doc(JobDoc, parentId, running.input.id, running.input.id);
+					if (override) job.model = { provider: override.provider, modelId: override.modelId };
 					const child = await tx.createConversation({
 						ownership: { kind: "task", taskId: runtime.taskId },
 					});
-					await configureBotChild(tx, child.id, job.bot);
+					await configureBotChild(
+						tx,
+						child.id,
+						job.bot,
+						override ? { modelOverride: override } : undefined,
+					);
 					if (job.routineReview) (await tx.doc(AgentDoc, child.id)).tools = [];
 					else if (job.kind === "routine") await configureRoutineFloor(tx, child.id);
 					Object.assign(await tx.doc(JobMetaDoc, child.id), {
@@ -979,6 +1022,9 @@ export function createJobs(options: JobsOptions) {
 			...(input.parentTaintSources && input.parentTaintSources.length > 0
 				? { parentTaintSources: [...new Set(input.parentTaintSources)] }
 				: {}),
+			...(input.model
+				? { model: { provider: input.model.provider, modelId: input.model.modelId } }
+				: {}),
 		});
 		job.task = Number(
 			await tx.createTask(
@@ -1081,6 +1127,14 @@ export function createJobs(options: JobsOptions) {
 							'start only: "on_done" (default) posts result to chat; "silent" logs quietly without pinging.',
 					}),
 				),
+				model: opt(
+					str({
+						minLength: 1,
+						maxLength: 160,
+						description:
+							"start only: optional provider/modelId or modelId when the user explicitly names a model; omit to use the bot's background job model.",
+					}),
+				),
 			}),
 			structuredOutputSchema: obj({
 				action: oneOf(["start", "follow_up", "read", "cancel"] as const),
@@ -1138,6 +1192,20 @@ export function createJobs(options: JobsOptions) {
 					);
 				};
 				if (args.action === "start") {
+					let requestedModel: { provider: string; modelId: string } | undefined;
+					if (args.model !== undefined) {
+						if (!options.models) {
+							return {
+								output: [{ type: "text" as const, text: "Model selection is not available." }],
+								isError: true,
+							};
+						}
+						const resolved = await resolveRequestedJobModel(options.models, args.model);
+						if (!resolved.ok) {
+							return { output: [{ type: "text" as const, text: resolved.error }], isError: true };
+						}
+						requestedModel = resolved.model;
+					}
 					const parentTaintSources = await readParentTaint();
 					const id = await api.commit(
 						(tx) =>
@@ -1149,6 +1217,7 @@ export function createJobs(options: JobsOptions) {
 									prompt: args.input ?? "",
 									quiet: args.notify === "silent",
 									parentTaintSources,
+									...(requestedModel ? { model: requestedModel } : {}),
 								},
 								`tool:${api.taskId}`,
 							),
@@ -1625,4 +1694,49 @@ async function prune(tx: Tx, parent: ConversationId): Promise<void> {
 }
 function text(value: string) {
 	return { output: [{ type: "text" as const, text: value }] };
+}
+
+async function resolveRequestedJobModel(
+	models: Pick<Models, "getAvailable">,
+	raw: string,
+): Promise<
+	{ ok: true; model: { provider: string; modelId: string } } | { ok: false; error: string }
+> {
+	const trimmed = raw.trim();
+	if (!trimmed) {
+		return { ok: false, error: "model must be a non-empty provider/modelId or modelId." };
+	}
+	const available = (await models.getAvailable()).filter(
+		(model) => model.type === undefined || model.type === "chat",
+	);
+	const slash = trimmed.indexOf("/");
+	if (slash >= 0) {
+		const provider = trimmed.slice(0, slash).trim();
+		const modelId = trimmed.slice(slash + 1).trim();
+		const exact = available.find((model) => model.provider === provider && model.id === modelId);
+		if (!exact) {
+			return {
+				ok: false,
+				error: `Model "${trimmed}" is not available. Connect its provider in Settings › AI accounts or omit model.`,
+			};
+		}
+		return { ok: true, model: { provider: exact.provider, modelId: exact.id } };
+	}
+	const matches = available.filter((model) => model.id === trimmed);
+	if (matches.length === 0) {
+		return {
+			ok: false,
+			error: `Model "${trimmed}" is not available. Connect its provider in Settings › AI accounts or omit model.`,
+		};
+	}
+	if (matches.length > 1) {
+		const choices = matches.map((model) => `${model.provider}/${model.id}`).join(", ");
+		return {
+			ok: false,
+			error: `Model "${trimmed}" matches multiple connected providers (${choices}). Specify provider/modelId.`,
+		};
+	}
+	const match = matches[0];
+	if (!match) return { ok: false, error: `Model "${trimmed}" is not available.` };
+	return { ok: true, model: { provider: match.provider, modelId: match.id } };
 }

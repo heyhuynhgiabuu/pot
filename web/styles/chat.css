@@ -1210,6 +1210,31 @@ button.copy:hover:not(:disabled) {
 .job-status[data-status="failed"] {
 	color: var(--bad);
 }
+.job-model {
+	background: var(--sunken);
+	border-radius: 999px;
+	padding: 1px 8px;
+	color: var(--ink-2);
+	font-size: 11px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 180px;
+}
+.job-live-status {
+	font-size: 11px;
+	font-weight: 600;
+	padding: 1px 8px;
+	border-radius: 999px;
+	background: var(--sunken);
+	color: var(--ink-2);
+}
+.job-live-status[data-status="live"] {
+	color: var(--ok);
+}
+.job-live-status[data-status="reconnecting"] {
+	color: var(--warn);
+}
 .job-actions {
 	flex-wrap: wrap;
 }
@@ -1276,6 +1301,9 @@ button.copy:hover:not(:disabled) {
 }
 .job-transcript li {
 	font-size: 13px;
+}
+.job-transcript-live {
+	color: var(--ink-2);
 }
 .work-receipt {
 	font-size: 13px;
