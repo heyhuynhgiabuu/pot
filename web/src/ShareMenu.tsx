@@ -13,7 +13,6 @@ import { Icon } from "./icons.tsx";
 import { LazyBoundary, lazyScreen } from "./LazyBoundary.tsx";
 import { copyText } from "./MessageMenu.tsx";
 import {
-	DELETE_TITLE,
 	DELETED_NOTICE,
 	MENU_LOADING,
 	SHARE_LABEL,
@@ -225,7 +224,7 @@ export function ShareMenuView(props: {
 				</Suspense>
 			) : null}
 			<LazyBoundary
-				title={DELETE_TITLE}
+				title="Delete template"
 				active={Boolean(deleting)}
 				onReset={resetShareDelete}
 				onClose={onCancelDelete}

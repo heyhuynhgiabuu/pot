@@ -7,6 +7,7 @@ import {
 	type DragEvent,
 	type ReactNode,
 	Suspense,
+	useCallback,
 	useContext,
 	useEffect,
 	useMemo,
@@ -98,11 +99,22 @@ export class QueuedBoundary extends Component<QueuedBoundaryProps, QueuedBoundar
 		return null;
 	}
 
+	override componentDidMount(): void {
+		if (this.state.failed) {
+			this.props.onReset();
+			this.setState({ failed: false });
+		}
+	}
+
 	override componentDidUpdate(
 		_prevProps: QueuedBoundaryProps,
 		prevState: QueuedBoundaryState,
 	): void {
 		if (prevState.failed && !this.state.failed) this.props.onReset();
+	}
+
+	override componentWillUnmount(): void {
+		if (this.state.failed) this.props.onReset();
 	}
 
 	private handleRetry = (): void => {
@@ -142,14 +154,16 @@ export class QueuedBoundary extends Component<QueuedBoundaryProps, QueuedBoundar
 
 type TimelineCardBoundaryProps = {
 	resetKey: string;
+	retryGen?: number;
 	onReset: () => void;
+	onRetry?: () => void;
+	onError?: () => void;
 	onReload?: () => void;
 	children: ReactNode;
 };
 
 type TimelineCardBoundaryState = {
 	failed: boolean;
-	prevKey: string;
 };
 
 /** Inline non-blocking error boundary for lazy timeline cards (never mounts a Modal inside `.app`). */
@@ -157,31 +171,42 @@ export class TimelineCardBoundary extends Component<
 	TimelineCardBoundaryProps,
 	TimelineCardBoundaryState
 > {
-	override state: TimelineCardBoundaryState = { failed: false, prevKey: this.props.resetKey };
+	override state: TimelineCardBoundaryState = { failed: false };
 
 	static getDerivedStateFromError(): Partial<TimelineCardBoundaryState> {
 		return { failed: true };
 	}
 
-	static getDerivedStateFromProps(
-		props: TimelineCardBoundaryProps,
-		state: TimelineCardBoundaryState,
-	): Partial<TimelineCardBoundaryState> | null {
-		if (props.resetKey !== state.prevKey) {
-			return { failed: false, prevKey: props.resetKey };
-		}
-		return null;
+	override componentDidCatch(): void {
+		this.props.onError?.();
 	}
 
-	override componentDidUpdate(
-		_prevProps: TimelineCardBoundaryProps,
-		prevState: TimelineCardBoundaryState,
-	): void {
-		if (prevState.failed && !this.state.failed) this.props.onReset();
+	override componentDidMount(): void {
+		if (this.state.failed) {
+			this.props.onReset();
+			this.props.onRetry?.();
+			this.setState({ failed: false });
+		}
+	}
+
+	override componentDidUpdate(prevProps: TimelineCardBoundaryProps): void {
+		if (!this.state.failed) return;
+		if (prevProps.resetKey !== this.props.resetKey) {
+			this.props.onReset();
+			this.setState({ failed: false });
+		} else if (prevProps.retryGen !== this.props.retryGen) {
+			// Sibling boundary clicked Retry and already called onReset() once.
+			this.setState({ failed: false });
+		}
+	}
+
+	override componentWillUnmount(): void {
+		if (this.state.failed) this.props.onReset();
 	}
 
 	private handleRetry = (): void => {
 		this.props.onReset();
+		this.props.onRetry?.();
 		this.setState({ failed: false });
 	};
 
@@ -211,6 +236,13 @@ export class TimelineCardBoundary extends Component<
 		}
 		return this.props.children;
 	}
+}
+
+function MountedPing({ onMount }: { onMount: () => void }) {
+	useEffect(() => {
+		onMount();
+	}, [onMount]);
+	return null;
 }
 
 function ChatHeader(props: {
@@ -420,6 +452,23 @@ export function Chat(props: {
 		{ files: readonly File[]; n: number } | undefined
 	>();
 	const [draggingFiles, setDraggingFiles] = useState(false);
+	const [jobCardTick, setJobCardTick] = useState(0);
+	const [jobCardFailed, setJobCardFailed] = useState(false);
+	const [retryGens, setRetryGens] = useState({ job: 0, suggestion: 0, missed: 0 });
+	const bumpJobCardTick = useCallback(() => setJobCardTick((n) => n + 1), []);
+	const onJobCardError = useCallback(() => setJobCardFailed(true), []);
+	const onJobCardRetry = useCallback(() => {
+		setJobCardFailed(false);
+		setRetryGens((g) => ({ ...g, job: g.job + 1 }));
+	}, []);
+	const onSuggestionRetry = useCallback(
+		() => setRetryGens((g) => ({ ...g, suggestion: g.suggestion + 1 })),
+		[],
+	);
+	const onMissedRetry = useCallback(
+		() => setRetryGens((g) => ({ ...g, missed: g.missed + 1 })),
+		[],
+	);
 	const dragDepth = useRef(0);
 	const lastIncomingAttachments = useRef(0);
 	useEffect(() => {
@@ -656,6 +705,15 @@ export function Chat(props: {
 		});
 	};
 
+	const targetIsLoadedJob =
+		props.openEntry !== undefined &&
+		timeline.some(
+			(item) =>
+				item.type === "job" &&
+				(item.entry === props.openEntry?.id ||
+					(props.openEntry?.fallbackId !== undefined && item.entry === props.openEntry.fallbackId)),
+		);
+
 	const { scroller, stickToBottom, onScroll, older } = useChatScroll({
 		entriesLength: chat.entries.length,
 		firstKey,
@@ -669,6 +727,9 @@ export function Chat(props: {
 		error,
 		loadOlder,
 		openEntry: props.openEntry,
+		pendingTarget: targetIsLoadedJob && !jobCardFailed,
+		pendingTargetFailed: targetIsLoadedJob && jobCardFailed,
+		targetVersion: jobCardTick,
 		onEntryNotFound: props.onEntryNotFound,
 		onEntryLoadFailed: props.onEntryLoadFailed,
 		onEntryTooFar: props.onEntryTooFar,
@@ -795,7 +856,14 @@ export function Chat(props: {
 									{item.text}
 								</div>
 							) : item.type === "job" ? (
-								<TimelineCardBoundary key={item.key} resetKey={slug} onReset={resetJobCard}>
+								<TimelineCardBoundary
+									key={item.key}
+									resetKey={slug}
+									retryGen={retryGens.job}
+									onReset={resetJobCard}
+									onRetry={onJobCardRetry}
+									onError={onJobCardError}
+								>
 									<Suspense fallback={null}>
 										<JobCard
 											slug={slug}
@@ -813,13 +881,16 @@ export function Chat(props: {
 											onRefresh={props.onJobsChanged ?? props.jobs?.reload}
 											onUnauthorized={onUnauthorized}
 										/>
+										<MountedPing onMount={bumpJobCardTick} />
 									</Suspense>
 								</TimelineCardBoundary>
 							) : item.type === "routine-suggestion" ? (
 								<TimelineCardBoundary
 									key={item.key}
 									resetKey={slug}
+									retryGen={retryGens.suggestion}
 									onReset={resetRoutineSuggestionCard}
+									onRetry={onSuggestionRetry}
 								>
 									<Suspense fallback={null}>
 										<RoutineSuggestionCard
@@ -840,7 +911,13 @@ export function Chat(props: {
 									</Suspense>
 								</TimelineCardBoundary>
 							) : item.type === "routine-missed" ? (
-								<TimelineCardBoundary key={item.key} resetKey={slug} onReset={resetRoutineMissed}>
+								<TimelineCardBoundary
+									key={item.key}
+									resetKey={slug}
+									retryGen={retryGens.missed}
+									onReset={resetRoutineMissed}
+									onRetry={onMissedRetry}
+								>
 									<Suspense fallback={null}>
 										<RoutineMissed slug={slug} notice={item} onUnauthorized={onUnauthorized} />
 									</Suspense>

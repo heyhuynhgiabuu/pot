@@ -9,10 +9,17 @@ import { Modal } from "./Modal.tsx";
 export function lazyScreen<P extends object>(
 	load: () => Promise<ComponentType<P>>,
 ): [ComponentType<P>, () => void] {
-	const make = () => lazy(() => load().then((defaultExport) => ({ default: defaultExport })));
+	let used = false;
+	const make = () =>
+		lazy(() => {
+			used = true;
+			return load().then((defaultExport) => ({ default: defaultExport }));
+		});
 	let current = make();
 	const render = (props: P) => createElement(current, props);
 	const reset = () => {
+		if (!used) return;
+		used = false;
 		current = make();
 	};
 	return [render, reset];
@@ -48,8 +55,19 @@ export class LazyBoundary extends Component<Props, State> {
 		};
 	}
 
+	override componentDidMount(): void {
+		if (this.state.error && this.props.active) {
+			this.props.onReset?.();
+			this.setState({ error: undefined });
+		}
+	}
+
 	override componentDidUpdate(_prevProps: Props, prevState: State): void {
 		if (prevState.error && !this.props.active) this.props.onReset?.();
+	}
+
+	override componentWillUnmount(): void {
+		if (this.state.error) this.props.onReset?.();
 	}
 
 	private handleClose = (): void => {

@@ -2133,6 +2133,26 @@ test("nextEntryJumpStep and settleOpenEntry: stale error retries once on a new n
 	// Found -> focus.
 	assert.deepEqual(nextEntryJumpStep({ ...base, found: true }), { kind: "focus" });
 
+	// Lazy job card target in loaded timeline waits without paging or falsely reporting not-found.
+	assert.deepEqual(nextEntryJumpStep({ ...base, nextBefore: undefined, pendingTarget: true }), {
+		kind: "wait",
+	});
+	assert.deepEqual(
+		nextEntryJumpStep({ ...base, nextBefore: undefined, pendingTargetFailed: true }),
+		{ kind: "load-failed" },
+	);
+	// A found DOM node always beats pending/failed target flags.
+	assert.deepEqual(
+		nextEntryJumpStep({
+			...base,
+			nextBefore: undefined,
+			found: true,
+			pendingTarget: true,
+			pendingTargetFailed: true,
+		}),
+		{ kind: "focus" },
+	);
+
 	// settleOpenEntry clears matching nonce and leaves newer nonces untouched.
 	const entry = { slug: "pi", id: 12, fallbackId: 50, nonce: 2 };
 	assert.equal(settleOpenEntry(entry, 2), undefined);

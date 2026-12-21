@@ -231,6 +231,28 @@ test("attachFiles: a canvas the browser cannot make (a throw, not a refusal) als
 	assert.equal(result.chips[0]?.file, pick, "the pick is kept, never dropped by a thrown error");
 });
 
+test("attachFiles: fallback optimizer deps (failed dynamic import) keep small/non-image/3 MiB files intact and refuse >20 MiB images", async () => {
+	const fallback: OptimizeImageDeps = {
+		decode: () => Promise.reject(new Error("image optimizer unavailable")),
+		canvas: () => {
+			throw new Error("image optimizer unavailable");
+		},
+	};
+	const note = file("notes.pdf", 512 * 1024);
+	const small = picture("thumb.png", 1024 * 1024, "image/png");
+	const medium = picture("photo.jpg", 3 * MiB, "image/jpeg");
+	const huge = picture("raw.jpg", 22 * MiB, "image/jpeg");
+	const result = await attachFiles([], [note, small, medium, huge], 1, {
+		image: fallback,
+		fileOf,
+	});
+	assert.deepEqual(
+		result.chips.map((c) => c.file),
+		[note, small, medium],
+	);
+	assert.deepEqual(result.refused, [{ name: "raw.jpg", reason: "Over 20 MB" }]);
+});
+
 test("attachFiles: the fifth-file limit is unchanged, and a refused extra takes no key", async () => {
 	const five = [1, 2, 3, 4, 5].map((at) => file(`f${at}.txt`));
 	const result = await attachFiles(
@@ -822,8 +844,8 @@ test("composer source: the pick is optimised before the chip, and the upload sen
 	assert.doesNotMatch(composer, /\baddPicked\(/, "the pick's path is the optimising one");
 	assert.match(
 		composer,
-		/image: optimizeBrowserDeps\(\)/,
-		"the real browser pieces, made when picked",
+		/files\.some\(worthOptimizing\)[\s\S]*import\("\.\/optimize-image-browser\.ts"\)[\s\S]*mod\.optimizeBrowserDeps\(\)[\s\S]*\.catch\(\(\) => FALLBACK_IMAGE_DEPS\)/,
+		"the real browser pieces load only when an image needs optimizing, with a safe fallback",
 	);
 	assert.match(
 		composer,

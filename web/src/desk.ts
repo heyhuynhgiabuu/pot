@@ -140,6 +140,8 @@ export type EntryJumpState = {
 	loadingOlder: boolean;
 	error: string | undefined;
 	nextBefore: number | undefined;
+	pendingTarget?: boolean;
+	pendingTargetFailed?: boolean;
 	pagesLoaded?: number;
 	maxPages?: number;
 };
@@ -159,6 +161,8 @@ export function nextEntryJumpStep(state: EntryJumpState): EntryJumpAction {
 		return { kind: "wait" };
 	}
 	if (state.found) return { kind: "focus" };
+	if (state.pendingTargetFailed) return { kind: "load-failed" };
+	if (state.pendingTarget) return { kind: "wait" };
 	if (state.loadingOlder) return { kind: "wait" };
 	// No more pages means the card is absent: a failed load leaves `nextBefore` alone, so this check comes first.
 	if (state.nextBefore === undefined) return { kind: "not-found" };

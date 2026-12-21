@@ -645,7 +645,7 @@ export function check() {
 	}
 });
 
-test("TimelineCardBoundary renders inline Retry/Reload without Modal when chunk fails and clears when resetKey changes", async () => {
+test("TimelineCardBoundary renders inline Retry/Reload without Modal, resets before clearing on resetKey change, skips duplicate reset on retryGen change, and resets on unmount", async () => {
 	const { pathToFileURL } = await import("node:url");
 	const root = path.resolve(".");
 	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-card-boundary-"));
@@ -659,22 +659,51 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { TimelineCardBoundary } from ${JSON.stringify(path.join(root, "web/src/Chat.tsx"))};
 export function check() {
 	const failedState = TimelineCardBoundary.getDerivedStateFromError();
+	const calls: string[] = [];
 	const instance = new TimelineCardBoundary({
 		resetKey: "pi",
-		onReset: () => {},
+		retryGen: 0,
+		onReset: () => calls.push("reset"),
 		children: createElement("div", null, "ok"),
 	});
-	instance.state = { failed: true, prevKey: "pi" };
+	instance.setState = (next) => calls.push("setState:" + JSON.stringify(next));
+	instance.state = { failed: true };
 	const html = renderToStaticMarkup(instance.render() as React.ReactElement);
-	const sameKey = TimelineCardBoundary.getDerivedStateFromProps(
-		{ resetKey: "pi", onReset: () => {}, children: null },
-		{ failed: true, prevKey: "pi" },
-	);
-	const clearedOnSlug = TimelineCardBoundary.getDerivedStateFromProps(
-		{ resetKey: "scout", onReset: () => {}, children: null },
-		{ failed: true, prevKey: "pi" },
-	);
-	return { failedState, html, sameKey, clearedOnSlug };
+
+	// Same props -> no-op.
+	instance.componentDidUpdate({ resetKey: "pi", retryGen: 0, onReset: () => {}, children: null });
+	const afterSame = [...calls];
+
+	// Sibling retryGen bump clears local failed state without double-calling onReset().
+	calls.length = 0;
+	instance.props = { ...instance.props, retryGen: 1 };
+	instance.componentDidUpdate({ resetKey: "pi", retryGen: 0, onReset: () => {}, children: null });
+	const afterRetryGen = [...calls];
+
+	// resetKey change resets lazyScreen BEFORE clearing failed state.
+	calls.length = 0;
+	instance.props = { ...instance.props, resetKey: "scout" };
+	instance.componentDidUpdate({ resetKey: "pi", retryGen: 1, onReset: () => {}, children: null });
+	const afterResetKey = [...calls];
+
+	// Unmount while failed calls onReset(); unmount while healthy does not.
+	calls.length = 0;
+	instance.componentWillUnmount();
+	const afterUnmountFailed = [...calls];
+	calls.length = 0;
+	instance.state = { failed: false };
+	instance.componentWillUnmount();
+	const afterUnmountHealthy = [...calls];
+
+	return {
+		failedState,
+		html,
+		afterSame,
+		afterRetryGen,
+		afterResetKey,
+		afterUnmountFailed,
+		afterUnmountHealthy,
+	};
 }
 `,
 		);
@@ -693,15 +722,21 @@ export function check() {
 			check?: () => {
 				failedState: { failed?: boolean };
 				html: string;
-				sameKey: unknown;
-				clearedOnSlug: unknown;
+				afterSame: string[];
+				afterRetryGen: string[];
+				afterResetKey: string[];
+				afterUnmountFailed: string[];
+				afterUnmountHealthy: string[];
 			};
 			default?: {
 				check?: () => {
 					failedState: { failed?: boolean };
 					html: string;
-					sameKey: unknown;
-					clearedOnSlug: unknown;
+					afterSame: string[];
+					afterRetryGen: string[];
+					afterResetKey: string[];
+					afterUnmountFailed: string[];
+					afterUnmountHealthy: string[];
 				};
 			};
 		};
@@ -718,8 +753,11 @@ export function check() {
 			/<dialog\b/i,
 			"TimelineCardBoundary must never render a blocking Modal",
 		);
-		assert.equal(res.sameKey, null);
-		assert.deepEqual(res.clearedOnSlug, { failed: false, prevKey: "scout" });
+		assert.deepEqual(res.afterSame, []);
+		assert.deepEqual(res.afterRetryGen, ['setState:{"failed":false}']);
+		assert.deepEqual(res.afterResetKey, ["reset", 'setState:{"failed":false}']);
+		assert.deepEqual(res.afterUnmountFailed, ["reset"]);
+		assert.deepEqual(res.afterUnmountHealthy, []);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
