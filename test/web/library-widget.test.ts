@@ -132,7 +132,14 @@ test("GET /library/widget: enforces auth, Sec-Fetch-Site, extension, binary snif
 				403,
 			);
 			assert.equal((await fetchRaw(h, "GET", widgetUrl("ok.html", "nobody"))).status, 404);
-			for (const bad of ["logo.svg", "script.js", "note.md", "fake.html", "../ok.html"]) {
+			for (const bad of [
+				"logo.svg",
+				"script.js",
+				"note.md",
+				"missing.md",
+				"fake.html",
+				"../ok.html",
+			]) {
 				assert.equal(
 					(await fetchRaw(h, "GET", widgetUrl(bad))).status,
 					400,

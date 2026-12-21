@@ -6,7 +6,7 @@ Every bot has its own role, memory, conversation, workspace, and isolated Gondol
 
 Built on [`@earendil-works/pi-durable`](https://github.com/earendil-works/pi) (durable conversations that survive crashes), `pi-env` + [`gondolin`](https://github.com/earendil-works/gondolin) (one micro-VM per bot), and React.
 
-**Release:** `v0.1.5` (Public Preview, MIT License). The UI supports **English** and **Tiếng Việt** in Settings › General › Appearance. *Pot* is the product name and CLI launcher (`~/.local/bin/pot`); the internal package name and environment variables remain `pi-bot` (`PI_BOT_*`).
+**Release:** `v0.1.6` (Public Preview, MIT License). The UI supports **English** and **Tiếng Việt** in Settings › General › Appearance. *Pot* is the product name and CLI launcher (`~/.local/bin/pot`); the internal package name and environment variables remain `pi-bot` (`PI_BOT_*`).
 
 <p align="center">
   <img src="docs/assets/pot-light.png" alt="Pot in Light mode showing sidebar, chat, and Library pane" width="100%" />
@@ -81,13 +81,13 @@ Data lives in `./data` (`PI_BOT_DATA`). Secrets live in `data/state/` as `0600` 
 - **Custom AI providers.** Add OpenAI- or Anthropic-compatible endpoints in Settings › AI accounts with model discovery and per-model context window / max output token overrides.
 - **Routines & background jobs.** Natural-language schedules ("every morning at 7") in your time zone, **Quiet Hours** to hold notifications until morning, and isolated background jobs (up to 60 minutes, three concurrent, with Markdown result cards).
 - **Approvals.** A bot asks before sending data to a website, writing to a connected app, signing in with a saved login for the first time, or using its Computer when set to *Ask*. Cards appear inline in chat and in **Needs you**; Settings › Permissions controls the rules.
-- **Files & Library.** Attach or drag-and-drop files and paste clipboard images/videos in the composer; preview images and `.md`/`.csv`/`.tsv` files in each bot's Library, attach Library files back into chat, annotate images, download, or delete.
+- **Files & Library.** Attach or drag-and-drop files and paste clipboard images/videos in the composer; preview images, playable audio/video, and `.md`/`.csv`/`.tsv` files in each bot's Library; edit Markdown in place with `If-Match` conflict protection and inline `<document-comments>` review; preview `.html`/`.htm` widgets in a strict opaque-origin sandbox (`Preview` / `Source`); attach Library files back into chat, annotate images, download, or delete.
 - **Connect apps.** Todoist, Notion, Linear, Gmail, Google Calendar, Google Drive, Google Sheets, and custom MCP servers. Read access by default; write tools start off and require per-write approval once enabled. Google requires a one-time personal OAuth client setup ([`docs/google-design.md`](docs/google-design.md)).
 - **Vault.** Store site logins and secrets locally at `0600`; the server fills sign-in forms directly so credentials never reach the model or any VM.
 - **Built-in Browser.** Headless Chrome over Raw CDP (`--remote-debugging-pipe`) through an in-process DNS-pinned SSRF proxy, per-bot `0600` session persistence, Vault `fill_login`, a live **Browser Side Pane** (Take control, Expand full-screen, durable human `handoff` for 2FA/CAPTCHA), and the bundled `site-playbooks` skill.
 - **Voice.** One-click composer dictation (`^M`, `vi-VN` / `en-US`), server-side voice memo transcription (local `whisper-cli` / `hex`, or Groq / OpenAI / Gemini), and **Live Two-Way Voice** via **OpenAI Realtime (WebRTC)** or **Gemini Live (WebSocket)** with barge-in and durable text transcripts.
 - **Share.** Export a bot as a clean template file or publish a shareable link from your own server.
-- **Phone & Remote Access.** Installable web app (PWA) with SQLite-backed Web Push notifications (retry/backoff outbox) and guided **Tailscale Serve** HTTPS setup for phone sign-in. On macOS, [`apps/pot-mac`](apps/pot-mac/README.md) provides a lightweight Swift 6 desktop shell (`WKWebView`, Menu Bar, auto-sign-in, `host-bridge` v1).
+- **Search & Remote Access.** `Cmd+K` / `Ctrl+K` searches bots, actions, settings, and full-text Vietnamese-folded chat history (`GET /api/search`). Installable web app (PWA) with SQLite-backed Web Push notifications (retry/backoff outbox), zero-dependency WebAuthn **passkeys** (included in encrypted `pot backup --include-secrets`), guided **Tailscale Serve** HTTPS setup, and a VPS + `frp` + Caddy reverse-proxy guide ([`docs/remote-access-vps.md`](docs/remote-access-vps.md)). On macOS, [`apps/pot-mac`](apps/pot-mac/README.md) provides a lightweight Swift 6 desktop shell (`WKWebView`, Menu Bar, auto-sign-in, `host-bridge` v1).
 - **Usage & Limits.** Track spend by day, bot, and model; set monthly and per-bot weekly spend limits for API keys.
 
 ## Tools

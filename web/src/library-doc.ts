@@ -33,13 +33,7 @@ function escapeXml(value: string): string {
 }
 
 function cleanPathAttr(docPath: string): string {
-	let out = "";
-	for (const ch of docPath) {
-		const code = ch.charCodeAt(0);
-		if (code < 0x20 || code === 0x7f) out += " ";
-		else out += ch;
-	}
-	return escapeXml(out.trim());
+	return escapeXml(docPath.replace(/[\p{Cc}\u2028\u2029]/gu, " ").trim());
 }
 
 /**
