@@ -1,5 +1,6 @@
 // Jobs S5: exercise the owner-facing endpoints through the real authenticated HTTP router.
 import assert from "node:assert/strict";
+import http from "node:http";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -247,6 +248,23 @@ test("Job stream SSE enforces auth/ownership/404, streams snapshot + update + La
 				(await h.post(`/api/bots/pi/jobs/${queuedId}/stop`)).json.job.status,
 				"cancelled",
 			);
+
+			// Verify skipSessionRefresh: job stream responses must not emit Set-Cookie.
+			const setCookie = await new Promise<unknown>((resolve, reject) => {
+				const req = http.get(
+					`${h.web.url}${streamPath}`,
+					{ headers: { Cookie: h.cookie } },
+					(res) => {
+						const header = res.headers["set-cookie"];
+						res.destroy();
+						req.destroy();
+						resolve(header);
+					},
+				);
+				req.on("error", reject);
+			});
+			assert.equal(setCookie, undefined);
+			await until(() => h.web.stats().streams === 0, 3000, "header check stream closed");
 
 			const stream = await h.sse(streamPath);
 			assert.equal(stream.status, 200);

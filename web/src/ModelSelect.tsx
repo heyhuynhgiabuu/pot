@@ -31,7 +31,7 @@ export function ModelSelect(props: {
 	onClear?: () => void;
 }) {
 	const { id, label, groups, value, empty, unset, allowUnset, disabled, onPick, onClear } = props;
-	if (groups.length === 0 && !value)
+	if (groups.length === 0 && !value && !allowUnset)
 		return (
 			<p className="quiet" id={id}>
 				{empty}
@@ -126,7 +126,6 @@ export function BotModelSection(props: {
 	const latest = useRef(0);
 	const [jobError, setJobError] = useState<string | undefined>();
 	const [jobPending, setJobPending] = useState<ModelRef | null | undefined>();
-	const jobQueue = useRef<Promise<unknown>>(Promise.resolve());
 	const jobLatest = useRef(0);
 	const groups = props.groups ?? loaded.data ?? [];
 	// No account connected: only once the list has answered or failed (not while it loads), so the link never flashes.
@@ -136,7 +135,7 @@ export function BotModelSection(props: {
 		const pick = ++jobLatest.current;
 		setJobError(undefined);
 		setJobPending(next);
-		jobQueue.current = jobQueue.current.then(() =>
+		queue.current = queue.current.then(() =>
 			api.setBotJobModel(bot.slug, next).then(
 				({ bot: updated }) => {
 					if (pick !== jobLatest.current) return;
@@ -190,7 +189,7 @@ export function BotModelSection(props: {
 					{tr("{name} is busy. Change this when it's done.", { name: botName })}
 				</p>
 			) : null}
-			{groups.length > 0 || bot.jobModel ? (
+			{groups.length > 0 || bot.jobModel || jobPending !== undefined ? (
 				<>
 					{jobError ? (
 						<Alert message={tr("Couldn't change the background job model.")} details={jobError} />

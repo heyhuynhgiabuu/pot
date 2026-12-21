@@ -314,8 +314,8 @@ export function createJobs(options: JobsOptions) {
 				const botSnap = await botForConversation(runtime, parentId);
 				const override = jobSnap?.model ?? botSnap?.jobModel;
 				if (override && options.models) {
-					const available = await options.models.getAvailable().catch(() => undefined);
-					const matched = available?.some(
+					const available = await options.models.getAvailable();
+					const matched = available.some(
 						(model) =>
 							model.provider === override.provider &&
 							model.id === override.modelId &&
@@ -1004,6 +1004,9 @@ export function createJobs(options: JobsOptions) {
 			const old = await tx.doc(JobDoc, parent, id, id);
 			if (old.source === source) return old.id;
 		}
+		// Snapshot bot.jobModel at acceptance so later model edits or provider deletions cannot mutate queued jobs.
+		const botRecord = await botForConversationInTx(tx, parent);
+		const effectiveModel = input.model ?? botRecord?.jobModel;
 		const id = `j${index.next++}`;
 		const job = await tx.doc(JobDoc, parent, id, id);
 		Object.assign(job, {
@@ -1022,8 +1025,8 @@ export function createJobs(options: JobsOptions) {
 			...(input.parentTaintSources && input.parentTaintSources.length > 0
 				? { parentTaintSources: [...new Set(input.parentTaintSources)] }
 				: {}),
-			...(input.model
-				? { model: { provider: input.model.provider, modelId: input.model.modelId } }
+			...(effectiveModel
+				? { model: { provider: effectiveModel.provider, modelId: effectiveModel.modelId } }
 				: {}),
 		});
 		job.task = Number(
@@ -1192,6 +1195,16 @@ export function createJobs(options: JobsOptions) {
 					);
 				};
 				if (args.action === "start") {
+					const source = `tool:${api.taskId}`;
+					const existingId = await api.commit(async (tx) => {
+						const index = await tx.doc(JobIndexDoc, api.conversationId);
+						for (const jobId of index.ids) {
+							const old = await tx.doc(JobDoc, api.conversationId, jobId, jobId);
+							if (old.source === source) return old.id;
+						}
+						return undefined;
+					}, context);
+					if (existingId !== undefined) return ok(existingId, { action: "start", id: existingId });
 					let requestedModel: { provider: string; modelId: string } | undefined;
 					if (args.model !== undefined) {
 						if (!options.models) {
@@ -1219,7 +1232,7 @@ export function createJobs(options: JobsOptions) {
 									parentTaintSources,
 									...(requestedModel ? { model: requestedModel } : {}),
 								},
-								`tool:${api.taskId}`,
+								source,
 							),
 						context,
 					);

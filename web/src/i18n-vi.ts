@@ -733,6 +733,8 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Refresh transcript": "Làm mới nhật ký",
 	"Loading transcript…": "Đang tải nhật ký…",
 	Live: "Trực tiếp",
+	"Live transcript is unavailable. Showing latest messages.":
+		"Không mở được nhật ký trực tiếp. Đang hiển thị các tin nhắn mới nhất.",
 	Instructions: "Hướng dẫn",
 	"No messages yet.": "Chưa có tin nhắn nào.",
 	"Job cancelled.": "Việc chạy nền đã bị huỷ.",

@@ -133,6 +133,13 @@ function openStreamAt<S, U>(
 
 	const wakeReconnect = (): void => {
 		if (stopped) return;
+		if (handlers.shouldReconnect?.() === false) {
+			stopped = true;
+			clearTimer();
+			source?.close();
+			source = undefined;
+			return;
+		}
 		clearTimer();
 		failures = 0;
 		const myEpoch = ++epoch;

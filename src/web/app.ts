@@ -1892,7 +1892,9 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		const skipSessionRefresh =
 			pathname === "/api/sessions/revoke-all" ||
 			(method === "DELETE" && /^\/api\/sessions\/[0-9a-f]{64}$/.test(pathname)) ||
-			/^\/api\/(?:bots\/[^/]+\/(?:stream|browser\/stream)|rooms\/[^/]+\/stream)$/.test(pathname);
+			/^\/api\/(?:bots\/[^/]+\/(?:stream|browser\/stream|jobs\/[^/]+\/stream)|rooms\/[^/]+\/stream)$/.test(
+				pathname,
+			);
 		const cookie = cookieValue(req.headers.cookie, SESSION_COOKIE);
 		const verified = skipSessionRefresh
 			? { valid: auth.verifySession(cookie) }

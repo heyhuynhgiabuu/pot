@@ -164,60 +164,80 @@ function Transcript({ slug, id, isActive, onUnauthorized }: JobAddress & { isAct
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string>();
 	const cursorRef = useRef(0);
+	const gapGenRef = useRef(0);
+	const hasLoadedRef = useRef(false);
 	const isActiveRef = useRef(isActive);
 	isActiveRef.current = isActive;
 
 	useEffect(() => {
 		let mounted = true;
+		const fetchPage = async (opts?: { replaceOnGap?: boolean; keepError?: boolean }) => {
+			const startGen = gapGenRef.current;
+			try {
+				const data = await api.jobTranscript(slug, id);
+				if (!mounted || gapGenRef.current !== startGen) return;
+				setEntries((old) => {
+					const merged = mergeEntries(old, data.entries);
+					cursorRef.current = Math.max(cursorRef.current, merged.at(-1)?.id ?? 0);
+					return merged;
+				});
+				setNextBefore((old) => (opts?.replaceOnGap ? data.nextBefore : (old ?? data.nextBefore)));
+				hasLoadedRef.current = true;
+				setHasLoaded(true);
+				if (!opts?.replaceOnGap && !opts?.keepError) setError(undefined);
+			} catch (reason) {
+				if (!mounted || gapGenRef.current !== startGen) return;
+				if (reason instanceof UnauthorizedError) onUnauthorized();
+				else setError(reason instanceof Error ? reason.message : String(reason));
+			} finally {
+				if (mounted && gapGenRef.current === startGen) setLoading(false);
+			}
+		};
+
 		if (!isActive) {
 			setLive(undefined);
 			setStreamStatus(undefined);
 			setLoading(true);
-			void api
-				.jobTranscript(slug, id)
-				.then(
-					(data) => {
-						if (!mounted) return;
-						setEntries((old) => {
-							const merged = mergeEntries(old, data.entries);
-							cursorRef.current = Math.max(cursorRef.current, merged.at(-1)?.id ?? 0);
-							return merged;
-						});
-						setNextBefore((old) => old ?? data.nextBefore);
-						setHasLoaded(true);
-						setError(undefined);
-					},
-					(reason: unknown) => {
-						if (!mounted) return;
-						if (reason instanceof UnauthorizedError) onUnauthorized();
-						else setError(reason instanceof Error ? reason.message : String(reason));
-					},
-				)
-				.finally(() => {
-					if (mounted) setLoading(false);
-				});
+			void fetchPage();
 			return () => {
 				mounted = false;
 			};
 		}
 
 		setLoading(true);
+		let gotSnapshot = false;
+		let initialFailures = 0;
 		const stop = openJobStream(slug, id, {
 			cursor: () => cursorRef.current,
 			shouldReconnect: () => isActiveRef.current,
 			onSnapshot: (event, eventId) => {
 				if (!mounted) return;
+				gotSnapshot = true;
+				initialFailures = 0;
+				if (event.gap) {
+					gapGenRef.current += 1;
+					setEntries(() => {
+						const merged = mergeEntries([], event.entries);
+						cursorRef.current = advanceCursor(0, merged, eventId);
+						return merged;
+					});
+					setNextBefore(event.nextBefore);
+					setLive(event.live);
+					hasLoadedRef.current = true;
+					setHasLoaded(true);
+					setLoading(true);
+					setError(undefined);
+					void fetchPage({ replaceOnGap: true });
+					return;
+				}
 				setEntries((old) => {
-					const merged = event.gap
-						? mergeEntries([], event.entries)
-						: mergeEntries(old, event.entries);
-					cursorRef.current = advanceCursor(event.gap ? 0 : cursorRef.current, merged, eventId);
+					const merged = mergeEntries(old, event.entries);
+					cursorRef.current = advanceCursor(cursorRef.current, merged, eventId);
 					return merged;
 				});
-				setNextBefore((old) =>
-					event.gap ? event.nextBefore : old !== undefined ? old : event.nextBefore,
-				);
+				setNextBefore((old) => (old !== undefined ? old : event.nextBefore));
 				setLive(event.live);
+				hasLoadedRef.current = true;
 				setHasLoaded(true);
 				setLoading(false);
 				setError(undefined);
@@ -232,7 +252,15 @@ function Transcript({ slug, id, isActive, onUnauthorized }: JobAddress & { isAct
 				setLive(event.live);
 			},
 			onStatus: (status) => {
-				if (mounted) setStreamStatus(status);
+				if (!mounted) return;
+				setStreamStatus(status);
+				if (status === "reconnecting" && !gotSnapshot) {
+					initialFailures += 1;
+					if (initialFailures >= 2 && !hasLoadedRef.current) {
+						setError(tr("Live transcript is unavailable. Showing latest messages."));
+						void fetchPage({ keepError: true });
+					}
+				}
 			},
 			onUnauthorized: () => {
 				if (mounted) onUnauthorized();
@@ -245,22 +273,26 @@ function Transcript({ slug, id, isActive, onUnauthorized }: JobAddress & { isAct
 	}, [slug, id, isActive, onUnauthorized]);
 
 	const load = async (before?: number) => {
+		const startGen = gapGenRef.current;
 		setError(undefined);
 		setLoading(true);
 		try {
 			const next = await api.jobTranscript(slug, id, before);
+			if (gapGenRef.current !== startGen) return;
 			setEntries((old) => {
 				const merged = mergeEntries(old, next.entries);
 				cursorRef.current = Math.max(cursorRef.current, merged.at(-1)?.id ?? 0);
 				return merged;
 			});
 			setNextBefore((old) => (before === undefined ? (old ?? next.nextBefore) : next.nextBefore));
+			hasLoadedRef.current = true;
 			setHasLoaded(true);
 		} catch (reason) {
+			if (gapGenRef.current !== startGen) return;
 			if (reason instanceof UnauthorizedError) onUnauthorized();
 			else setError(reason instanceof Error ? reason.message : String(reason));
 		} finally {
-			setLoading(false);
+			if (gapGenRef.current === startGen) setLoading(false);
 		}
 	};
 

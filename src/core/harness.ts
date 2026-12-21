@@ -434,6 +434,8 @@ export async function openBotHarness(options: {
 		jobs: () => jobs,
 		blocked: (conversationId) => usage.blocks(conversationId),
 		blockNote: (conversationId) => usage.blockNote(conversationId),
+		blockNoteForProvider: (provider, conversationId) =>
+			usage.blockNoteForProvider(provider, conversationId),
 		runCapMs: options.routineRunCapMs,
 		maxRunsPerHour: options.routineMaxRunsPerHour,
 		coalesceMs: options.routineCoalesceMs,

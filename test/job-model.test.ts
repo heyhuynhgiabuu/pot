@@ -23,6 +23,7 @@ import { fileCredentialStore } from "../src/core/credentials.ts";
 import { openBotHarness } from "../src/core/harness.ts";
 import { readJob } from "../src/core/job-store.ts";
 import { createBotModels } from "../src/core/models.ts";
+import { listRoutines } from "../src/core/routine-store.ts";
 import { Subscriptions } from "../src/core/subscriptions.ts";
 import { messageText } from "../src/core/text.ts";
 import { SPEND_LIMIT_ENTRY_KIND, SPEND_LIMIT_NOTE } from "../src/core/usage.ts";
@@ -46,6 +47,28 @@ function pricing(
 			}),
 		],
 	});
+}
+
+import type { Provider } from "@earendil-works/pi-ai";
+
+function withOAuthAuth(provider: Provider): Provider {
+	return {
+		...provider,
+		auth: {
+			oauth: {
+				name: "OAuth",
+				isSubscription: true,
+				login: async () => ({
+					type: "oauth",
+					access: "tok",
+					refresh: "ref",
+					expires: Date.now() + 3_600_000,
+				}),
+				refresh: async (credential) => credential,
+				toAuth: async (credential) => ({ apiKey: credential.access }),
+			},
+		},
+	};
 }
 
 async function withDir(run: (dataDir: string) => Promise<void>): Promise<void> {
@@ -314,7 +337,7 @@ test("OAuth parent + API-key job override enforces monthly spend limit AND posts
 		const oauthProv = fauxProvider({ provider: "oauth-prov", models: [{ id: "plan-model" }] });
 		const apiProv = fauxProvider({ provider: "api-prov", models: [{ id: "paid-model" }] });
 		const models = createBotModels(credentials);
-		models.setProvider(oauthProv.provider);
+		models.setProvider(withOAuthAuth(oauthProv.provider));
 		models.setProvider(apiProv.provider);
 		await credentials.modify("oauth-prov", async () => ({
 			type: "oauth",
@@ -390,7 +413,7 @@ test("OAuth parent + API-key job override aborted by floor posts spend-limit car
 		const oauthProv = fauxProvider({ provider: "oauth-prov", models: [{ id: "plan-model" }] });
 		const apiProv = fauxProvider({ provider: "api-prov", models: [{ id: "paid-model" }] });
 		const models = createBotModels(credentials);
-		models.setProvider(oauthProv.provider);
+		models.setProvider(withOAuthAuth(oauthProv.provider));
 		models.setProvider(apiProv.provider);
 		await credentials.modify("oauth-prov", async () => ({
 			type: "oauth",
@@ -443,6 +466,205 @@ test("OAuth parent + API-key job override aborted by floor posts spend-limit car
 				"spend-limit card posted by floor",
 			);
 		} finally {
+			await bot.close().catch(() => {});
+		}
+	});
+});
+
+test("mixed OAuth/API-key jobModel on routines and strict setBotJobModelApi shape validation", async () => {
+	await withDir(async (dataDir) => {
+		const credentials = fileCredentialStore(path.join(dataDir, "state", "model-auth.json"));
+		const oauthProv = fauxProvider({ provider: "oauth-prov", models: [{ id: "plan-model" }] });
+		const apiProv = fauxProvider({ provider: "api-prov", models: [{ id: "paid-model" }] });
+		const models = createBotModels(credentials);
+		models.setProvider(withOAuthAuth(oauthProv.provider));
+		models.setProvider(apiProv.provider);
+		await credentials.modify("oauth-prov", async () => ({
+			type: "oauth",
+			access: "tok",
+			refresh: "ref",
+			expires: Date.now() + 3_600_000,
+		}));
+		await credentials.modify("api-prov", async () => ({ type: "api_key", key: "paid-key" }));
+
+		const bot = await openBotHarness({
+			models,
+			dataDir,
+			model: { provider: "api-prov", modelId: "paid-model" },
+			sandbox: false,
+		});
+		try {
+			const subs = new Subscriptions({ models, credentials });
+			// Mixed clear payloads must be rejected with 400.
+			for (const bad of [
+				{ model: null, provider: "api-prov", modelId: "paid-model" },
+				{ provider: null },
+				{ provider: null, modelId: "paid-model" },
+			]) {
+				await assert.rejects(
+					() => setBotJobModelApi(bot, subs, "pi", bad),
+					(err: unknown) => err instanceof Error && /provider|modelId/.test(err.message),
+				);
+			}
+			// Spend limit reached on API-key main model, but routine uses OAuth jobModel -> still runs!
+			await bot.usage.setLimit(1.0);
+			await bot.usage.record(
+				{
+					...fauxAssistantMessage("prior"),
+					provider: "api-prov",
+					model: "paid-model",
+					usage: {
+						input: 100,
+						output: 10,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 110,
+						cost: { input: 1, output: 0.5, cacheRead: 0, cacheWrite: 0, total: 1.5 },
+					},
+				},
+				{
+					conversationId: bot.root.id,
+					snapshot: bot.harness.snapshot.bind(bot.harness),
+					snapshotAsOf: bot.harness.snapshotAsOf.bind(bot.harness),
+					source: "job",
+				},
+			);
+			await setBotJobModel(bot.harness, "pi", { provider: "oauth-prov", modelId: "plan-model" });
+			const now = Date.now();
+			await bot.harness.commit(
+				(tx) =>
+					bot.routines.ops.create(
+						tx,
+						bot.root.id,
+						{
+							name: "OAuth routine",
+							prompt: "Run on OAuth.",
+							schedule: { kind: "daily", time: "09:00" },
+						},
+						now,
+						0,
+					),
+				ctx,
+			);
+			const r1 = (await listRoutines(bot.harness, bot.root.id)).find(
+				(r) => r.name === "OAuth routine",
+			)?.id;
+			assert.ok(r1);
+			oauthProv.setResponses([fauxAssistantMessage("OAuth routine done.")]);
+			await bot.harness.commit((tx) => bot.routines.ops.test(tx, bot.root.id, r1, now), ctx);
+			await until(async () => {
+				const jobs = await bot.jobs.ops.list(bot.root.id);
+				return jobs.some((j) => j.routineId === r1 && j.status === "done");
+			}, 5000);
+			const doneJob = (await bot.jobs.ops.list(bot.root.id)).find((j) => j.routineId === r1);
+			assert.deepEqual(doneJob?.model, { provider: "oauth-prov", modelId: "plan-model" });
+
+			// Now flip: OAuth main + API-key jobModel -> routine pre-fire skips before starting a job!
+			const { setBotModel } = await import("../src/core/bots.ts");
+			await setBotModel(bot.harness, "pi", { provider: "oauth-prov", modelId: "plan-model" });
+			await setBotJobModel(bot.harness, "pi", { provider: "api-prov", modelId: "paid-model" });
+			await bot.harness.commit(
+				(tx) =>
+					bot.routines.ops.create(
+						tx,
+						bot.root.id,
+						{
+							name: "Paid routine",
+							prompt: "Should skip.",
+							schedule: { kind: "daily", time: "10:00" },
+						},
+						now,
+						0,
+					),
+				ctx,
+			);
+			const r2 = (await listRoutines(bot.harness, bot.root.id)).find(
+				(r) => r.name === "Paid routine",
+			)?.id;
+			assert.ok(r2);
+			await bot.harness.commit((tx) => bot.routines.ops.test(tx, bot.root.id, r2, now), ctx);
+			await until(async () => {
+				const list = await listRoutines(bot.harness, bot.root.id);
+				const found = list.find((r) => r.id === r2);
+				return (found?.lastRuns?.length ?? 0) > 0;
+			}, 5000);
+			const skippedRoutine = (await listRoutines(bot.harness, bot.root.id)).find(
+				(r) => r.id === r2,
+			);
+			assert.equal(skippedRoutine?.lastRuns?.[0]?.status, "skipped");
+			assert.equal(skippedRoutine?.lastRuns?.[0]?.note, SPEND_LIMIT_NOTE);
+			assert.equal(
+				(await bot.jobs.ops.list(bot.root.id)).some((j) => j.routineId === r2),
+				false,
+				"skipped routine must not start a job",
+			);
+		} finally {
+			await bot.close().catch(() => {});
+		}
+	});
+});
+
+test("queued job snapshots bot.jobModel at start() so clearDeletedProviderModels cannot silently fall back", async () => {
+	await withDir(async (dataDir) => {
+		const credentials = fileCredentialStore(path.join(dataDir, "state", "model-auth.json"));
+		const mainProv = fauxProvider({ provider: "main-prov", models: [{ id: "main-model" }] });
+		const cheapProv = fauxProvider({ provider: "cheap-prov", models: [{ id: "cheap-model" }] });
+		const models = createBotModels(credentials);
+		models.setProvider(mainProv.provider);
+		models.setProvider(cheapProv.provider);
+		await credentials.modify("main-prov", async () => ({ type: "api_key", key: "k1" }));
+		await credentials.modify("cheap-prov", async () => ({ type: "api_key", key: "k2" }));
+
+		let releaseBlocker!: () => void;
+		const blockerPromise = new Promise<void>((resolve) => {
+			releaseBlocker = resolve;
+		});
+		mainProv.setResponses([
+			async () => {
+				await blockerPromise;
+				return fauxAssistantMessage("Blocker done.");
+			},
+		]);
+
+		const bot = await openBotHarness({
+			models,
+			dataDir,
+			model: { provider: "main-prov", modelId: "main-model" },
+			sandbox: false,
+		});
+		try {
+			// Hold the bot's single job slot with j1 on main-prov.
+			await bot.harness.commit(
+				(tx) => bot.jobs.ops.start(tx, bot.root.id, { title: "Blocker", prompt: "Wait." }, "blk-1"),
+				ctx,
+			);
+			await until(
+				async () => (await readJob(bot.harness, bot.root.id, "j1"))?.status === "running",
+			);
+			// Set bot.jobModel to cheap-prov and enqueue j2 while j1 holds the slot.
+			await setBotJobModel(bot.harness, "pi", { provider: "cheap-prov", modelId: "cheap-model" });
+			await bot.harness.commit(
+				(tx) =>
+					bot.jobs.ops.start(tx, bot.root.id, { title: "Snapshotted", prompt: "Work." }, "snp-1"),
+				ctx,
+			);
+			const queued = await readJob(bot.harness, bot.root.id, "j2");
+			assert.equal(queued?.status, "queued");
+			assert.deepEqual(queued?.model, { provider: "cheap-prov", modelId: "cheap-model" });
+			// Delete cheap-prov while j2 is still queued.
+			await clearDeletedProviderModels(bot.harness, bot.root, "cheap-prov");
+			models.deleteProvider("cheap-prov");
+			assert.equal((await botBySlug(bot.harness, "pi"))?.jobModel, undefined);
+			// Release blocker so j2 enters setup and fails cleanly instead of falling back to main-prov.
+			releaseBlocker();
+			await until(
+				async () => (await readJob(bot.harness, bot.root.id, "j2"))?.status === "failed",
+				5000,
+			);
+			const failed = await readJob(bot.harness, bot.root.id, "j2");
+			assert.match(failed?.error ?? "", /cheap-prov\/cheap-model is no longer available/);
+		} finally {
+			releaseBlocker();
 			await bot.close().catch(() => {});
 		}
 	});

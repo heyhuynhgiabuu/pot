@@ -1294,7 +1294,7 @@ export async function clearDeletedProviderModels(
 			if (affected && (await botBusy(tx, slug))) {
 				throw new BotBusyError(slug, "remove its model");
 			}
-			// Future jobs only: in-flight jobs already snapshotted their model onto their child conversation.
+			// Future jobs only: accepted jobs snapshot their model onto JobDoc at start().
 			if (isRemoved(entry.jobModel)) {
 				delete entry.jobModel;
 			}

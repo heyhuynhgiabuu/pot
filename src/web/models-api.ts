@@ -75,8 +75,13 @@ export async function setBotJobModelApi(
 	body: Record<string, unknown>,
 ): Promise<ApiResult> {
 	await resolveBot(bot, slug);
-	if (body.model === null || body.provider === null) {
+	if (body.model === null) {
+		if (body.provider !== undefined || body.modelId !== undefined) {
+			throw new HttpError(400, "send either { provider, modelId } or { model: null }");
+		}
 		await setBotJobModel(bot.harness, slug, null);
+	} else if (body.model !== undefined) {
+		throw new HttpError(400, "send either { provider, modelId } or { model: null }");
 	} else {
 		const model = await chosen(subs, body);
 		await setBotJobModel(bot.harness, slug, model);
