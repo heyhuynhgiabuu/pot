@@ -1,7 +1,7 @@
 // The ⌘K palette (docs/design.md §3, docs/grok-parity-plan.md §4 decision 5, §5 P1c; Grok Bot S7/S38): the rows it offers —
 // every bot, then the actions — the accent- and case-insensitive filter, the shortcut, and the keys of the list.
 // Pure: no React, no DOM.
-import type { BotInfo } from "./api.ts";
+import type { BotInfo, SearchMessageHit } from "./api.ts";
 import { displayName } from "./avatar.ts";
 import { tr } from "./i18n.ts";
 import { memberLine, type RoomInfo, type RoomMember, sortRooms } from "./rooms.ts";
@@ -44,6 +44,10 @@ export type PaletteItem =
 			line: string;
 	  }
 	| {
+			kind: "message";
+			hit: SearchMessageHit;
+	  }
+	| {
 			kind: "action";
 			label: string;
 			icon:
@@ -62,8 +66,35 @@ export type PaletteItem =
 			tag?: string;
 	  };
 
+/** State machine for the debounced `GET /api/search` call inside `CommandPalette`. */
+export type MessageSearchState =
+	| { status: "idle" }
+	| { status: "loading"; query: string }
+	| { status: "done"; query: string; results: SearchMessageHit[] }
+	| { status: "error"; query: string };
+
+/**
+ * Next message-search state after the input changes. Leaves `current` untouched when trimming produces the same
+ * query string so typing a trailing or leading space never resets a settled query to a stuck `"loading"` state.
+ */
+export function nextMessageSearchState(
+	current: MessageSearchState,
+	prevQuery: string,
+	nextQuery: string,
+	enabled: boolean,
+): MessageSearchState {
+	const trimmed = nextQuery.trim();
+	if (!enabled || trimmed.length < 2) return { status: "idle" };
+	if (trimmed === prevQuery.trim()) return current;
+	return { status: "loading", query: trimmed };
+}
+
 /** A titled group of rows; the title is drawn but is not a row (the arrow keys skip it). */
-export type PaletteGroup = { id: "bots" | "actions"; label: string; items: PaletteItem[] };
+export type PaletteGroup = {
+	id: "bots" | "messages" | "actions";
+	label: string;
+	items: PaletteItem[];
+};
 
 /**
  * `text` folded for matching: lower case, without accents (Vietnamese included: "Đ" is "d", "ộ" is "o"), so "khoi" finds
@@ -193,6 +224,7 @@ export function paletteActions(bots: readonly BotInfo[], rooms?: PaletteRooms): 
 function searchTexts(item: PaletteItem): string[] {
 	if (item.kind === "bot") return [item.name];
 	if (item.kind === "room") return [item.title, ...item.members.map((member) => member.name)];
+	if (item.kind === "message") return [item.hit.targetName, item.hit.snippet];
 	return [item.label];
 }
 

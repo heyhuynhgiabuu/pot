@@ -12,6 +12,7 @@ import {
 	api,
 	type BotInfo,
 	type NeedsYouItem,
+	type SearchMessageHit,
 	UnauthorizedError,
 } from "./api.ts";
 import { syncAppBadge } from "./app-badge.ts";
@@ -260,6 +261,7 @@ export function Workspace(props: {
 	openEntry?: { id: number; fallbackId?: number; nonce: number };
 	onEntryNotFound?: () => void;
 	onEntryLoadFailed?: () => void;
+	onEntryTooFar?: () => void;
 	onEntrySettled?: (nonce: number) => void;
 	onSeenAcknowledged?: () => void;
 	/** The Needs you inbox's jump to an approval card (issue 29): `conversation:id` of the card to scroll to and focus. */
@@ -502,6 +504,7 @@ export function Workspace(props: {
 				openEntry={props.openEntry}
 				onEntryNotFound={props.onEntryNotFound}
 				onEntryLoadFailed={props.onEntryLoadFailed}
+				onEntryTooFar={props.onEntryTooFar}
 				onEntrySettled={props.onEntrySettled}
 				openCard={props.openCard}
 				jobs={jobs}
@@ -618,6 +621,9 @@ function RoomWorkspace(props: {
 	infoOpen: boolean;
 	onInfo: (open: boolean, moveFocus?: boolean) => void;
 	openCard?: { conversation: number; id: string; nonce: number };
+	openEntry?: { id: number; nonce: number };
+	onEntrySettled?: (nonce: number) => void;
+	onEntryNotice?: (text: string) => void;
 	onHiddenDone?: () => void;
 	onHiddenError?: () => void;
 	onClearHiddenStatus?: () => void;
@@ -700,6 +706,9 @@ function RoomWorkspace(props: {
 						infoOpen={infoOpen}
 						onToggleInfo={() => onInfo(!infoOpen)}
 						openCard={props.openCard}
+						openEntry={props.openEntry}
+						onEntrySettled={props.onEntrySettled}
+						onEntryNotice={props.onEntryNotice}
 						onSend={onClearHiddenStatus}
 					/>
 				</Suspense>
@@ -836,6 +845,11 @@ export function App() {
 		fallbackId?: number;
 		nonce: number;
 	}>();
+	const [openRoomEntry, setOpenRoomEntry] = useState<{
+		room: string;
+		id: number;
+		nonce: number;
+	}>();
 	const nextEntry = useRef(0);
 	// The Needs you inbox's jump to an approval card (issue 29): like openEntry, but the target is the card's
 	// `conversation:id` (approvalCardId), which may sit in the strip above the composer rather than the timeline.
@@ -907,8 +921,15 @@ export function App() {
 		() => setWarnNotice(DESK_LOAD_FAILED_MESSAGE),
 		[setWarnNotice],
 	);
+	const notifyEntryTooFar = useCallback(
+		() => setWarnNotice(tr("That message is further back — scroll up to load older messages.")),
+		[setWarnNotice],
+	);
 	const settleEntry = useCallback((nonce: number) => {
 		setOpenEntry((current) => settleOpenEntry(current, nonce));
+	}, []);
+	const settleRoomEntry = useCallback((nonce: number) => {
+		setOpenRoomEntry((current) => settleOpenEntry(current, nonce));
 	}, []);
 
 	// Needs you v2 (issue 31): the focused card over the app. The key survives list refreshes; an item that leaves both
@@ -1251,6 +1272,8 @@ export function App() {
 		!newRoom && place.page !== "inbox" && currentRoom === undefined ? current : undefined;
 	const showRoom = (id: string): void => {
 		navigate({ page: "chat" });
+		setOpenEntry(undefined);
+		setOpenRoomEntry(undefined);
 		setOpenCard(undefined);
 		setOpenRoom(id);
 		setNavOpen(false);
@@ -1260,6 +1283,7 @@ export function App() {
 	const showBot = (slug: string): void => {
 		navigate({ page: "chat" });
 		setOpenEntry(undefined);
+		setOpenRoomEntry(undefined);
 		setOpenCard(undefined);
 		setOpenRoom(undefined);
 		setSelected(slug);
@@ -1298,6 +1322,16 @@ export function App() {
 				...(fallbackEntry !== undefined ? { fallbackId: fallbackEntry } : {}),
 				nonce: ++nextEntry.current,
 			});
+	};
+	const selectSearchMessage = (hit: SearchMessageHit): void => {
+		if (infoOpen && !wide) changeInfo(false, false);
+		if (hit.kind === "room") {
+			showRoom(hit.target);
+			setOpenRoomEntry({ room: hit.target, id: hit.entryId, nonce: ++nextEntry.current });
+			return;
+		}
+		showBot(hit.target);
+		setOpenEntry({ slug: hit.target, id: hit.entryId, nonce: ++nextEntry.current });
 	};
 	digitKeys.current.open = showBot;
 	openTarget.current = (target) => {
@@ -1529,6 +1563,9 @@ export function App() {
 										infoOpen={infoOpen}
 										onInfo={changeInfo}
 										openCard={openCard?.room === currentRoom.id ? openCard : undefined}
+										openEntry={openRoomEntry?.room === currentRoom.id ? openRoomEntry : undefined}
+										onEntrySettled={settleRoomEntry}
+										onEntryNotice={setWarnNotice}
 										onHiddenDone={markHiddenDone}
 										onHiddenError={markHiddenError}
 										onClearHiddenStatus={clearHiddenStatus}
@@ -1541,6 +1578,7 @@ export function App() {
 										openEntry={openEntry?.slug === current.slug ? openEntry : undefined}
 										onEntryNotFound={notifyEntryNotFound}
 										onEntryLoadFailed={notifyEntryLoadFailed}
+										onEntryTooFar={notifyEntryTooFar}
 										onEntrySettled={settleEntry}
 										onSeenAcknowledged={desk.reload}
 										openCard={
@@ -1730,6 +1768,8 @@ export function App() {
 										opener={palette.opener}
 										onClose={() => setPalette(undefined)}
 										onSelectBot={(slug) => showBot(slug)}
+										onSelectMessage={selectSearchMessage}
+										onUnauthorized={expired}
 										rooms={rooms ?? []}
 										roomOpen={currentRoom?.id}
 										onSelectRoom={showRoom}

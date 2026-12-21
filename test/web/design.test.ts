@@ -1303,7 +1303,7 @@ test("⌘K palette (SSR): a modal dialog named Search over a combobox and a list
 		assert.doesNotMatch(html, /aria-modal|role="dialog"|modal-backdrop/);
 		assert.match(
 			html,
-			/<input class="palette-field" role="combobox" aria-expanded="true" aria-controls="palette-listbox" aria-activedescendant="palette-option-0" aria-autocomplete="list" aria-label="Search Bots, Chats, Settings" placeholder="Search Bots, Chats, Settings…"/,
+			/<input class="palette-field" role="combobox" aria-expanded="true" aria-controls="palette-listbox" aria-activedescendant="palette-option-0" aria-autocomplete="list" aria-label="Search bots, messages, settings" placeholder="Search bots, messages, settings…"/,
 		);
 		assert.match(
 			html,
@@ -1408,7 +1408,10 @@ test("⌘K palette (SSR): a modal dialog named Search over a combobox and a list
 		assert.match(source, /<Modal[\s\S]*?onClose=\{onClose\}[\s\S]*?dismissOnBackdrop/);
 		assert.doesNotMatch(source, /trapTab|aria-modal|role="dialog"/, "no hand-built modal left");
 		assert.match(source, /field\.current\?\.focus\(\)/);
-		assert.match(source, /return \(\) => restoreFocus\(opener\)/);
+		assert.match(
+			source,
+			/return \(\) => \{\s*if \(!skipRestoreFocus\.current\) restoreFocus\(opener\);\s*\}/,
+		);
 		assert.match(source, /<p className="palette-empty">(?:No results|\{tr\("No results"\)\})<\/p>/);
 		assert.match(source, /onClose\(\);\s*if \(item\.kind === "bot"\) onSelectBot\(item\.slug\);/);
 		// ⌘K / Ctrl+K opens it from anywhere; it never opens over a menu or another dialog.

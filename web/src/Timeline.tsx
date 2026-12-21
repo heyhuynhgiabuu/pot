@@ -667,7 +667,7 @@ function Prompt(props: {
 		);
 	}
 	return (
-		<div className="bubble-row user msg">
+		<div className="bubble-row user msg" id={`entry-${prompt.id}`} tabIndex={-1}>
 			<div className="msg-inner user">
 				{(() => {
 					const { quote, text } = splitQuote(prompt.text);
@@ -859,7 +859,12 @@ export function TurnView(props: {
 			) : null}
 			{commentary.map((item) =>
 				item.type === "commentary" ? (
-					<div className="answer" key={item.key}>
+					<div
+						className="answer"
+						key={item.key}
+						id={item.entryId !== undefined ? `entry-${item.entryId}` : undefined}
+						tabIndex={item.entryId !== undefined ? -1 : undefined}
+					>
 						<Markdown text={item.text} />
 					</div>
 				) : null,
@@ -883,7 +888,12 @@ export function TurnView(props: {
 			{turn.answer ? (
 				// The bot's answer is prose, not a bubble; the group floats in its right gutter, so revealing it never
 				// reflows the answer (docs/design.md §6).
-				<div className="answer-row msg">
+				<div
+					className="answer-row msg"
+					id={`entry-${turn.answer.id}`}
+					data-entry-ids={turn.answer.entryIds?.join(" ")}
+					tabIndex={-1}
+				>
 					<div className="msg-inner bot">
 						{turn.answer.text.trim() !== "" ? (
 							<div className="answer">

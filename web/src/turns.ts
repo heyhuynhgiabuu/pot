@@ -100,7 +100,8 @@ export type Step = {
 };
 
 export type TurnItem =
-	{ type: "commentary"; key: string; text: string } | { type: "step"; key: string; step: Step };
+	| { type: "commentary"; key: string; entryId?: number; text: string }
+	| { type: "step"; key: string; step: Step };
 
 export type Turn = {
 	type: "turn";
@@ -132,6 +133,8 @@ export type Turn = {
 	/** The text after the last tool call (or the whole text of a turn without tools). */
 	answer?: {
 		id: number;
+		/** Every assistant entry ID merged into this final answer (for jump-to-message anchors). */
+		entryIds?: number[];
 		text: string;
 		at?: number;
 		reactions?: ReactionDto[];
@@ -1040,7 +1043,12 @@ function fillTurn(
 		if (segment.text.trim() === "" && !segment.card) return;
 		if (index < lastCall) {
 			flush();
-			turn.items.push({ type: "commentary", key: `c${segment.id}-${index}`, text: segment.text });
+			turn.items.push({
+				type: "commentary",
+				key: `c${segment.id}-${index}`,
+				entryId: segment.id,
+				text: segment.text,
+			});
 		} else {
 			answers.push({
 				id: segment.id,
@@ -1058,6 +1066,7 @@ function fillTurn(
 		const sources = normalizeWebSources(answers.flatMap((answer) => answer.sources ?? []));
 		turn.answer = {
 			id: last.id,
+			...(answers.length > 1 ? { entryIds: answers.map((answer) => answer.id) } : {}),
 			text: answers
 				.map((answer) => answer.text)
 				.filter((text) => text.trim() !== "")

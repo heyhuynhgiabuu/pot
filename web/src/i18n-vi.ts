@@ -225,6 +225,16 @@ export const VI_MESSAGES: Record<string, string> = {
 	Search: "Tìm kiếm",
 	"Search Bots, Chats, Settings": "Tìm trợ lý, cuộc trò chuyện, cài đặt",
 	"Search Bots, Chats, Settings…": "Tìm trợ lý, cuộc trò chuyện, cài đặt…",
+	"Search bots, messages, settings": "Tìm trợ lý, tin nhắn, cài đặt",
+	"Search bots, messages, settings…": "Tìm trợ lý, tin nhắn, cài đặt…",
+	Messages: "Tin nhắn",
+	"Searching messages…": "Đang tìm tin nhắn…",
+	"Couldn't search messages.": "Không tìm được tin nhắn.",
+	"That message is further back — scroll up to load older messages.":
+		"Tin nhắn đó nằm xa hơn phía trên — cuộn lên để tải tin nhắn cũ.",
+	"That message is no longer in this chat.": "Tin nhắn đó không còn trong cuộc trò chuyện này.",
+	"That message couldn't be opened right now. Try again.":
+		"Chưa mở được tin nhắn đó lúc này. Hãy thử lại.",
 	"Search results": "Kết quả tìm kiếm",
 	Hidden: "Đã ẩn",
 	"No results": "Không có kết quả",

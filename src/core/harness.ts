@@ -53,6 +53,7 @@ import {
 	createMemoryExtension,
 	rejectQuarantinedMemory,
 } from "./memory.ts";
+import { createMessageSearch, type MessageSearch } from "./message-search.ts";
 import type { ModelChoice } from "./models.ts";
 import { pickModel } from "./models.ts";
 import { createNativeSearch } from "./native-search.ts";
@@ -158,6 +159,8 @@ export type BotHarness = {
 	notifications: Notifications;
 	/** M7b2: the Web Push key, subscriptions and sender (push.ts); it is the notifier unless one is given. */
 	push: Push;
+	/** Derived FTS5 cross-bot and group-chat message search index (`<stateDir>/search.sqlite`, excluded from backup). */
+	search: MessageSearch;
 	/** Usage & Billing: the usage ledger, the weekly report and the monthly spend limit for API keys (usage.ts). */
 	usage: Usage;
 	/** Passive per-provider rate-limit quota snapshots captured from HTTP response headers (provider-quota.ts). */
@@ -634,6 +637,7 @@ export async function openBotHarness(options: {
 	}
 
 	let push: ReturnType<typeof createPush>;
+	let messageSearch: MessageSearch | undefined;
 	try {
 		push = createPush({
 			stateDir,
@@ -652,13 +656,22 @@ export async function openBotHarness(options: {
 			notifications = createNotifications({
 				stateDir,
 				notifier: push.notifier,
-				onForget: (target) => push.forgetTarget(target),
+				onForget: (target) => {
+					push.forgetTarget(target);
+					messageSearch?.forget(target);
+				},
 				delayMs: options.notifyDelayMs ?? parseNotifyDelayMs(process.env.PI_BOT_NOTIFY_DELAY_MS),
 				...(approvalNotifyDelayMs !== undefined ? { approvalDelayMs: approvalNotifyDelayMs } : {}),
 				...(options.now ? { now: options.now } : {}),
 				...(options.notifier ? { notifier: options.notifier } : {}),
 				...(options.notifySetTimer ? { setTimer: options.notifySetTimer } : {}),
 			});
+			try {
+				messageSearch = createMessageSearch({ stateDir });
+			} catch (error) {
+				notifications.close();
+				throw error;
+			}
 		} catch (error) {
 			await push.close().catch(() => {});
 			throw error;
@@ -734,6 +747,7 @@ export async function openBotHarness(options: {
 		);
 	} catch (error) {
 		notifications.close();
+		await messageSearch?.close().catch(() => {});
 		await push.close().catch(() => {});
 		await runTrace?.close().catch(() => {});
 		releaseLock?.();
@@ -789,6 +803,7 @@ export async function openBotHarness(options: {
 	let failureLog: { close(): Promise<void> } | undefined;
 	const close = async (): Promise<void> => {
 		notifications.close();
+		const searchClosed = messageSearch?.close().catch(() => {}) ?? Promise.resolve();
 		const pushClosed = push.close().catch(() => {});
 		await failureLog?.close().catch(() => {});
 		try {
@@ -801,6 +816,7 @@ export async function openBotHarness(options: {
 				await envs.close().catch(() => {}); // must not mask a harness close error
 			} finally {
 				await providerQuota.idle().catch(() => {});
+				await searchClosed;
 				await pushClosed;
 				// Last: every span of the run has settled before the recorder's final flush, and its file closes either way.
 				await runTrace?.close().catch(() => {});
@@ -867,6 +883,7 @@ export async function openBotHarness(options: {
 			connectors,
 			notifications,
 			push,
+			search: messageSearch,
 			setOwnerTimezone: (zone) => routines.setOwnerTimezone(zone),
 			traceActive: () => runTrace?.active() ?? false,
 			traceStopped: () => traceEnabledAtStart && !(runTrace?.active() ?? false),
@@ -933,6 +950,7 @@ export async function openBotHarness(options: {
 		await jobs.prepare();
 		await options.beforeResume?.(bot);
 		notifications.attach(harness);
+		messageSearch.attach(harness);
 		failureLog = watchTurnFailures(harness, options.log);
 		// Finish every Allow a crash cut off between the decision commit and its grant: an egress, tool, web, computer,
 		// login, skill or bot card stored `allowed` without `grantWritten` gets its grant (or skill, or new bot) and its
@@ -946,6 +964,7 @@ export async function openBotHarness(options: {
 		// Anything failing after open leaves an open Session behind; close harness then the bot envs
 		// (in a finally, so it always runs); neither close error may mask the original one.
 		notifications.close();
+		const searchClosed = messageSearch?.close().catch(() => {}) ?? Promise.resolve();
 		const pushClosed = push.close().catch(() => {});
 		await failureLog?.close().catch(() => {});
 		try {
@@ -956,6 +975,7 @@ export async function openBotHarness(options: {
 			// A harness close error must not mask the original one.
 		} finally {
 			await envs.close().catch(() => {}); // the env close error must not mask it either
+			await searchClosed;
 			await pushClosed;
 			await runTrace?.close().catch(() => {}); // and neither may a trace flush of the run that failed to open
 			releaseLock?.();

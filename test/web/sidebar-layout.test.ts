@@ -344,7 +344,7 @@ test("dialog helpers: the shared native modal carries the focus return, and the 
 	}
 	const modal = source("Modal.tsx");
 	assert.match(modal, /import \{ restoreFocus \} from "\.\/dialog\.ts";/);
-	assert.match(modal, /return \(\) => restoreFocus\(opener\.current\)/);
+	assert.match(modal, /if \(!skipRestore\.current\?\.current\) restoreFocus\(opener\.current\);/);
 	assert.match(modal, /if \(!element\.open\) element\.showModal\(\);/);
 	const dialog = source("dialog.ts");
 	assert.match(dialog, /querySelector<HTMLElement>\("\.nav-toggle"\)/);

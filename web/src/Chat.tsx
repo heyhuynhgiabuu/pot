@@ -275,6 +275,7 @@ export function Chat(props: {
 	openEntry?: { id: number; fallbackId?: number; nonce: number };
 	onEntryNotFound?: () => void;
 	onEntryLoadFailed?: () => void;
+	onEntryTooFar?: () => void;
 	onEntrySettled?: (nonce: number) => void;
 	/** The Needs you inbox's jump to an approval card (issue 29): scroll to and focus `approval-<conversation>:<id>`. */
 	openCard?: { conversation: number; id: string; nonce: number };
@@ -593,6 +594,7 @@ export function Chat(props: {
 		openEntry: props.openEntry,
 		onEntryNotFound: props.onEntryNotFound,
 		onEntryLoadFailed: props.onEntryLoadFailed,
+		onEntryTooFar: props.onEntryTooFar,
 		onEntrySettled: props.onEntrySettled,
 		openCard: props.openCard,
 	});

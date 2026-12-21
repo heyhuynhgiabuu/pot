@@ -119,12 +119,12 @@ export function findEntryTarget<T>(
 	openEntry: { id: number; fallbackId?: number },
 ): T | null {
 	if (!container) return null;
-	const primary = container.querySelector(`#ask-${openEntry.id}, #job-card-${openEntry.id}`);
+	const selector = (id: number): string =>
+		`#entry-${id}, [data-entry-ids~="${id}"], #ask-${id}, #job-card-${id}`;
+	const primary = container.querySelector(selector(openEntry.id));
 	if (primary) return primary;
 	if (openEntry.fallbackId !== undefined && openEntry.fallbackId !== openEntry.id) {
-		return container.querySelector(
-			`#ask-${openEntry.fallbackId}, #job-card-${openEntry.fallbackId}`,
-		);
+		return container.querySelector(selector(openEntry.fallbackId));
 	}
 	return null;
 }
@@ -140,6 +140,8 @@ export type EntryJumpState = {
 	loadingOlder: boolean;
 	error: string | undefined;
 	nextBefore: number | undefined;
+	pagesLoaded?: number;
+	maxPages?: number;
 };
 
 /** Outcome of one step of the chat-scroll entry jump state machine. */
@@ -148,6 +150,7 @@ export type EntryJumpAction =
 	| { kind: "focus" }
 	| { kind: "load-older" }
 	| { kind: "load-failed" }
+	| { kind: "too-far" }
 	| { kind: "not-found" };
 
 /** Decide the next step for a chat entry jump, waiting for reconnect refetch and trying `loadOlder()` once per nonce even over a stale error. */
@@ -161,6 +164,9 @@ export function nextEntryJumpStep(state: EntryJumpState): EntryJumpAction {
 	if (state.nextBefore === undefined) return { kind: "not-found" };
 	if (state.error !== undefined && state.triedLoadNonce === state.nonce) {
 		return { kind: "load-failed" };
+	}
+	if (state.pagesLoaded !== undefined && state.pagesLoaded >= (state.maxPages ?? 20)) {
+		return { kind: "too-far" };
 	}
 	return { kind: "load-older" };
 }

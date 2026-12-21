@@ -22,6 +22,7 @@ import { getOwnerTimezone } from "./routine-store.ts";
 import { isQuietAnswer } from "./routines.ts";
 import { localDay } from "./schedule.ts";
 import { messageText } from "./text.ts";
+import { buildSearchSnippet, normalizeSearchText } from "./text-search.ts";
 import { userEntryText } from "./user-input.ts";
 
 /** Entries per scan page (the rooms.ts page size); the cursor is carried between commits. */
@@ -44,51 +45,18 @@ export const SEARCH_CHAT_TOOL_DESCRIPTION =
 	"finds 'chốt giá'). match: 'any' (default, full matches rank first) or 'all' (every word required). Optional " +
 	"from/to (YYYY-MM-DD, owner time zone) filter by date; limit (1-20, default 10) caps returned messages.";
 
-/** Lowercase, width-folded, accent-stripped search form: `tieng` finds `tiếng`, `ĐẠI` finds `dai` (advisor review). */
-function normalize(text: string): string {
-	return text
-		.normalize("NFKC")
-		.toLowerCase()
-		.normalize("NFD")
-		.replace(/\p{M}/gu, "")
-		.replace(/đ/gu, "d");
-}
-
-/** The normalized projection of `text` plus, per normalized character, the original index it came from. */
-function project(text: string): { norm: string; starts: number[] } {
-	let norm = "";
-	const starts: number[] = [];
-	let at = 0;
-	for (const ch of text) {
-		const part = normalize(ch);
-		norm += part;
-		for (let i = 0; i < part.length; i++) starts.push(at);
-		at += ch.length;
-	}
-	return { norm, starts };
-}
-
 /** How many distinct query terms `text` contains (0 = no match). */
 function scoreOf(text: string, terms: readonly string[]): number {
-	const norm = normalize(text);
+	const norm = normalizeSearchText(text);
 	return terms.reduce((sum, term) => (norm.includes(term) ? sum + 1 : sum), 0);
 }
 
 /** The text around the earliest query-term match, whitespace-collapsed, clipped with a "[…]" marker when cut. */
 function snippetFor(text: string, terms: readonly string[]): string {
-	const flat = text.replace(/\s+/gu, " ").trim();
-	const { norm, starts } = project(flat);
-	let at = -1;
-	for (const term of terms) {
-		const found = norm.indexOf(term);
-		if (found >= 0 && (at < 0 || found < at)) at = found;
-	}
-	const from = at < 0 ? 0 : (starts[at] ?? 0);
-	const start = Math.max(0, from - SNIPPET_CONTEXT);
-	let cut = flat.slice(start, start + SNIPPET_CHARS);
-	if (start > 0) cut = `[…] ${cut}`;
-	if (start + SNIPPET_CHARS < flat.length) cut = `${cut} […]`;
-	return cut;
+	return buildSearchSnippet(text, terms, {
+		maxChars: SNIPPET_CHARS,
+		contextChars: SNIPPET_CONTEXT,
+	});
 }
 
 /** `&`/`<`/`>` escaped so old text cannot close the wrapper or open a tag (`escapeData` in src/core/rooms.ts). */
@@ -262,7 +230,7 @@ async function search(
 		...new Set(
 			query
 				.split(/\s+/gu)
-				.map(normalize)
+				.map(normalizeSearchText)
 				.filter((term) => term !== ""),
 		),
 	];

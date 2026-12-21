@@ -113,7 +113,8 @@ function enableWalMode(db: DatabaseSync): void {
 	}
 }
 
-function openPrivateWalDb(
+/** Open (or create) a `0600` WAL SQLite database inside a `0700` state directory with busy retries. */
+export function openPrivateWalDb(
 	stateDir: string,
 	fileName: string,
 ): { db: DatabaseSync; dbPath: string } {

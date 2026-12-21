@@ -46,7 +46,12 @@ import { MessageActions, type ReplyTarget, useNow } from "./Timeline.tsx";
 import { formatDuration } from "./turns.ts";
 import type { RoomHandle } from "./useRoom.ts";
 import { useRoomCards } from "./useRoomCards.ts";
-import { type OpenCard, useRoomOpenCard } from "./useRoomOpenCard.ts";
+import {
+	type OpenCard,
+	type OpenRoomEntry,
+	useRoomOpenCard,
+	useRoomOpenEntry,
+} from "./useRoomOpenCard.ts";
 import { useShownPlace } from "./useShownPlace.ts";
 import { useStickOnResize } from "./useStickOnResize.ts";
 
@@ -176,7 +181,7 @@ function RoomMessage(props: {
 	if (item.type === "user") {
 		const { quote, text } = splitQuote(item.text);
 		return (
-			<div className="bubble-row user msg">
+			<div className="bubble-row user msg" id={`entry-${item.key}`} tabIndex={-1}>
 				<div className="msg-inner user">
 					{quote === "" ? null : <div className="quote-chip">{quote}</div>}
 					<div className="bubble user">
@@ -196,7 +201,7 @@ function RoomMessage(props: {
 		);
 	}
 	return (
-		<div className="bubble-row room-bot msg">
+		<div className="bubble-row room-bot msg" id={`entry-${item.key}`} tabIndex={-1}>
 			<div className="bubble-label">{item.name}</div>
 			<div className="msg-inner bot">
 				<div className="room-bot-line">
@@ -246,6 +251,10 @@ export function RoomChat(props: {
 	onToggleInfo?: () => void;
 	/** Needs you's jump to a card of this group chat. */
 	openCard?: OpenCard;
+	/** Cmd+K jump to a message entry of this group chat. */
+	openEntry?: OpenRoomEntry;
+	onEntrySettled?: (nonce: number) => void;
+	onEntryNotice?: (text: string) => void;
 	/** Called when a message send succeeds. */
 	onSend?: () => void;
 }) {
@@ -284,6 +293,30 @@ export function RoomChat(props: {
 		onPlaced: () => {
 			stick.current = false;
 		},
+	});
+	useRoomOpenEntry({
+		container: scroller,
+		openEntry: props.openEntry,
+		loaded: log.loaded,
+		needsRefetch: log.needsRefetch,
+		count: log.entries.length,
+		hasOlder: log.nextBefore !== undefined,
+		loadingOlder,
+		error,
+		loadOlder,
+		onBeforeLoadOlder: () => {
+			anchor.current = undefined;
+			shownPlace.forget();
+		},
+		onPlaced: () => {
+			stick.current = false;
+		},
+		onSettled: props.onEntrySettled,
+		onNotFound: () => props.onEntryNotice?.(tr("That message is no longer in this chat.")),
+		onLoadFailed: () =>
+			props.onEntryNotice?.(tr("That message couldn't be opened right now. Try again.")),
+		onTooFar: () =>
+			props.onEntryNotice?.(tr("That message is further back — scroll up to load older messages.")),
 	});
 	const isBusy = memberBusy(bots, busyOf);
 	const activeMembers = room.busy ? room.members.filter((member) => isBusy(member.slug)) : [];

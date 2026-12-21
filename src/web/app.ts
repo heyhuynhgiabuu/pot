@@ -184,6 +184,7 @@ import {
 	stopRoomApi,
 } from "./rooms-api.ts";
 import { withRoutineDetails } from "./routine-entries.ts";
+import { searchApi } from "./search-api.ts";
 import { createSecureAccessApi } from "./secure-access-api.ts";
 import { seenApi } from "./seen-api.ts";
 import { shareApi } from "./share-api.ts";
@@ -924,6 +925,11 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			body: true,
 			handler: ({ params, body }) =>
 				missedRoutineApi(bot, params[0] as string, params[1] as string, body),
+		},
+		{
+			method: "GET",
+			pattern: /^\/api\/search$/,
+			handler: ({ url }) => searchApi(bot, url),
 		},
 		{ method: "GET", pattern: /^\/api\/rooms$/, handler: () => listRoomsApi(bot, rooms) },
 		{
