@@ -10,6 +10,7 @@ import { build } from "esbuild";
 import { buildUiCss } from "../../scripts/build-ui.ts";
 import { startWebServer, type WebServer } from "../../src/web/app.ts";
 import { Auth, loadOwnerKey } from "../../src/web/auth.ts";
+import { WIDGET_CSP } from "../../src/web/library-api.ts";
 import { SessionStore } from "../../src/web/session-store.ts";
 import { dumpDom, findChromeOrSkip, removeTempDir } from "../helpers/chrome-dom.ts";
 import { openFauxBot } from "../helpers/faux-bot.ts";
@@ -56,6 +57,21 @@ void (async () => {
 		const iframe = await wait(() => document.querySelector("iframe.library-widget-frame") !== null)
 			? document.querySelector("iframe.library-widget-frame")
 			: null;
+		let iframeLoaded = false;
+		if (iframe) {
+			await new Promise((resolve) => {
+				const timer = setTimeout(resolve, 1500);
+				iframe.addEventListener(
+					"load",
+					() => {
+						iframeLoaded = true;
+						clearTimeout(timer);
+						setTimeout(resolve, 150);
+					},
+					{ once: true },
+				);
+			});
+		}
 		const darkBg = getComputedStyle(document.querySelector(".library-widget-modal")).backgroundColor;
 		document.documentElement.dataset.theme = "light";
 		const lightBg = getComputedStyle(document.querySelector(".library-widget-modal")).backgroundColor;
@@ -84,6 +100,7 @@ void (async () => {
 		const checks = {
 			themeSwitchOk,
 			hasIframe: iframe !== null,
+			iframeLoaded,
 			sandboxOk: sandboxAttr === "allow-scripts",
 			referrerOk: referrerAttr === "no-referrer",
 			srcOk: srcAttr.includes("/api/bots/pi/library/widget?path=widgets%2Fdemo.html"),
@@ -98,11 +115,27 @@ void (async () => {
 })();
 `;
 
+type RecordedExchange = {
+	url: string;
+	method: string;
+	status: number;
+	csp: string | undefined;
+	xfo: string | undefined;
+};
+
 async function startAuthProxy(
 	targetPort: number,
 	cookie: string,
-): Promise<{ port: number; close: () => Promise<void> }> {
+): Promise<{
+	port: number;
+	requests: { method: string; url: string }[];
+	exchanges: RecordedExchange[];
+	close: () => Promise<void>;
+}> {
+	const requests: { method: string; url: string }[] = [];
+	const exchanges: RecordedExchange[] = [];
 	const proxy = http.createServer((req, res) => {
+		requests.push({ method: req.method ?? "", url: req.url ?? "" });
 		const headers: Record<string, string> = {};
 		for (const [k, v] of Object.entries(req.headers)) {
 			if (typeof v === "string") headers[k] = v;
@@ -113,6 +146,15 @@ async function startAuthProxy(
 		const upstream = http.request(
 			{ hostname: "127.0.0.1", port: targetPort, path: req.url, method: req.method, headers },
 			(upRes) => {
+				const csp = upRes.headers["content-security-policy"];
+				const xfo = upRes.headers["x-frame-options"];
+				exchanges.push({
+					url: req.url ?? "",
+					method: req.method ?? "",
+					status: upRes.statusCode ?? 0,
+					csp: typeof csp === "string" ? csp : undefined,
+					xfo: typeof xfo === "string" ? xfo : undefined,
+				});
 				res.writeHead(upRes.statusCode ?? 500, upRes.headers);
 				upRes.pipe(res);
 			},
@@ -128,6 +170,8 @@ async function startAuthProxy(
 	if (!addr || typeof addr === "string") throw new Error("proxy bind failed");
 	return {
 		port: addr.port,
+		requests,
+		exchanges,
 		close: () => new Promise<void>((resolve) => proxy.close(() => resolve())),
 	};
 }
@@ -159,7 +203,11 @@ test("LibraryWidgetModal (browser E2E): opaque-origin sandbox iframe, Source vie
 		bot = await openFauxBot(dataDir);
 		const widgetPath = path.join(bot.workspaceFor("pi"), "widgets", "demo.html");
 		mkdirSync(path.dirname(widgetPath), { recursive: true });
-		writeFileSync(widgetPath, "<!doctype html><html><body><h1>Widget</h1></body></html>", "utf8");
+		writeFileSync(
+			widgetPath,
+			'<!doctype html><html><body><h1>Widget</h1><script>fetch("/api/bots").catch(() => {});</script></body></html>',
+			"utf8",
+		);
 
 		const auth = new Auth(loadOwnerKey(dataDir), new SessionStore(dataDir));
 		web = await startWebServer({ bot, auth, host: "127.0.0.1", port: 0, uiDir });
@@ -178,6 +226,19 @@ test("LibraryWidgetModal (browser E2E): opaque-origin sandbox iframe, Source vie
 		t.diagnostic(`report: ${report}`);
 		assert.doesNotMatch(report, /ERROR=/);
 		assert.match(report, /ok=true/);
+		const widgetReq = proxy.exchanges.find(
+			(ex) =>
+				ex.method === "GET" && ex.url === "/api/bots/pi/library/widget?path=widgets%2Fdemo.html",
+		);
+		assert.ok(widgetReq, "expected proxy to serve widget request");
+		assert.equal(widgetReq.status, 200);
+		assert.equal(widgetReq.csp, WIDGET_CSP);
+		assert.equal(widgetReq.xfo, "SAMEORIGIN");
+		assert.equal(
+			proxy.requests.some((req) => req.url === "/api/bots"),
+			false,
+			"sandboxed widget fetch('/api/bots') must be blocked by connect-src 'none'",
+		);
 	} finally {
 		await proxy?.close().catch(() => {});
 		await web?.close().catch(() => {});

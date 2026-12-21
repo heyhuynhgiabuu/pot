@@ -223,8 +223,6 @@ export const VI_MESSAGES: Record<string, string> = {
 	"{name} settings": "Cài đặt của {name}",
 	Actions: "Thao tác",
 	Search: "Tìm kiếm",
-	"Search Bots, Chats, Settings": "Tìm trợ lý, cuộc trò chuyện, cài đặt",
-	"Search Bots, Chats, Settings…": "Tìm trợ lý, cuộc trò chuyện, cài đặt…",
 	"Search bots, messages, settings": "Tìm trợ lý, tin nhắn, cài đặt",
 	"Search bots, messages, settings…": "Tìm trợ lý, tin nhắn, cài đặt…",
 	Messages: "Tin nhắn",

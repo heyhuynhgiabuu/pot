@@ -35,3 +35,11 @@ export function restoreFocus(opener: HTMLElement | undefined): void {
 	else if (target === "nav-toggle") toggle?.focus();
 	else document.querySelector<HTMLElement>(".chat-head h1")?.focus();
 }
+
+/** Move focus to the chat heading when a failed jump left focus on `null`, `body`, or `documentElement`. */
+export function focusChatHeadingIfLost(): void {
+	const active = document.activeElement;
+	if (active === null || active === document.body || active === document.documentElement) {
+		document.querySelector<HTMLElement>(".chat-head h1")?.focus();
+	}
+}

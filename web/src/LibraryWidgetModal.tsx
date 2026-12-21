@@ -61,6 +61,18 @@ export function LibraryWidgetModal(props: {
 					if (!controller.signal.aborted) setSourceState({ status: "error", message });
 					return;
 				}
+				const rawLength = res.headers.get("content-length");
+				const declaredLength = rawLength === null ? Number.NaN : Number(rawLength);
+				if (Number.isFinite(declaredLength) && declaredLength > LIBRARY_WIDGET_MAX_BYTES) {
+					void res.body?.cancel();
+					if (!controller.signal.aborted) {
+						setSourceState({
+							status: "error",
+							message: tr("This HTML file is too large to preview here."),
+						});
+					}
+					return;
+				}
 				const text = await res.text();
 				if (controller.signal.aborted) return;
 				if (new TextEncoder().encode(text).byteLength > LIBRARY_WIDGET_MAX_BYTES) {

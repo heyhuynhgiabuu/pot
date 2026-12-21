@@ -20,6 +20,7 @@ import { displayName, type StoredAvatar, shownAvatar } from "./avatar.ts";
 import { lookOf } from "./avatar-changes.ts";
 import { Chat } from "./Chat.tsx";
 import { DESK_LOAD_FAILED_MESSAGE, DESK_NOT_FOUND_MESSAGE, settleOpenEntry } from "./desk.ts";
+import { focusChatHeadingIfLost } from "./dialog.ts";
 import { tr } from "./i18n.ts";
 import { AvatarImagesContext, AvatarsContext, Icon, PrimaryContext } from "./icons.tsx";
 import { browserImportStorage } from "./import-link.ts";
@@ -921,16 +922,23 @@ export function App() {
 		activeJobsData: activeCount(activeJobs.data),
 		page: place.page,
 	});
-	const notifyEntryNotFound = useCallback(
-		() => setWarnNotice(DESK_NOT_FOUND_MESSAGE),
-		[setWarnNotice],
-	);
-	const notifyEntryLoadFailed = useCallback(
-		() => setWarnNotice(DESK_LOAD_FAILED_MESSAGE),
-		[setWarnNotice],
-	);
-	const notifyEntryTooFar = useCallback(
-		() => setWarnNotice(tr("That message is further back — scroll up to load older messages.")),
+	const notifyEntryNotFound = useCallback(() => {
+		setWarnNotice(DESK_NOT_FOUND_MESSAGE);
+		focusChatHeadingIfLost();
+	}, [setWarnNotice]);
+	const notifyEntryLoadFailed = useCallback(() => {
+		setWarnNotice(DESK_LOAD_FAILED_MESSAGE);
+		focusChatHeadingIfLost();
+	}, [setWarnNotice]);
+	const notifyEntryTooFar = useCallback(() => {
+		setWarnNotice(tr("That message is further back — scroll up to load older messages."));
+		focusChatHeadingIfLost();
+	}, [setWarnNotice]);
+	const notifyRoomEntryNotice = useCallback(
+		(message: string) => {
+			setWarnNotice(message);
+			focusChatHeadingIfLost();
+		},
 		[setWarnNotice],
 	);
 	const settleEntry = useCallback((nonce: number) => {
@@ -1573,7 +1581,7 @@ export function App() {
 										openCard={openCard?.room === currentRoom.id ? openCard : undefined}
 										openEntry={openRoomEntry?.room === currentRoom.id ? openRoomEntry : undefined}
 										onEntrySettled={settleRoomEntry}
-										onEntryNotice={setWarnNotice}
+										onEntryNotice={notifyRoomEntryNotice}
 										onHiddenDone={markHiddenDone}
 										onHiddenError={markHiddenError}
 										onClearHiddenStatus={clearHiddenStatus}

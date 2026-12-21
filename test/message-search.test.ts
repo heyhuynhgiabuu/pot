@@ -59,6 +59,13 @@ test("indexes bot and room messages with Vietnamese folding, skips non-answers, 
 			fauxAssistantMessage([fauxToolCall("bash", { command: "echo tool-hidden" })], {
 				stopReason: "toolUse",
 			}),
+			fauxAssistantMessage(
+				[
+					{ type: "text", text: "Đang kiểm tra dữ liệu trung gian." },
+					fauxToolCall("bash", { command: "echo tool-commentary-hidden" }),
+				],
+				{ stopReason: "toolUse" },
+			),
 			fauxAssistantMessage("NOTHING_NEW"),
 			fauxAssistantMessage("Lỗi mạng", { stopReason: "error" }),
 			fauxAssistantMessage("Đã dừng", { stopReason: "aborted" }),
@@ -95,7 +102,7 @@ test("indexes bot and room messages with Vietnamese folding, skips non-answers, 
 		}, ctx);
 
 		// Quiet, error, and aborted assistant messages should not appear in results.
-		for (let i = 0; i < 4; i++) {
+		for (let i = 0; i < 5; i++) {
 			const sub = await alpha.conversation.submit(
 				{ type: "input", content: `turn ${i + 2}`, requestId: `s-${i + 2}` },
 				ctx,
@@ -156,6 +163,9 @@ test("indexes bot and room messages with Vietnamese folding, skips non-answers, 
 		assert.equal((await bot.search.search({ query: "Loi mang" })).results.length, 0);
 		assert.equal((await bot.search.search({ query: "Da dung" })).results.length, 0);
 		assert.equal((await bot.search.search({ query: "tool-hidden" })).results.length, 0);
+		assert.equal((await bot.search.search({ query: "tool-commentary-hidden" })).results.length, 0);
+		// toolUse commentary stays unindexed until closed turns expose commentary jump anchors.
+		assert.equal((await bot.search.search({ query: "du lieu trung gian" })).results.length, 0);
 
 		// FTS5 operator punctuation is quoted as literal text and never crashes.
 		const special = await bot.search.search({ query: '"da lat" (ca-phe)*:' });

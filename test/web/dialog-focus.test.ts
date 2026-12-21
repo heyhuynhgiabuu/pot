@@ -72,3 +72,36 @@ test("restoreFocus ignores document.body and falls back to .nav-toggle or .chat-
 		else (globalThis as { document?: unknown }).document = previous;
 	}
 });
+
+test("focusChatHeadingIfLost focuses .chat-head h1 only when activeElement is null, body, or documentElement", async () => {
+	const dialogPath = "../../web/src/dialog.ts";
+	const { focusChatHeadingIfLost } = (await import(dialogPath)) as {
+		focusChatHeadingIfLost: () => void;
+	};
+	const previous = (globalThis as { document?: unknown }).document;
+	try {
+		const body = {};
+		const documentElement = {};
+		const control = {};
+		let focused = 0;
+		const heading = { focus: () => focused++ };
+		const doc = {
+			activeElement: null as unknown,
+			body,
+			documentElement,
+			querySelector: (selector: string) => (selector === ".chat-head h1" ? heading : null),
+		};
+		(globalThis as { document?: unknown }).document = doc;
+		focusChatHeadingIfLost();
+		doc.activeElement = body;
+		focusChatHeadingIfLost();
+		doc.activeElement = documentElement;
+		focusChatHeadingIfLost();
+		doc.activeElement = control;
+		focusChatHeadingIfLost();
+		assert.equal(focused, 3);
+	} finally {
+		if (previous === undefined) delete (globalThis as { document?: unknown }).document;
+		else (globalThis as { document?: unknown }).document = previous;
+	}
+});

@@ -400,6 +400,14 @@ export async function libraryWidgetApi(
 		throw new HttpError(403, "cross-site widget requests are not allowed");
 	}
 	const rawPath = url.searchParams.get("path") ?? "";
+	try {
+		checkRelativeBaggage(rawPath);
+	} catch (error) {
+		throw libraryHttpError(error);
+	}
+	if (!isHtmlWidgetPath(rawPath)) {
+		throw new HttpError(400, "only .html and .htm files can be previewed as widgets");
+	}
 	let handle: Awaited<ReturnType<typeof openLibraryFile>>;
 	try {
 		handle = await openLibraryFile(bot.libraryRootsFor(record.slug), rawPath);
@@ -409,9 +417,6 @@ export async function libraryWidgetApi(
 	let handedOff = false;
 	try {
 		if (res.destroyed || res.closed) return undefined;
-		if (!isHtmlWidgetPath(rawPath)) {
-			throw new HttpError(400, "only .html and .htm files can be previewed as widgets");
-		}
 		if (handle.size > LIBRARY_WIDGET_MAX_BYTES) {
 			throw new HttpError(413, "that HTML file is too big to preview here (over 1 MiB)");
 		}
