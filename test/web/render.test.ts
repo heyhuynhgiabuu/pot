@@ -931,7 +931,7 @@ test("SSR timeline: the running turn opens its live steps, shows the ack as pros
 		);
 		assert.match(
 			html,
-			/<div class="answer"><div class="md"><p>Asking scout\.<\/p>/,
+			/<div class="answer" id="entry-\d+" tabindex="-1"><div class="md"><p>Asking scout\.<\/p>/,
 			"the acknowledgement streams as prose, not a step line",
 		);
 		assert.doesNotMatch(
