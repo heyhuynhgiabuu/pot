@@ -124,6 +124,7 @@ import {
 	checkOrigin,
 	HttpError,
 	hostnameOf,
+	onlyFields,
 	readBody,
 	readJsonObject,
 	requireJson,
@@ -147,7 +148,13 @@ import {
 	setDefaultModelApi,
 } from "./models-api.ts";
 import { needsYouApi, snoozeNeedsYouApi, unsnoozeNeedsYouApi } from "./needs-you-api.ts";
-import { HTML_CSP, SIGN_IN_FAILED_HTML, SIGN_IN_REQUIRED_HTML, SIGNED_IN_HTML } from "./page.ts";
+import {
+	HTML_CSP,
+	SIGN_IN_FAILED_HTML,
+	SIGN_IN_RATE_LIMITED_HTML,
+	SIGN_IN_REQUIRED_HTML,
+	SIGNED_IN_HTML,
+} from "./page.ts";
 import {
 	addPermissionRuleApi,
 	permissionsApi,
@@ -155,6 +162,14 @@ import {
 	setPermissionsApi,
 } from "./permissions-api.ts";
 import { pushKeyApi, pushSubscribeApi, pushUnsubscribeApi } from "./push-api.ts";
+import {
+	AUTH_GLOBAL_RATE_BURST,
+	AUTH_GLOBAL_RATE_PER_MINUTE,
+	AUTH_RATE_BURST,
+	AUTH_RATE_PER_MINUTE,
+	clientIp,
+	PerClientLimiter,
+} from "./rate-limit.ts";
 import {
 	createRoomApi,
 	deleteRoomApi,
@@ -251,6 +266,17 @@ export type WebServerOptions = {
 	allowRemote?: boolean;
 	/** Extra host names accepted in the `Host` header (reverse proxy names). */
 	allowedHosts?: readonly string[];
+	/** Optional configured `https:` origin (`PI_BOT_EXTERNAL_URL`) for remote device handoff and `GET /api/server`. */
+	externalUrl?: string;
+	/** Trust rightmost `X-Forwarded-For` hop from a loopback reverse proxy when rate-limiting auth endpoints. */
+	trustProxy?: boolean;
+	/** Optional auth rate-limit overrides for deterministic tests. */
+	authRate?: {
+		burst?: number;
+		perMinute?: number;
+		globalBurst?: number;
+		globalPerMinute?: number;
+	};
 	/** SSE heartbeat comment interval; default 15 s. */
 	heartbeatMs?: number;
 	/** Cap of concurrent SSE streams; default 64. */
@@ -331,6 +357,18 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 	const heartbeatMs = options.heartbeatMs ?? 15_000;
 	const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
 	const registry = new StreamRegistry(options.maxStreams);
+	const authLimiter = new PerClientLimiter(
+		{
+			burst: options.authRate?.burst ?? AUTH_RATE_BURST,
+			perMinute: options.authRate?.perMinute ?? AUTH_RATE_PER_MINUTE,
+			globalBurst: options.authRate?.globalBurst ?? AUTH_GLOBAL_RATE_BURST,
+			globalPerMinute: options.authRate?.globalPerMinute ?? AUTH_GLOBAL_RATE_PER_MINUTE,
+		},
+		() => bot.now(),
+	);
+	const externalHost = options.externalUrl
+		? new URL(options.externalUrl).hostname.replace(/^\[|\]$/g, "").toLowerCase()
+		: undefined;
 	const loopbackBind = isLoopbackHost(host);
 	const uiDir = options.uiDir ?? DEFAULT_UI_DIR;
 	/** What the share routes need (D1): the address published links point at, or none. */
@@ -456,7 +494,36 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		{
 			method: "GET",
 			pattern: /^\/api\/server$/,
-			handler: () => serverApi(bot, url),
+			handler: () => serverApi(bot, url, options.externalUrl),
+		},
+		{
+			method: "POST",
+			pattern: /^\/api\/sessions\/handoff$/,
+			body: true,
+			handler: ({ req, body }) => {
+				onlyFields(body, []);
+				if (!options.externalUrl || !externalHost) {
+					throw new HttpError(404, "external address is not configured");
+				}
+				const reqHost = hostnameOf(req.headers.host ?? "");
+				if (!reqHost || (!isLoopbackHost(reqHost) && reqHost !== externalHost)) {
+					throw new HttpError(
+						403,
+						"this can only be done from this computer or its external address",
+					);
+				}
+				if (!auth.verifySession(cookieValue(req.headers.cookie, SESSION_COOKIE))) {
+					throw new HttpError(401, "not signed in");
+				}
+				// The link is the only place the token exists; it reaches the caller and nothing else (never a log).
+				return Promise.resolve({
+					status: 200,
+					json: {
+						url: `${options.externalUrl}/signin?token=${auth.issueSigninToken()}`,
+						address: options.externalUrl,
+					},
+				});
+			},
 		},
 		// Secure access (docs/secure-access-design.md §3, S2): the state, Turn on, Turn off and the hand-off. Session, Origin
 		// and JSON are the router's; each POST body must be `{}`; Turn on needs loopback and hand-off needs loopback or Serve.
@@ -1607,10 +1674,28 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			return;
 		}
 		if (pathname === "/signin") {
+			if (method !== "GET" && method !== "POST") {
+				throw new HttpError(405, "method not allowed", { Allow: "GET, POST" });
+			}
+			const retryAfter = authLimiter.take(
+				clientIp(req, { trustProxy: options.trustProxy === true, requireLoopbackPeer: true }),
+			);
+			if (retryAfter !== undefined) {
+				res.writeHead(429, {
+					"Content-Type": "text/html; charset=utf-8",
+					"Content-Security-Policy": HTML_CSP,
+					"Cache-Control": "no-store",
+					// No form on this page, only /icon-192.png and <a href="/">: never leak ?token= via Referer.
+					"Referrer-Policy": "no-referrer",
+					"Retry-After": String(retryAfter),
+				});
+				res.end(SIGN_IN_RATE_LIMITED_HTML);
+				return;
+			}
 			let token: string | null = null;
 			if (method === "GET") {
 				token = url.searchParams.get("token");
-			} else if (method === "POST") {
+			} else {
 				checkOrigin(req);
 				const mediaType = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase();
 				if (mediaType !== "application/x-www-form-urlencoded") {
@@ -1619,8 +1704,6 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 				const raw = await readBody(req, 1024);
 				const submitted = new URLSearchParams(raw.toString("utf8")).get("token");
 				token = submitted ? (extractSigninToken(submitted) ?? null) : null;
-			} else {
-				throw new HttpError(405, "method not allowed", { Allow: "GET, POST" });
 			}
 			const session =
 				token && token.length <= 200

@@ -422,6 +422,12 @@ SIGINT/SIGTERM end every stream, close the harness and VMs, and exit 0.
   optional `--qr` / `--token-only` / `--url <https-origin>`) for a fresh link without restarting; when
   `PI_BOT_EXTERNAL_URL` is configured (auto-added to `allowedHosts`, kept separate from `PI_BOT_PUBLIC_URL` so it never
   starts port `8788`) or Tailscale Serve is on, `pot login` prints that `https:` sign-in link too.
+  **Auth rate limiting & remote device handoff:** `GET`/`POST /signin` are rate-limited per client IP (burst `10`,
+  `15/min`; global burst `100`, `300/min`, returning `429` with `Retry-After`). Set `PI_BOT_TRUST_PROXY=1` only when Pot
+  sits behind a loopback reverse proxy that sets `X-Forwarded-For` (rightmost hop used only for loopback TCP peers,
+  including `::ffff:127.0.0.1`). With `PI_BOT_EXTERNAL_URL` configured, signed-in owners can issue a one-time QR code,
+  link, or bare token from **Settings › General › Account › Sign in another device** (`POST /api/sessions/handoff`)
+  without Tailscale; see `docs/remote-access-vps.md` for a hardened Oracle VPS + Caddy + `frp` raw-TCP TLS/mTLS setup.
   `data/state/owner.key` (0600, random) signs the cookies;
   delete it and restart to sign every browser out. A cookie only works while its record is in `data/state/sessions.json`
   (0600; SHA-256 of each cookie's random part, never the cookie, plus optional plain-language device label and throttled

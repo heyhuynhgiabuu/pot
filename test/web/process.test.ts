@@ -21,6 +21,7 @@ test("bind policy: loopback by default, remote only with PI_BOT_ALLOW_REMOTE=1",
 		port: 8787,
 		allowRemote: false,
 		allowedHosts: [],
+		trustProxy: false,
 		public: { host: "127.0.0.1", port: 8788, trustProxy: false },
 	});
 	for (const host of ["127.0.0.1", "127.9.9.9", "localhost", "::1", "[::1]"])
@@ -45,8 +46,11 @@ test("bind policy: loopback by default, remote only with PI_BOT_ALLOW_REMOTE=1",
 		port: 9000,
 		allowRemote: true,
 		allowedHosts: ["bots.example.com", "other.example"],
+		trustProxy: false,
 		public: { host: "0.0.0.0", port: 8788, trustProxy: false },
 	});
+	assert.equal(loadWebConfig({ PI_BOT_TRUST_PROXY: "1" }).trustProxy, true);
+	assert.equal(loadWebConfig({ PI_BOT_TRUST_PROXY: "true" }).trustProxy, false);
 	assert.throws(() => loadWebConfig({ PI_BOT_PORT: "70000" }), /PI_BOT_PORT/);
 	assert.throws(() => loadWebConfig({ PI_BOT_PORT: "abc" }), /PI_BOT_PORT/);
 });

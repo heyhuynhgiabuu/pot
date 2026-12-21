@@ -409,6 +409,7 @@ button.ghost.secure-access-stop {
 }
 
 /* Waiting for a QR code: looks disabled but keeps keyboard focus (aria-disabled, not disabled). */
+.account-devices button[aria-disabled="true"],
 .secure-access-actions button[aria-disabled="true"],
 .secure-access-qr-actions button[aria-disabled="true"] {
 	opacity: 0.45;

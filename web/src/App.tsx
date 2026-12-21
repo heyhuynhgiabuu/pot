@@ -146,6 +146,10 @@ export function SignedOut({
 				window.location.replace("/");
 				return;
 			}
+			if (res.status === 429) {
+				setError(tr("Too many sign-in attempts. Wait a minute and try again."));
+				return;
+			}
 			setError(
 				tr("That token is invalid, expired, or already used. Run pot login for a fresh one."),
 			);
@@ -169,7 +173,7 @@ export function SignedOut({
 				{tr(" (or ")}
 				<code>npm run login</code>
 				{tr(
-					") on the host computer for a fresh one-time link or token without restarting, or copy a token from Settings › Computer on a signed-in device.",
+					") on the host computer for a fresh one-time link or token without restarting, or copy a token from Settings on a signed-in device.",
 				)}
 			</p>
 			<form className="signed-out-form" onSubmit={(event) => void submit(event)}>

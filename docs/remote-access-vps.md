@@ -1,0 +1,161 @@
+# Remote Access via Personal VPS (`Caddy` + `frp` TLS/mTLS)
+
+Use this setup to reach Pot running on your home Apple Silicon Mac (`127.0.0.1:8787`, hardware `krun` micro-VMs) from company browsers or phones over plain HTTPS port `443` — with no Tailscale, no VPN client on company devices, no third-party TLS termination, and full `100 MiB` media uploads.
+
+Your VPS stays 100% stateless: all conversations, SQLite state, Vault secrets, workspaces, and VMs stay on your home Mac.
+
+```text
+Company Mac browser / iPhone Safari PWA
+        │  HTTPS 443 (custom domain, DNS Only / grey cloud)
+        ▼
+Oracle Cloud VPS (Caddy TLS + frps)
+        │  frp raw TCP tunnel over TLS + mTLS (outbound from home Mac)
+        ▼
+Home Mac (frpc -> Pot bound strictly to 127.0.0.1:8787)
+```
+
+> **Firewall note:** Test `curl -I https://pot.<domain>` from your company network first. If corporate proxy/Zscaler blocks your VPS IP or newly registered domain, switch the DNS record to a Cloudflare Tunnel instead; Pot's application settings (`PI_BOT_EXTERNAL_URL`, `PI_BOT_TRUST_PROXY=1`, auth rate limiting, and device handoff) stay identical.
+
+---
+
+## 1. Critical Rule for `frp`: Use `type = "tcp"`, Never `type = "http"`
+
+With `type = "http"` (`vhostHTTPPort`), `frps` acts as an HTTP reverse proxy and appends Caddy's peer IP (`127.0.0.1`) to `X-Forwarded-For`, turning `<client>, 127.0.0.1`. Pot takes the rightmost hop when `PI_BOT_TRUST_PROXY=1` is set, so `type = "http"` collapses **all** Internet visitors into a single `127.0.0.1` rate-limit bucket (any scanner could lock you out).
+
+Use **`type = "tcp"`**. Raw TCP preserves `Host`, `X-Forwarded-For`, `X-Forwarded-Proto`, SSE streams, and WebSocket upgrades untouched.
+
+Generate a private CA, server cert (for your VPS hostname or IP), and client cert (for your home Mac), and lock every config, key, and log file to mode `0600`.
+
+### VPS: `/etc/frp/frps.toml` (`chmod 600`)
+
+```toml
+bindAddr = "0.0.0.0"
+bindPort = 7000
+proxyBindAddr = "127.0.0.1"
+allowPorts = [{ single = 8787 }]
+
+auth.method = "token"
+auth.token = "<generate-32-random-bytes-hex>"
+
+transport.tls.force = true
+transport.tls.certFile = "/etc/frp/certs/server.crt"
+transport.tls.keyFile = "/etc/frp/certs/server.key"
+transport.tls.trustedCaFile = "/etc/frp/certs/ca.crt"
+```
+
+### Home Mac: `~/.config/frp/frpc.toml` (`chmod 600`)
+
+```toml
+serverAddr = "vps.example.com"
+serverPort = 7000
+
+auth.method = "token"
+auth.token = "<same-32-random-bytes-hex>"
+
+transport.tls.enable = true
+transport.tls.disableCustomTLSFirstByte = true
+transport.tls.certFile = "/Users/<you>/.config/frp/certs/client.crt"
+transport.tls.keyFile = "/Users/<you>/.config/frp/certs/client.key"
+transport.tls.trustedCaFile = "/Users/<you>/.config/frp/certs/ca.crt"
+
+[[proxies]]
+name = "pot-web"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8787
+remotePort = 8787
+```
+
+Verify the exact TOML key names against your installed `frp` version (`frps -v` / `frpc -v`).
+
+---
+
+## 2. Hardened `Caddyfile` (Oracle Cloud VPS)
+
+```caddyfile
+pot.example.com {
+	# Match Pot's 100 MiB playable media upload ceiling.
+	request_body {
+		max_size 100MiB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		# Do NOT override Referrer-Policy: Pot sets same-origin on 401 sign-in pages so POST /signin sends Origin, and no-referrer on 200/429.
+	}
+
+	# Never log one-time ?token=... values from /signin links.
+	@signin path /signin
+	log_skip @signin
+
+	log {
+		output file /var/log/caddy/pot.log {
+			roll_size 10mb
+			roll_keep 5
+		}
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete token
+				}
+				request>headers>Referer delete
+			}
+		}
+	}
+
+	reverse_proxy 127.0.0.1:8787 {
+		# Disable response buffering for SSE live chat streams.
+		flush_interval -1
+	}
+}
+```
+
+Ensure `/var/log/caddy` is restricted to the Caddy user (`0750`) and log files are mode `0600`.
+
+### Verify Log Redaction & Rate Limiting Before Sharing the URL
+
+1. **Canary test:** run `curl -sS "https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" >/dev/null` and `curl -sS -H "Referer: https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" "https://pot.example.com/icon-192.png" >/dev/null`, then confirm `grep CANARY_DO_NOT_LOG /var/log/caddy/pot.log` returns zero matches (and that Pot logs do not contain it either). Verify once from a real browser hitting `/signin?token=CANARY_DO_NOT_LOG` so favicon fetches are covered too.
+2. **Per-IP rate-limit test:** from two separate networks (e.g. Wi-Fi and mobile data), exhaust `/signin` on IP A until you receive `429 Too Many Requests` with `Retry-After`, then confirm IP B still receives `401` (not `429`).
+3. **Upload & stream check:** verify SSE live updates arrive immediately, Live Voice WebSocket connects (`/api/voice/live/ws`), and a > 20 MiB MP4 upload succeeds with `201`.
+
+> If you ever place a CDN in front of Caddy later, configure Caddy's `trusted_proxies` for the CDN IP ranges; otherwise every visitor collapses to the CDN edge IP.
+
+---
+
+## 3. Firewall Rules (Oracle Cloud Has Two Layers)
+
+On Oracle Cloud Linux instances, traffic must be allowed in **both** places:
+
+1. **OCI VCN Security List (or NSG):** allow ingress TCP `443` (Caddy), TCP `80` (ACME HTTP-01 unless using DNS-01), and TCP `7000` (`frps`, optionally restricted to your home IP range if static). Keep TCP `8787` closed externally.
+2. **VM OS firewall (`iptables` / `nftables` / `ufw`):** mirror the exact same rules (`443`, `80`, `7000`), keeping SSH (`22`) open so you do not lock yourself out. Confirm `127.0.0.1:8787` is never exposed publicly (`ss -lntp`).
+
+---
+
+## 4. Home Mac Setup & Pot Service Env
+
+1. **Keep the home Mac awake on power:**
+   ```sh
+   sudo pmset -c sleep 0 disksleep 0 autorestart 1
+   ```
+   > If FileVault is enabled, a hard power outage stops at the pre-boot unlock screen. For planned reboots, use `sudo fdesetup authrestart`.
+
+2. **Run `frpc` as a LaunchAgent (`~/Library/LaunchAgents/com.pot.frpc.plist`)** with `RunAtLoad = true` and `KeepAlive = true` pointing to `~/.config/frp/frpc.toml`.
+
+3. **Keep Pot bound to `127.0.0.1:8787` (no `PI_BOT_ALLOW_REMOTE=1`)** and reinstall the Pot LaunchAgent with your real origin, proxy trust flag, and push subject:
+   ```sh
+   PI_BOT_EXTERNAL_URL="https://pot.example.com" \
+   PI_BOT_TRUST_PROXY=1 \
+   PI_BOT_PUSH_SUBJECT="mailto:you@example.com" \
+   pot service install
+   ```
+
+4. **Sign in other devices without Tailscale:** open Pot on any signed-in device, go to **Settings › General › Account › Sign in another device**, and click **Show QR code** (or **Copy token** for an installed iPhone Home Screen PWA, whose cookie store is separate from Safari). Re-add the iPhone Home Screen PWA on `https://pot.example.com` so Web Push binds to the new origin.
+
+---
+
+## 5. Known Limits & Maintenance
+
+- **Slow mobile 100 MiB uploads:** Node.js's default `http.Server.requestTimeout` is `300s` (5 minutes). Uploading near `100 MiB` on a slow ~2 Mbps uplink can hit that timeout (~400s).
+- **OCI Always Free idle reclaim:** Free-tier instances not upgraded to Pay-As-You-Go may be reclaimed when idle; keep regular backups of your home Mac (`pibot.sqlite` stays on your Mac, not on the VPS).
+- **Rotate secrets periodically:** rotate the `frp` token and mTLS client cert if your home Mac or VPS is replaced.
