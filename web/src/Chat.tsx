@@ -30,7 +30,7 @@ import { guardSlash } from "./composer.ts";
 import { firstSentence } from "./format.ts";
 import { tr } from "./i18n.ts";
 import { Avatar, AvatarsContext, Icon } from "./icons.tsx";
-import { lazyScreen } from "./LazyBoundary.tsx";
+import { type LazyReset, lazyScreen } from "./LazyBoundary.tsx";
 import { Lightbox } from "./lightbox.tsx";
 import {
 	attachmentForLightbox,
@@ -70,7 +70,7 @@ const [RoutineSuggestionCard, resetRoutineSuggestionCard] = lazyScreen(() =>
 type QueuedBoundaryProps = {
 	count: number;
 	resetKey: string;
-	onReset: () => void;
+	onReset: LazyReset;
 	onReload?: () => void;
 	children: ReactNode;
 };
@@ -83,6 +83,7 @@ type QueuedBoundaryState = {
 /** Inline non-blocking error boundary for auto-mounted QueuedMessages (avoids Modal inside `inert` app shell). */
 export class QueuedBoundary extends Component<QueuedBoundaryProps, QueuedBoundaryState> {
 	override state: QueuedBoundaryState = { failed: false, prevKey: this.props.resetKey };
+	private mountGen = this.props.onReset.generation?.();
 
 	static getDerivedStateFromError(): Partial<QueuedBoundaryState> {
 		return { failed: true };
@@ -100,8 +101,14 @@ export class QueuedBoundary extends Component<QueuedBoundaryProps, QueuedBoundar
 	}
 
 	override componentDidMount(): void {
-		if (this.state.failed) {
-			this.props.onReset();
+		const currentGen = this.props.onReset.generation?.();
+		if (
+			this.state.failed &&
+			this.mountGen !== undefined &&
+			currentGen !== undefined &&
+			currentGen !== this.mountGen
+		) {
+			this.mountGen = currentGen;
 			this.setState({ failed: false });
 		}
 	}
@@ -155,9 +162,10 @@ export class QueuedBoundary extends Component<QueuedBoundaryProps, QueuedBoundar
 type TimelineCardBoundaryProps = {
 	resetKey: string;
 	retryGen?: number;
-	onReset: () => void;
+	onReset: LazyReset;
 	onRetry?: () => void;
 	onError?: () => void;
+	onClearError?: () => void;
 	onReload?: () => void;
 	children: ReactNode;
 };
@@ -172,19 +180,29 @@ export class TimelineCardBoundary extends Component<
 	TimelineCardBoundaryState
 > {
 	override state: TimelineCardBoundaryState = { failed: false };
+	private readonly mountGen = this.props.onReset.generation?.();
 
 	static getDerivedStateFromError(): Partial<TimelineCardBoundaryState> {
 		return { failed: true };
 	}
 
 	override componentDidCatch(): void {
+		const currentGen = this.props.onReset.generation?.();
+		if (this.mountGen !== undefined && currentGen !== undefined && currentGen !== this.mountGen) {
+			return;
+		}
 		this.props.onError?.();
 	}
 
 	override componentDidMount(): void {
-		if (this.state.failed) {
-			this.props.onReset();
-			this.props.onRetry?.();
+		const currentGen = this.props.onReset.generation?.();
+		if (
+			this.state.failed &&
+			this.mountGen !== undefined &&
+			currentGen !== undefined &&
+			currentGen !== this.mountGen
+		) {
+			this.props.onClearError?.();
 			this.setState({ failed: false });
 		}
 	}
@@ -193,19 +211,25 @@ export class TimelineCardBoundary extends Component<
 		if (!this.state.failed) return;
 		if (prevProps.resetKey !== this.props.resetKey) {
 			this.props.onReset();
+			this.props.onClearError?.();
 			this.setState({ failed: false });
 		} else if (prevProps.retryGen !== this.props.retryGen) {
 			// Sibling boundary clicked Retry and already called onReset() once.
+			this.props.onClearError?.();
 			this.setState({ failed: false });
 		}
 	}
 
 	override componentWillUnmount(): void {
-		if (this.state.failed) this.props.onReset();
+		if (this.state.failed) {
+			this.props.onReset();
+			this.props.onClearError?.();
+		}
 	}
 
 	private handleRetry = (): void => {
 		this.props.onReset();
+		this.props.onClearError?.();
 		this.props.onRetry?.();
 		this.setState({ failed: false });
 	};
@@ -453,12 +477,26 @@ export function Chat(props: {
 	>();
 	const [draggingFiles, setDraggingFiles] = useState(false);
 	const [jobCardTick, setJobCardTick] = useState(0);
-	const [jobCardFailed, setJobCardFailed] = useState(false);
+	const [failedJobEntries, setFailedJobEntries] = useState<ReadonlySet<number>>(() => new Set());
 	const [retryGens, setRetryGens] = useState({ job: 0, suggestion: 0, missed: 0 });
 	const bumpJobCardTick = useCallback(() => setJobCardTick((n) => n + 1), []);
-	const onJobCardError = useCallback(() => setJobCardFailed(true), []);
+	const markJobCardFailed = useCallback((entry: number) => {
+		setFailedJobEntries((prev) => {
+			if (prev.has(entry)) return prev;
+			const next = new Set(prev);
+			next.add(entry);
+			return next;
+		});
+	}, []);
+	const clearJobCardFailed = useCallback((entry: number) => {
+		setFailedJobEntries((prev) => {
+			if (!prev.has(entry)) return prev;
+			const next = new Set(prev);
+			next.delete(entry);
+			return next;
+		});
+	}, []);
 	const onJobCardRetry = useCallback(() => {
-		setJobCardFailed(false);
 		setRetryGens((g) => ({ ...g, job: g.job + 1 }));
 	}, []);
 	const onSuggestionRetry = useCallback(
@@ -705,14 +743,20 @@ export function Chat(props: {
 		});
 	};
 
-	const targetIsLoadedJob =
-		props.openEntry !== undefined &&
-		timeline.some(
-			(item) =>
+	const targetJobEntries: number[] = [];
+	if (props.openEntry !== undefined) {
+		for (const item of timeline) {
+			if (
 				item.type === "job" &&
-				(item.entry === props.openEntry?.id ||
-					(props.openEntry?.fallbackId !== undefined && item.entry === props.openEntry.fallbackId)),
-		);
+				(item.entry === props.openEntry.id ||
+					(props.openEntry.fallbackId !== undefined && item.entry === props.openEntry.fallbackId))
+			) {
+				targetJobEntries.push(item.entry);
+			}
+		}
+	}
+	const targetJobPending = targetJobEntries.some((entry) => !failedJobEntries.has(entry));
+	const targetJobFailed = targetJobEntries.length > 0 && !targetJobPending;
 
 	const { scroller, stickToBottom, onScroll, older } = useChatScroll({
 		entriesLength: chat.entries.length,
@@ -727,8 +771,8 @@ export function Chat(props: {
 		error,
 		loadOlder,
 		openEntry: props.openEntry,
-		pendingTarget: targetIsLoadedJob && !jobCardFailed,
-		pendingTargetFailed: targetIsLoadedJob && jobCardFailed,
+		pendingTarget: targetJobPending,
+		pendingTargetFailed: targetJobFailed,
 		targetVersion: jobCardTick,
 		onEntryNotFound: props.onEntryNotFound,
 		onEntryLoadFailed: props.onEntryLoadFailed,
@@ -862,7 +906,8 @@ export function Chat(props: {
 									retryGen={retryGens.job}
 									onReset={resetJobCard}
 									onRetry={onJobCardRetry}
-									onError={onJobCardError}
+									onError={() => markJobCardFailed(item.entry)}
+									onClearError={() => clearJobCardFailed(item.entry)}
 								>
 									<Suspense fallback={null}>
 										<JobCard

@@ -34,18 +34,20 @@ function MountedPing({ onMount }) {
 	return null;
 }
 
-function makeFlakyScreen(label) {
+function makeFlakyScreen(label, alwaysFail = false) {
 	let tries = 0;
 	let resets = 0;
 	const [Screen, rawReset] = lazyScreen(() => {
 		tries += 1;
-		if (tries === 1) return Promise.reject(new Error("chunk 404"));
+		if (alwaysFail || tries === 1) return Promise.reject(new Error("chunk 404"));
 		return Promise.resolve(() => h("div", { className: "loaded-card" }, label + ":" + tries));
 	});
 	const reset = () => {
-		resets += 1;
+		const before = rawReset.generation?.();
 		rawReset();
+		if (rawReset.generation?.() !== before) resets += 1;
 	};
+	reset.generation = rawReset.generation;
 	return { Screen, reset, stats: () => ({ tries, resets }) };
 }
 
@@ -176,6 +178,153 @@ function JumpHarness({ mode, id, nonce, stats }) {
 	);
 }
 
+function UnmountThenJumpHarness({ setStepRef, stats }) {
+	const [step, setStep] = useState("fail10");
+	const [tick, setTick] = useState(0);
+	const [failedEntries, setFailedEntries] = useState(() => new Set());
+	const [openEntry, setOpenEntry] = useState(undefined);
+	const [lazy] = useState(() => {
+		let tries = 0;
+		const [Screen, rawReset] = lazyScreen(() => {
+			tries += 1;
+			if (tries === 1) return Promise.reject(new Error("job chunk failed"));
+			return new Promise((resolve) =>
+				setTimeout(
+					() =>
+						resolve(({ id }) => h("article", { id: "job-card-" + id, tabIndex: -1 }, "Job " + id)),
+					150,
+				),
+			);
+		});
+		return { Screen, reset: rawReset, tries: () => tries };
+	});
+	setStepRef.current = (next) => {
+		setStep(next);
+		if (next === "jump20") setOpenEntry({ id: 20, nonce: 1 });
+	};
+	const onMount = useCallback(() => setTick((n) => n + 1), []);
+	const markFailed = useCallback((entry) => {
+		setFailedEntries((prev) => {
+			const next = new Set(prev);
+			next.add(entry);
+			return next;
+		});
+	}, []);
+	const clearFailed = useCallback((entry) => {
+		setFailedEntries((prev) => {
+			if (!prev.has(entry)) return prev;
+			const next = new Set(prev);
+			next.delete(entry);
+			return next;
+		});
+	}, []);
+	const items = step === "fail10" ? [10] : step === "jump20" ? [20] : [];
+	const targetEntries = openEntry ? items.filter((id) => id === openEntry.id) : [];
+	const pendingTarget = targetEntries.some((id) => !failedEntries.has(id));
+	const pendingTargetFailed = targetEntries.length > 0 && !pendingTarget;
+	const { scroller } = useChatScroll({
+		entriesLength: items.length,
+		firstKey: items[0] ?? 0,
+		newestEntryId: items.at(-1) ?? 0,
+		lastOwnEntry: undefined,
+		liveSig: "0/0/0/false",
+		loaded: true,
+		needsRefetch: false,
+		nextBefore: undefined,
+		loadingOlder: false,
+		error: undefined,
+		loadOlder: async () => {
+			stats.loadOlder += 1;
+		},
+		openEntry,
+		pendingTarget,
+		pendingTargetFailed,
+		targetVersion: tick,
+		onEntryNotFound: () => {
+			stats.notFound += 1;
+		},
+		onEntryLoadFailed: () => {
+			stats.loadFailed += 1;
+		},
+		onEntryTooFar: () => {
+			stats.tooFar += 1;
+		},
+		onEntrySettled: (n) => {
+			stats.settled.push(n);
+			setOpenEntry((curr) => (curr?.nonce === n ? undefined : curr));
+		},
+		openCard: undefined,
+	});
+	stats.tries = lazy.tries;
+	return h(
+		"div",
+		{ id: "unmount-jump", ref: scroller },
+		items.map((id) =>
+			h(
+				TimelineCardBoundary,
+				{
+					key: "job-" + id,
+					resetKey: "pi",
+					onReset: lazy.reset,
+					onError: () => markFailed(id),
+					onClearError: () => clearFailed(id),
+				},
+				h(Suspense, { fallback: null }, h(lazy.Screen, { id }), h(MountedPing, { onMount })),
+			),
+		),
+	);
+}
+
+function Sibling404Harness({ flaky, setCountRef }) {
+	const [count, setCount] = useState(1);
+	setCountRef.current = setCount;
+	return h(
+		"div",
+		{ id: "sib-404" },
+		Array.from({ length: count }, (_, idx) =>
+			h(
+				TimelineCardBoundary,
+				{ key: "c" + idx, resetKey: "pi", onReset: flaky.reset },
+				h(Suspense, { fallback: null }, h(flaky.Screen, {})),
+			),
+		),
+	);
+}
+
+function ThrowingSiblingHarness({ setModeRef, life }) {
+	const [mode, setMode] = useState("onlyA");
+	setModeRef.current = setMode;
+	const [lazy] = useState(() =>
+		lazyScreen(async () => ({ bad }) => {
+			if (bad) throw new Error("sync render boom");
+			useEffect(() => {
+				life.aMounts += 1;
+				return () => {
+					life.aUnmounts += 1;
+				};
+			}, []);
+			return h("div", { className: "healthy-card" }, "A");
+		}),
+	);
+	const [Screen, reset] = lazy;
+	return h(
+		"div",
+		{ id: "throw-sib" },
+		h(
+			TimelineCardBoundary,
+			{ key: "a", resetKey: "pi", onReset: reset },
+			h(Suspense, { fallback: null }, h(Screen, { bad: false })),
+		),
+		mode === "withB"
+			? h(
+					TimelineCardBoundary,
+					{ key: "b", resetKey: "pi", onReset: reset },
+					h(Suspense, { fallback: null }, h(Screen, { bad: true })),
+				)
+			: null,
+	);
+}
+
 void (async () => {
 	const results = {};
 	try {
@@ -263,6 +412,62 @@ void (async () => {
 			r.unmount();
 		}
 
+		// 5. Failed JobCard #10 unmounts, clearing failed entry and resetting lazyScreen; cold jump to #20 succeeds.
+		{
+			const stats = { notFound: 0, loadOlder: 0, loadFailed: 0, tooFar: 0, settled: [], tries: () => 0 };
+			const setStepRef = { current: null };
+			const r = createRoot(container);
+			r.render(h(UnmountThenJumpHarness, { setStepRef, stats }));
+			const failed = await wait(() => container.querySelector('#unmount-jump .note[role="alert"]') !== null);
+			setStepRef.current("jump20");
+			const focused = await wait(
+				() => document.activeElement?.id === "job-card-20" && stats.settled.includes(1),
+			);
+			results.unmountThenJump = {
+				failed,
+				focused,
+				loadFailed: stats.loadFailed,
+				notFound: stats.notFound,
+				loadOlder: stats.loadOlder,
+				tries: stats.tries(),
+			};
+			r.unmount();
+		}
+
+		// 6. Mounting new siblings while a chunk permanently 404s causes zero auto-retry storms.
+		{
+			const flaky = makeFlakyScreen("perm", true);
+			const setCountRef = { current: null };
+			const r = createRoot(container);
+			r.render(h(Sibling404Harness, { flaky, setCountRef }));
+			await wait(() => container.querySelectorAll('#sib-404 .note[role="alert"]').length === 1);
+			setCountRef.current(2);
+			await wait(() => container.querySelectorAll('#sib-404 .note[role="alert"]').length === 2);
+			setCountRef.current(3);
+			const allFailed = await wait(
+				() => container.querySelectorAll('#sib-404 .note[role="alert"]').length === 3,
+			);
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			const st = flaky.stats();
+			results.siblingOn404 = { allFailed, tries: st.tries, resets: st.resets };
+			r.unmount();
+		}
+
+		// 7. A synchronously throwing sibling (and its unmount) never unmounts a healthy sibling.
+		{
+			const life = { aMounts: 0, aUnmounts: 0 };
+			const setModeRef = { current: null };
+			const r = createRoot(container);
+			r.render(h(ThrowingSiblingHarness, { setModeRef, life }));
+			const mountedA = await wait(() => container.querySelector("#throw-sib .healthy-card") !== null);
+			setModeRef.current("withB");
+			const caughtB = await wait(() => container.querySelector('#throw-sib .note[role="alert"]') !== null);
+			setModeRef.current("onlyA");
+			await wait(() => container.querySelector('#throw-sib .note[role="alert"]') === null);
+			results.throwingSibling = { mountedA, caughtB, aMounts: life.aMounts, aUnmounts: life.aUnmounts };
+			r.unmount();
+		}
+
 		const ok =
 			results.siblings.bothFailed &&
 			results.siblings.noDialog &&
@@ -275,9 +480,11 @@ void (async () => {
 			results.resetKey.tries === 2 &&
 			results.remountCard.failed &&
 			results.remountCard.recovered &&
+			results.remountCard.resets === 1 &&
 			results.remountCard.tries === 2 &&
 			results.remountLazy.failed &&
 			results.remountLazy.recovered &&
+			results.remountLazy.resets === 1 &&
 			results.remountLazy.tries === 2 &&
 			results.jumpDelay.settled &&
 			results.jumpDelay.notFound === 0 &&
@@ -286,7 +493,20 @@ void (async () => {
 			results.jumpReject.settled &&
 			results.jumpReject.loadFailed === 1 &&
 			results.jumpReject.notFound === 0 &&
-			results.jumpReject.loadOlder === 0;
+			results.jumpReject.loadOlder === 0 &&
+			results.unmountThenJump.failed &&
+			results.unmountThenJump.focused &&
+			results.unmountThenJump.loadFailed === 0 &&
+			results.unmountThenJump.notFound === 0 &&
+			results.unmountThenJump.loadOlder === 0 &&
+			results.unmountThenJump.tries === 2 &&
+			results.siblingOn404.allFailed &&
+			results.siblingOn404.tries === 1 &&
+			results.siblingOn404.resets === 0 &&
+			results.throwingSibling.mountedA &&
+			results.throwingSibling.caughtB &&
+			results.throwingSibling.aMounts === 1 &&
+			results.throwingSibling.aUnmounts === 0;
 		document.body.dataset.report = "ok=" + ok + " results=" + JSON.stringify(results);
 	} catch (err) {
 		document.body.dataset.report = "ERROR=" + (err instanceof Error ? err.message : String(err));

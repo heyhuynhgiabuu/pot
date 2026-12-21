@@ -53,7 +53,7 @@ import { LazyBoundary, lazyScreen } from "./LazyBoundary.tsx";
 import { filePreviewable, formatSize, libraryFileUrl } from "./library.ts";
 import { insertMention, mentionMatches, mentionQuery } from "./mentions.ts";
 import { composeWithQuote, replyPreview } from "./message-actions.ts";
-import { type OptimizeImageDeps, worthOptimizing } from "./optimize-image.ts";
+import { resolveImageDeps } from "./optimize-image.ts";
 import type { RoomMember } from "./rooms.ts";
 import { loadSendKey, shouldSend } from "./send-key.ts";
 import type { AttachmentDto } from "./state.ts";
@@ -65,13 +65,6 @@ import { loadLiveReadyHint } from "./voice.ts";
 const [VoiceLive, resetVoiceLive] = lazyScreen(() =>
 	import("./VoiceLive.tsx").then((mod) => mod.VoiceLive),
 );
-
-const FALLBACK_IMAGE_DEPS: OptimizeImageDeps = {
-	decode: () => Promise.reject(new Error("image optimizer unavailable")),
-	canvas: () => {
-		throw new Error("image optimizer unavailable");
-	},
-};
 const [ContextQuotaPopover, resetContextQuotaPopover] = lazyScreen(() =>
 	import("./ContextQuotaPopover.tsx").then((mod) => mod.ContextQuotaPopover),
 );
@@ -514,11 +507,9 @@ export function Composer(
 		picks.current = picks.current.then(async () => {
 			// The queue must survive one pick's failure (it would otherwise skip every later pick).
 			const from = nextChip.current;
-			const image = files.some(worthOptimizing)
-				? await import("./optimize-image-browser.ts")
-						.then((mod) => mod.optimizeBrowserDeps())
-						.catch(() => FALLBACK_IMAGE_DEPS)
-				: FALLBACK_IMAGE_DEPS;
+			const image = await resolveImageDeps(files, async () =>
+				(await import("./optimize-image-browser.ts")).optimizeBrowserDeps(),
+			);
 			const result = await attachFiles(chipRow.current, files, from, {
 				image,
 				fileOf: (bytes, original) =>

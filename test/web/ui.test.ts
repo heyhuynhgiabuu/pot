@@ -645,7 +645,7 @@ export function check() {
 	}
 });
 
-test("TimelineCardBoundary renders inline Retry/Reload without Modal, resets before clearing on resetKey change, skips duplicate reset on retryGen change, and resets on unmount", async () => {
+test("TimelineCardBoundary clears per-entry error on resetKey, retryGen, and failed unmount; lazyScreen resets only after failure", async () => {
 	const { pathToFileURL } = await import("node:url");
 	const root = path.resolve(".");
 	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-card-boundary-"));
@@ -657,13 +657,15 @@ test("TimelineCardBoundary renders inline Retry/Reload without Modal, resets bef
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TimelineCardBoundary } from ${JSON.stringify(path.join(root, "web/src/Chat.tsx"))};
-export function check() {
+import { lazyScreen } from ${JSON.stringify(path.join(root, "web/src/LazyBoundary.tsx"))};
+export async function check() {
 	const failedState = TimelineCardBoundary.getDerivedStateFromError();
 	const calls: string[] = [];
 	const instance = new TimelineCardBoundary({
 		resetKey: "pi",
 		retryGen: 0,
 		onReset: () => calls.push("reset"),
+		onClearError: () => calls.push("clear"),
 		children: createElement("div", null, "ok"),
 	});
 	instance.setState = (next) => calls.push("setState:" + JSON.stringify(next));
@@ -680,13 +682,13 @@ export function check() {
 	instance.componentDidUpdate({ resetKey: "pi", retryGen: 0, onReset: () => {}, children: null });
 	const afterRetryGen = [...calls];
 
-	// resetKey change resets lazyScreen BEFORE clearing failed state.
+	// resetKey change resets lazyScreen and clears error BEFORE clearing failed state.
 	calls.length = 0;
 	instance.props = { ...instance.props, resetKey: "scout" };
 	instance.componentDidUpdate({ resetKey: "pi", retryGen: 1, onReset: () => {}, children: null });
 	const afterResetKey = [...calls];
 
-	// Unmount while failed calls onReset(); unmount while healthy does not.
+	// Unmount while failed calls onReset() and onClearError(); unmount while healthy does neither.
 	calls.length = 0;
 	instance.componentWillUnmount();
 	const afterUnmountFailed = [...calls];
@@ -694,6 +696,47 @@ export function check() {
 	instance.state = { failed: false };
 	instance.componentWillUnmount();
 	const afterUnmountHealthy = [...calls];
+
+	// lazyScreen.reset() is a no-op after a successful load, and bumps generation after a rejection.
+	const okComp = () => null;
+	let okLoads = 0;
+	const [OkScreen, resetOk] = lazyScreen(async () => {
+		okLoads += 1;
+		return okComp;
+	});
+	const okEl = OkScreen({}) as { type: { _init: (p: unknown) => unknown; _payload: unknown } };
+	try {
+		okEl.type._init(okEl.type._payload);
+	} catch (thrown) {
+		if (thrown && typeof (thrown as PromiseLike<unknown>).then === "function") await thrown;
+		okEl.type._init(okEl.type._payload);
+	}
+	const okGenBefore = resetOk.generation?.();
+	resetOk();
+	const okGenAfter = resetOk.generation?.();
+
+	let badLoads = 0;
+	const [BadScreen, resetBad] = lazyScreen(async () => {
+		badLoads += 1;
+		if (badLoads === 1) throw new Error("boom");
+		return okComp;
+	});
+	const badEl = BadScreen({}) as { type: { _init: (p: unknown) => unknown; _payload: unknown } };
+	try {
+		badEl.type._init(badEl.type._payload);
+	} catch (thrown) {
+		if (thrown && typeof (thrown as PromiseLike<unknown>).then === "function") {
+			try {
+				await thrown;
+			} catch {}
+		}
+	}
+	try {
+		badEl.type._init(badEl.type._payload);
+	} catch {}
+	const badGenBefore = resetBad.generation?.();
+	resetBad();
+	const badGenAfter = resetBad.generation?.();
 
 	return {
 		failedState,
@@ -703,6 +746,11 @@ export function check() {
 		afterResetKey,
 		afterUnmountFailed,
 		afterUnmountHealthy,
+		okLoads,
+		okGenBefore,
+		okGenAfter,
+		badGenBefore,
+		badGenAfter,
 	};
 }
 `,
@@ -719,7 +767,7 @@ export function check() {
 			logLevel: "error",
 		});
 		const mod = (await import(pathToFileURL(outFile).href)) as {
-			check?: () => {
+			check?: () => Promise<{
 				failedState: { failed?: boolean };
 				html: string;
 				afterSame: string[];
@@ -727,9 +775,14 @@ export function check() {
 				afterResetKey: string[];
 				afterUnmountFailed: string[];
 				afterUnmountHealthy: string[];
-			};
+				okLoads: number;
+				okGenBefore: number;
+				okGenAfter: number;
+				badGenBefore: number;
+				badGenAfter: number;
+			}>;
 			default?: {
-				check?: () => {
+				check?: () => Promise<{
 					failedState: { failed?: boolean };
 					html: string;
 					afterSame: string[];
@@ -737,12 +790,17 @@ export function check() {
 					afterResetKey: string[];
 					afterUnmountFailed: string[];
 					afterUnmountHealthy: string[];
-				};
+					okLoads: number;
+					okGenBefore: number;
+					okGenAfter: number;
+					badGenBefore: number;
+					badGenAfter: number;
+				}>;
 			};
 		};
 		const check = mod.check ?? mod.default?.check;
 		assert.ok(check);
-		const res = check();
+		const res = await check();
 		assert.equal(res.failedState.failed, true);
 		assert.match(res.html, /class="note" role="alert"/);
 		assert.match(res.html, /This card couldn&#x27;t load\./);
@@ -754,10 +812,15 @@ export function check() {
 			"TimelineCardBoundary must never render a blocking Modal",
 		);
 		assert.deepEqual(res.afterSame, []);
-		assert.deepEqual(res.afterRetryGen, ['setState:{"failed":false}']);
-		assert.deepEqual(res.afterResetKey, ["reset", 'setState:{"failed":false}']);
-		assert.deepEqual(res.afterUnmountFailed, ["reset"]);
+		assert.deepEqual(res.afterRetryGen, ["clear", 'setState:{"failed":false}']);
+		assert.deepEqual(res.afterResetKey, ["reset", "clear", 'setState:{"failed":false}']);
+		assert.deepEqual(res.afterUnmountFailed, ["reset", "clear"]);
 		assert.deepEqual(res.afterUnmountHealthy, []);
+		assert.equal(res.okLoads, 1);
+		assert.equal(res.okGenBefore, 0);
+		assert.equal(res.okGenAfter, 0);
+		assert.equal(res.badGenBefore, 0);
+		assert.equal(res.badGenAfter, 1);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

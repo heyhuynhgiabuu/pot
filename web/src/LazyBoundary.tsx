@@ -5,23 +5,44 @@ import { tr } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
 
+/** Reset callback returned by `lazyScreen`, optionally exposing a monotonic reset generation. */
+export type LazyReset = (() => void) & { generation?: () => number };
+
 /** Wrap `React.lazy` with an explicit `reset()` so a failed chunk load hits the error boundary cleanly and can be retried after Close. */
 export function lazyScreen<P extends object>(
 	load: () => Promise<ComponentType<P>>,
-): [ComponentType<P>, () => void] {
-	let used = false;
+): [ComponentType<P>, LazyReset] {
+	let failed = false;
+	let gen = 0;
 	const make = () =>
 		lazy(() => {
-			used = true;
-			return load().then((defaultExport) => ({ default: defaultExport }));
+			let pending: Promise<ComponentType<P>>;
+			try {
+				pending = load();
+			} catch (error) {
+				failed = true;
+				throw error;
+			}
+			return pending.then(
+				(defaultExport) => {
+					failed = false;
+					return { default: defaultExport };
+				},
+				(error) => {
+					failed = true;
+					throw error;
+				},
+			);
 		});
 	let current = make();
 	const render = (props: P) => createElement(current, props);
-	const reset = () => {
-		if (!used) return;
-		used = false;
+	const reset: LazyReset = () => {
+		if (!failed) return;
+		failed = false;
+		gen += 1;
 		current = make();
 	};
+	reset.generation = () => gen;
 	return [render, reset];
 }
 
@@ -30,7 +51,7 @@ type Props = {
 	active: boolean;
 	onClose: () => void;
 	/** Drops a failed lazy import, so the next open retries even when the screen was left without Close (Back, hash change). */
-	onReset?: () => void;
+	onReset?: LazyReset;
 	onReload?: () => void;
 	children: ReactNode;
 };
@@ -42,6 +63,7 @@ type State = {
 
 export class LazyBoundary extends Component<Props, State> {
 	override state: State = { error: undefined, prevActive: this.props.active };
+	private mountGen = this.props.onReset?.generation?.();
 
 	static getDerivedStateFromError(error: Error): Partial<State> {
 		return { error };
@@ -56,8 +78,15 @@ export class LazyBoundary extends Component<Props, State> {
 	}
 
 	override componentDidMount(): void {
-		if (this.state.error && this.props.active) {
-			this.props.onReset?.();
+		const currentGen = this.props.onReset?.generation?.();
+		if (
+			this.state.error &&
+			this.props.active &&
+			this.mountGen !== undefined &&
+			currentGen !== undefined &&
+			currentGen !== this.mountGen
+		) {
+			this.mountGen = currentGen;
 			this.setState({ error: undefined });
 		}
 	}
