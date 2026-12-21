@@ -126,9 +126,16 @@ type RecordedExchange = {
 async function startAuthProxy(
 	targetPort: number,
 	cookie: string,
-): Promise<{ port: number; exchanges: RecordedExchange[]; close: () => Promise<void> }> {
+): Promise<{
+	port: number;
+	requests: { method: string; url: string }[];
+	exchanges: RecordedExchange[];
+	close: () => Promise<void>;
+}> {
+	const requests: { method: string; url: string }[] = [];
 	const exchanges: RecordedExchange[] = [];
 	const proxy = http.createServer((req, res) => {
+		requests.push({ method: req.method ?? "", url: req.url ?? "" });
 		const headers: Record<string, string> = {};
 		for (const [k, v] of Object.entries(req.headers)) {
 			if (typeof v === "string") headers[k] = v;
@@ -163,6 +170,7 @@ async function startAuthProxy(
 	if (!addr || typeof addr === "string") throw new Error("proxy bind failed");
 	return {
 		port: addr.port,
+		requests,
 		exchanges,
 		close: () => new Promise<void>((resolve) => proxy.close(() => resolve())),
 	};
@@ -227,7 +235,7 @@ test("LibraryWidgetModal (browser E2E): opaque-origin sandbox iframe, Source vie
 		assert.equal(widgetReq.csp, WIDGET_CSP);
 		assert.equal(widgetReq.xfo, "SAMEORIGIN");
 		assert.equal(
-			proxy.exchanges.some((ex) => ex.url === "/api/bots"),
+			proxy.requests.some((req) => req.url === "/api/bots"),
 			false,
 			"sandboxed widget fetch('/api/bots') must be blocked by connect-src 'none'",
 		);

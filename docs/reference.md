@@ -494,21 +494,22 @@ SIGINT/SIGTERM end every stream, close the harness and VMs, and exit 0.
     5 MiB are inline. Every response carries `Content-Security-Policy: default-src 'none'; sandbox`, nosniff, CORP
     same-origin, `Cache-Control: no-store`, a `Content-Disposition` (RFC 5987 `filename*` for a non-ASCII name) and an
     `ETag` from size + mtime (`If-None-Match` → 304)
-  - `PUT /api/bots/:slug/library/file?path=<relative path> {content, force?}` → `{ok, path, size, etag}` — save an
+  - `PUT /api/bots/:slug/library/file?path=<relative path> {content, force?}` → `{ok, path, size, mtime, etag}` — save an
     existing UTF-8 Markdown file (`.md`/`.markdown`, capped at 512 KiB, NUL rejected with 400, opened `O_NOFOLLOW` with
     parent containment checks). Requires a strong `If-Match` matching the current `ETag` (400 if missing, 409 on stale,
     `*`, or weak `W/`; `force: true` overwrites). JSON body limit is 3 MiB; same cookie/Origin/JSON CSRF rules apply
   - `GET /api/bots/:slug/library/widget?path=<relative path>` (also HEAD) — serve an `.html`/`.htm` workspace file
     (capped at 1 MiB, UTF-8 text sniffed, `Sec-Fetch-Site: cross-site` → 403, path/extension validated before open) as
-    `text/html; charset=utf-8` `inline` with strict opaque-origin `WIDGET_CSP` (`sandbox allow-scripts; frame-ancestors 'self'`,
-    no `allow-same-origin`/`connect-src`/`postMessage`), `X-Frame-Options: SAMEORIGIN`, `nosniff`, `CORP: same-origin`,
+    `text/html; charset=utf-8` `inline` with strict opaque-origin `WIDGET_CSP` (`connect-src 'none'`,
+    `sandbox allow-scripts`, `frame-ancestors 'self'`, no `allow-same-origin`; parent registers no `window` `message`
+    listener), `X-Frame-Options: SAMEORIGIN`, `nosniff`, `CORP: same-origin`,
     `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Permissions-Policy`, and `ETag`/`304`. Authenticated
     `GET /` uses `APP_CSP` (identical to `HTML_CSP` except adding `frame-src 'self'`); `/signin`, 401/429 pages,
     `/offline.html`, `/import`, and OAuth callbacks keep `HTML_CSP` unchanged. `/library/file` continues to serve `.html`/`.htm`
     as `application/octet-stream` attachments
-  - `GET /api/search?q=<query>&scope=<all|bot:slug|room:id>&limit=<1..50>` → `{results}` — full-text Vietnamese-folded search across 1:1
-    bot chats and group chats (skips empty/quiet/`error`/`aborted` assistant entries and internal room worker logs;
-    indexes `toolUse` assistant messages only when they contain commentary text)
+  - `GET /api/search?q=<query>&scope=<all|bot:slug|room:id>&limit=<1..50>` → `{query, results, indexing?}` — full-text
+    Vietnamese-folded search across 1:1 bot chats and group chats (skips empty/quiet/`error`/`aborted`/`toolUse`
+    assistant entries and internal room worker logs)
   - `PUT /api/bots/:slug/hosts {hosts: string[] | null}` → `{bot}`: set the bot's own allowlist (`[]` = no egress, `null` =
     inherit); 400 for junk entries, 409 while the bot is busy; same Origin/JSON rules as every mutation
   - `DELETE /api/bots/:slug` → `{ok, trash}` (`trash` = the folder the files were moved to, `null` if none): 404 unknown,

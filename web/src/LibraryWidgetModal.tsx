@@ -64,10 +64,13 @@ export function LibraryWidgetModal(props: {
 				const rawLength = res.headers.get("content-length");
 				const declaredLength = rawLength === null ? Number.NaN : Number(rawLength);
 				if (Number.isFinite(declaredLength) && declaredLength > LIBRARY_WIDGET_MAX_BYTES) {
-					setSourceState({
-						status: "error",
-						message: tr("This HTML file is too large to preview here."),
-					});
+					void res.body?.cancel();
+					if (!controller.signal.aborted) {
+						setSourceState({
+							status: "error",
+							message: tr("This HTML file is too large to preview here."),
+						});
+					}
 					return;
 				}
 				const text = await res.text();

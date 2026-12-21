@@ -164,9 +164,8 @@ test("indexes bot and room messages with Vietnamese folding, skips non-answers, 
 		assert.equal((await bot.search.search({ query: "Da dung" })).results.length, 0);
 		assert.equal((await bot.search.search({ query: "tool-hidden" })).results.length, 0);
 		assert.equal((await bot.search.search({ query: "tool-commentary-hidden" })).results.length, 0);
-		const commentary = await bot.search.search({ query: "du lieu trung gian" });
-		assert.equal(commentary.results.length, 1);
-		assert.equal(commentary.results[0]?.target, "alpha");
+		// toolUse commentary stays unindexed until closed turns expose commentary jump anchors.
+		assert.equal((await bot.search.search({ query: "du lieu trung gian" })).results.length, 0);
 
 		// FTS5 operator punctuation is quoted as literal text and never crashes.
 		const special = await bot.search.search({ query: '"da lat" (ca-phe)*:' });

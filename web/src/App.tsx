@@ -934,6 +934,13 @@ export function App() {
 		setWarnNotice(tr("That message is further back — scroll up to load older messages."));
 		focusChatHeadingIfLost();
 	}, [setWarnNotice]);
+	const notifyRoomEntryNotice = useCallback(
+		(message: string) => {
+			setWarnNotice(message);
+			focusChatHeadingIfLost();
+		},
+		[setWarnNotice],
+	);
 	const settleEntry = useCallback((nonce: number) => {
 		setOpenEntry((current) => settleOpenEntry(current, nonce));
 	}, []);
@@ -1574,7 +1581,7 @@ export function App() {
 										openCard={openCard?.room === currentRoom.id ? openCard : undefined}
 										openEntry={openRoomEntry?.room === currentRoom.id ? openRoomEntry : undefined}
 										onEntrySettled={settleRoomEntry}
-										onEntryNotice={setWarnNotice}
+										onEntryNotice={notifyRoomEntryNotice}
 										onHiddenDone={markHiddenDone}
 										onHiddenError={markHiddenError}
 										onClearHiddenStatus={clearHiddenStatus}

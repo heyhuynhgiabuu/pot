@@ -252,7 +252,11 @@ function toBotDoc(
 	if (AssistantEntry.is(entry)) {
 		const message = entry.model?.[0];
 		if (message?.role !== "assistant") return undefined;
-		if (message.stopReason === "error" || message.stopReason === "aborted") {
+		if (
+			message.stopReason === "error" ||
+			message.stopReason === "aborted" ||
+			message.stopReason === "toolUse"
+		) {
 			return undefined;
 		}
 		const text = messageText(message);
