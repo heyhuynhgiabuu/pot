@@ -136,12 +136,22 @@ export const OAUTH_CALLBACK_FILES: ReadonlyMap<string, StaticFile> = new Map(
 	]),
 );
 
+/** Standalone script and stylesheet served WITHOUT the session cookie on the 401 sign-in pages (never in `UI_FILES`). */
+export const SIGNIN_FILES: ReadonlyMap<string, StaticFile> = new Map([
+	["/signin.js", { file: "signin.js", type: "text/javascript; charset=utf-8", html: false }],
+	["/signin.css", { file: "signin.css", type: "text/css; charset=utf-8", html: false }],
+]);
+
 export function isOAuthCallbackPath(pathname: string): boolean {
 	return OAUTH_CALLBACK_FILES.has(pathname);
 }
 
 export function isPwaPath(pathname: string): boolean {
 	return PWA_FILES.has(pathname);
+}
+
+export function isSigninStaticPath(pathname: string): boolean {
+	return SIGNIN_FILES.has(pathname);
 }
 
 export function isStaticPath(pathname: string): boolean {

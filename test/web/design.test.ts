@@ -2470,7 +2470,13 @@ test("brand: the product name is Pot in the sidebar wordmark, the signed-out scr
 	assert.match(SIGN_IN_REQUIRED_HTML, /<h1>Pot<\/h1>/);
 	assert.match(SIGN_IN_FAILED_HTML, /<title>Pot — sign in<\/title>/);
 	assert.match(SIGN_IN_FAILED_HTML, /<h1>Pot<\/h1>/);
-	assert.doesNotMatch(SIGN_IN_FAILED_HTML, /<script|\sstyle=/i);
+	assert.match(SIGN_IN_FAILED_HTML, /<link rel="stylesheet" href="\/signin\.css">/);
+	assert.match(SIGN_IN_FAILED_HTML, /<script src="\/signin\.js" defer><\/script>/);
+	const failedWithoutSigninScript = SIGN_IN_FAILED_HTML.replace(
+		'<script src="/signin.js" defer></script>',
+		"",
+	);
+	assert.doesNotMatch(failedWithoutSigninScript, /<script|\sstyle=|\son[a-z]+\s*=/i);
 	assert.match(SIGNED_IN_HTML, /<title>Pot<\/title>/);
 	assert.doesNotMatch(SIGN_IN_REQUIRED_HTML + SIGN_IN_FAILED_HTML + SIGNED_IN_HTML, /Stoa|pi-bot/);
 	const index = readFileSync(path.join(root, "web/index.html"), "utf8");

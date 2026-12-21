@@ -750,8 +750,8 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Signs out this browser and every other phone or computer.":
 		"Đăng xuất khỏi trình duyệt này cùng mọi điện thoại và máy tính khác.",
 	"Sign out on every device?": "Đăng xuất trên mọi thiết bị?",
-	"This browser and every other phone or computer are signed out. To get back in, run pot login on the computer that runs Pot to get a new sign-in link.":
-		"Trình duyệt này cùng mọi điện thoại và máy tính khác sẽ bị đăng xuất. Để đăng nhập lại, hãy chạy pot login trên máy chạy Pot để lấy liên kết đăng nhập mới.",
+	"This browser and every other phone or computer are signed out. Saved passkeys stay registered so you can sign back in with a passkey, or run pot login on the computer that runs Pot for a new link.":
+		"Trình duyệt này cùng mọi điện thoại và máy tính khác sẽ bị đăng xuất. Khóa đăng nhập (passkey) đã lưu vẫn được giữ nguyên để bạn đăng nhập lại, hoặc chạy pot login trên máy chạy Pot để lấy liên kết mới.",
 	"Could not sign out everywhere. Try again.":
 		"Không thể đăng xuất khỏi mọi thiết bị. Hãy thử lại.",
 	"Signed-in devices": "Thiết bị đang đăng nhập",
@@ -1690,4 +1690,26 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Could not create a sign-in code. Try again.": "Không tạo được mã đăng nhập. Hãy thử lại.",
 	"Could not copy. Try again.": "Không sao chép được. Hãy thử lại.",
 	"Copied sign-in link": "Đã sao chép liên kết đăng nhập",
+	"Sign in with passkey": "Đăng nhập bằng passkey",
+	"No passkey is registered for this address yet. Sign in with a token first, then add one in Settings.":
+		"Địa chỉ này chưa có passkey nào. Hãy đăng nhập bằng mã trước rồi thêm passkey trong Cài đặt.",
+	"Open Pot over HTTPS or localhost (not 127.0.0.1) to use a passkey.":
+		"Hãy mở Pot qua HTTPS hoặc địa chỉ máy cục bộ (không dùng 127.0.0.1) để dùng passkey.",
+	"Passkey sign-in failed. Try again or paste a sign-in token.":
+		"Đăng nhập bằng passkey không thành công. Hãy thử lại hoặc dán mã đăng nhập.",
+	Passkeys: "Passkey",
+	"Add passkey": "Thêm passkey",
+	"Open Pot over HTTPS or localhost (not 127.0.0.1) to add a passkey.":
+		"Hãy mở Pot qua HTTPS hoặc địa chỉ máy cục bộ (không dùng 127.0.0.1) để thêm passkey.",
+	"That passkey is already saved.": "Passkey này đã được lưu rồi.",
+	"You can save up to 16 passkeys. Remove one first.":
+		"Bạn chỉ lưu được tối đa 16 passkey. Hãy xóa bớt một cái trước.",
+	"Could not add a passkey. Try again.": "Không thêm được passkey. Hãy thử lại.",
+	"Could not load passkeys.": "Không tải được danh sách passkey.",
+	"Could not remove that passkey. Try again.": "Không xóa được passkey đó. Hãy thử lại.",
+	"No passkeys saved yet. Sign in with Face ID, Touch ID, or your phone.":
+		"Chưa lưu passkey nào. Thêm để đăng nhập nhanh bằng Face ID, Touch ID hoặc điện thoại.",
+	"Last used: {when}": "Dùng gần nhất: {when}",
+	"Added: {when}": "Đã thêm: {when}",
+	"Remove passkey {name}": "Xóa passkey {name}",
 };

@@ -1,4 +1,4 @@
-// Small static pages the server writes itself (no JavaScript, no inline style: they fit the strict CSP).
+// Small static pages the server writes itself (strict CSP: external `/signin.js` + `/signin.css` only, no inline code/style).
 // The React UI itself is `web/` → `dist/ui/` (served by static.ts).
 
 /**
@@ -12,16 +12,22 @@ export const HTML_CSP =
 /** `GET /` without a valid session cookie (status 401). */
 export const SIGN_IN_REQUIRED_HTML = `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/png" href="/icon-192.png"><title>Pot — sign in</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/png" href="/icon-192.png"><link rel="stylesheet" href="/signin.css"><script src="/signin.js" defer></script><title>Pot — sign in</title></head>
 <body>
+<main class="signin-card">
 <h1>Pot</h1>
 <p>You are not signed in. Open the one-time sign-in link printed by the server, or run
 <code>pot login</code> on this computer for a fresh link without restarting (each link works once and for 10 minutes).</p>
+<div id="passkey-box" class="passkey-box" hidden>
+<button type="button" id="passkey-btn" class="passkey-btn">Sign in with passkey</button>
+<p id="passkey-status" class="passkey-status" role="alert"></p>
+</div>
 <p>No link at hand, or this is an installed app with its own cookie store? Paste the token below:</p>
 <form method="post" action="/signin">
 <input name="token" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Sign-in token">
 <button type="submit">Sign in</button>
 </form>
+</main>
 </body>
 </html>
 `;
@@ -29,16 +35,22 @@ export const SIGN_IN_REQUIRED_HTML = `<!doctype html>
 /** `GET`/`POST /signin` with an invalid, expired, or already-used token (status 401). */
 export const SIGN_IN_FAILED_HTML = `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/png" href="/icon-192.png"><title>Pot — sign in</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/png" href="/icon-192.png"><link rel="stylesheet" href="/signin.css"><script src="/signin.js" defer></script><title>Pot — sign in</title></head>
 <body>
+<main class="signin-card">
 <h1>Pot</h1>
 <p>That sign-in link has expired, was already used, or is not valid. Run <code>pot login</code> on this computer
 for a fresh one-time sign-in link without restarting (each link works once and for 10 minutes).</p>
+<div id="passkey-box" class="passkey-box" hidden>
+<button type="button" id="passkey-btn" class="passkey-btn">Sign in with passkey</button>
+<p id="passkey-status" class="passkey-status" role="alert"></p>
+</div>
 <p>Have a fresh token? Paste it below:</p>
 <form method="post" action="/signin">
 <input name="token" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Sign-in token">
 <button type="submit">Sign in</button>
 </form>
+</main>
 </body>
 </html>
 `;

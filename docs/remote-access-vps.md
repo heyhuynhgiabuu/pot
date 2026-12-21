@@ -152,6 +152,8 @@ On Oracle Cloud Linux instances, traffic must be allowed in **both** places:
 
 4. **Sign in other devices without Tailscale:** open Pot on any signed-in device, go to **Settings › General › Account › Sign in another device**, and click **Show QR code** (or **Copy token** for an installed iPhone Home Screen PWA, whose cookie store is separate from Safari). Re-add the iPhone Home Screen PWA on `https://pot.example.com` so Web Push binds to the new origin.
 
+5. **Add a passkey on `https://pot.example.com`:** once signed in on your new HTTPS domain, go to **Settings › General › Account › Passkeys** and click **Add passkey**. Passkeys omit any platform-only restriction, so you can register your iPhone / Touch ID and later sign in from a company Chrome browser via cross-device QR (no personal iCloud account required on the company Mac). Passkeys are bound per domain (a passkey created on `localhost` will not sign in on `https://pot.example.com`).
+
 ---
 
 ## 5. Known Limits & Maintenance

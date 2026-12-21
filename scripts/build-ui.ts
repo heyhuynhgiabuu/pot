@@ -112,6 +112,8 @@ export async function buildUi(
 	return {
 		files: [
 			"appearance.js",
+			"signin.js",
+			"signin.css",
 			"app.js",
 			"app.js.map",
 			...manifest.chunks,
@@ -191,6 +193,21 @@ function uiBuilds(
 			minify: !dev,
 			target: "es2022",
 			format: "iife",
+		},
+		{
+			entryPoints: [path.join(web, "src", "signin.ts")],
+			outfile: path.join(outDir, "signin.js"),
+			bundle: true,
+			minify: !dev,
+			target: "es2022",
+			format: "iife",
+		},
+		{
+			entryPoints: [path.join(web, "signin.css")],
+			outfile: path.join(outDir, "signin.css"),
+			bundle: true,
+			minify: !dev,
+			logLevel: dev ? "info" : "warning",
 		},
 		{
 			entryPoints: [path.join(web, "app.css")],

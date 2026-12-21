@@ -155,6 +155,8 @@ import {
 	SIGN_IN_REQUIRED_HTML,
 	SIGNED_IN_HTML,
 } from "./page.ts";
+import { createPasskeyService } from "./passkey.ts";
+import { PasskeyStore } from "./passkey-store.ts";
 import {
 	addPermissionRuleApi,
 	permissionsApi,
@@ -205,10 +207,12 @@ import {
 	isImportPath,
 	isOAuthCallbackPath,
 	isPwaPath,
+	isSigninStaticPath,
 	isStaticPath,
 	loadChunkFiles,
 	OAUTH_CALLBACK_FILES,
 	PWA_FILES,
+	SIGNIN_FILES,
 	serveStatic,
 	UI_FILES,
 } from "./static.ts";
@@ -277,6 +281,8 @@ export type WebServerOptions = {
 		globalBurst?: number;
 		globalPerMinute?: number;
 	};
+	/** Optional WebAuthn passkey store override (default `<stateDir>/passkeys.json`). */
+	passkeyStore?: PasskeyStore;
 	/** SSE heartbeat comment interval; default 15 s. */
 	heartbeatMs?: number;
 	/** Cap of concurrent SSE streams; default 64. */
@@ -435,6 +441,16 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 	const oauthApi = createConnectorOAuthApi(bot, auth);
 	const googleApi = createGoogleClientApi(bot);
 	const secureAccessApi = createSecureAccessApi(secureAccess, auth);
+	const passkeys = createPasskeyService({
+		auth,
+		store: options.passkeyStore ?? new PasskeyStore(bot.stateDir, log),
+		boundPort: address.port,
+		...(options.externalUrl !== undefined ? { externalUrl: options.externalUrl } : {}),
+		...(secureAccess !== undefined ? { secureAccess } : {}),
+		now: () => bot.now(),
+		log,
+	});
+	const offRevokeAll = auth.onRevokeAll(() => passkeys.clearChallenges());
 
 	/** The exact names we answer to (no wildcard); the Tailscale name is asked for, never stored, so it follows the last read
 	 * (`has` is false in every held state but `on`). */
@@ -477,6 +493,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 					);
 				}
 				if (!auth.revokeSessionById(id)) throw new HttpError(404, "session not found");
+				passkeys.clearChallengesForSession(id);
 				if (id === currentId) {
 					const secure = secureCookie(req, hostnameOf(req.headers.host ?? "") ?? "");
 					sendJson(
@@ -489,6 +506,47 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 					sendJson(res, 200, { ok: true, signedOut: false });
 				}
 				return Promise.resolve(undefined);
+			},
+		},
+		{
+			method: "GET",
+			pattern: /^\/api\/passkeys$/,
+			handler: ({ req }) => Promise.resolve({ status: 200, json: passkeys.list(req) }),
+		},
+		{
+			method: "POST",
+			pattern: /^\/api\/passkeys\/register\/options$/,
+			body: true,
+			bodyLimit: 4096,
+			handler: ({ req, body }) => {
+				onlyFields(body, []);
+				const sessionId = auth.sessionIdOf(cookieValue(req.headers.cookie, SESSION_COOKIE));
+				if (!sessionId) throw new HttpError(401, "not signed in");
+				return Promise.resolve({ status: 200, json: passkeys.beginRegistration(req, sessionId) });
+			},
+		},
+		{
+			method: "POST",
+			pattern: /^\/api\/passkeys\/register\/verify$/,
+			body: true,
+			bodyLimit: 64 * 1024,
+			handler: ({ req, body }) => {
+				const sessionId = auth.sessionIdOf(cookieValue(req.headers.cookie, SESSION_COOKIE));
+				if (!sessionId) throw new HttpError(401, "not signed in");
+				return Promise.resolve({
+					status: 201,
+					json: { passkey: passkeys.verifyRegistration(req, sessionId, body) },
+				});
+			},
+		},
+		{
+			method: "DELETE",
+			pattern: /^\/api\/passkeys\/([0-9a-f]{64})$/,
+			handler: ({ params }) => {
+				if (!passkeys.remove(params[0] as string)) {
+					throw new HttpError(404, "passkey not found");
+				}
+				return Promise.resolve({ status: 200, json: { ok: true } });
 			},
 		},
 		{
@@ -1624,6 +1682,10 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			await serveStatic(req, res, pathname, uiDir, PWA_FILES);
 			return;
 		}
+		if (isSigninStaticPath(pathname)) {
+			await serveStatic(req, res, pathname, uiDir, SIGNIN_FILES);
+			return;
+		}
 		if (isStaticPath(pathname) || pathname.startsWith("/chunks/")) {
 			// The UI is for the signed-in owner only. `/` explains how to sign in; the assets just answer 401.
 			const verified = auth.verifyAndRefreshSession(
@@ -1664,12 +1726,44 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			checkOrigin(req);
 			requireJson(req);
 			await readJsonObject(req);
-			auth.revokeSession(cookieValue(req.headers.cookie, SESSION_COOKIE));
+			const logoutCookie = cookieValue(req.headers.cookie, SESSION_COOKIE);
+			const logoutSessionId = auth.sessionIdOf(logoutCookie);
+			auth.revokeSession(logoutCookie);
+			if (logoutSessionId) passkeys.clearChallengesForSession(logoutSessionId);
 			sendJson(
 				res,
 				200,
 				{ ok: true },
 				{ "Set-Cookie": clearSessionCookieHeader({ secure: secureCookie(req, hostname) }) },
+			);
+			return;
+		}
+		if (pathname === "/api/auth/passkey/options" || pathname === "/api/auth/passkey/verify") {
+			// Before the `/api/` auth gate (and outside `routes[]`): these are the unauthenticated passkey sign-in endpoints.
+			if (method !== "POST") throw new HttpError(405, "method not allowed", { Allow: "POST" });
+			const retryAfter = authLimiter.take(
+				clientIp(req, { trustProxy: options.trustProxy === true, requireLoopbackPeer: true }),
+			);
+			if (retryAfter !== undefined) {
+				throw new HttpError(429, "too many sign-in attempts; wait a minute and try again", {
+					"Retry-After": String(retryAfter),
+				});
+			}
+			checkOrigin(req);
+			requireJson(req);
+			if (pathname === "/api/auth/passkey/options") {
+				const body = await readJsonObject(req, 4096);
+				onlyFields(body, []);
+				sendJson(res, 200, passkeys.beginAuthentication(req));
+				return;
+			}
+			const body = await readJsonObject(req, 16 * 1024);
+			const session = passkeys.verifyAuthentication(req, body);
+			sendJson(
+				res,
+				200,
+				{ ok: true },
+				{ "Set-Cookie": sessionCookieHeader(session, { secure: secureCookie(req, hostname) }) },
 			);
 			return;
 		}
@@ -1814,6 +1908,8 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		...(secureAccess ? { secureAccess } : {}),
 		close: () => {
 			closing ??= (async () => {
+				offRevokeAll();
+				passkeys.clearChallenges();
 				const closed = new Promise<void>((resolve) => server.close(() => resolve()));
 				for (const bridge of activeLiveVoice) bridge.close("shutdown");
 				activeLiveVoice.clear();

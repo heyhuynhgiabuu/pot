@@ -9,7 +9,7 @@ export const RATE_PER_MINUTE = 30;
 /** Install-wide cap behind the public listener's per-IP buckets: burst of 200, 600 requests/min thereafter. */
 export const GLOBAL_RATE_BURST = 200;
 export const GLOBAL_RATE_PER_MINUTE = 600;
-/** Per-client-IP token bucket for `/signin`: burst of 10, 15 attempts/min thereafter. */
+/** Per-client-IP token bucket for `/signin` and passkey auth endpoints: burst of 10, 15 attempts/min thereafter. */
 export const AUTH_RATE_BURST = 10;
 export const AUTH_RATE_PER_MINUTE = 15;
 /** Install-wide cap behind auth per-IP buckets: burst of 100, 300 attempts/min thereafter. */

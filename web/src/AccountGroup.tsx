@@ -3,15 +3,17 @@
 // without signing out the desktop. The confirm follows DeleteBot.tsx: Modal, focus on Cancel, Esc cancels.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Alert } from "./Alert.tsx";
-import { ApiError, api, type SessionInfo, UnauthorizedError } from "./api.ts";
+import { ApiError, api, type PasskeyInfo, type SessionInfo, UnauthorizedError } from "./api.ts";
 import { tr } from "./i18n.ts";
 import { Modal } from "./Modal.tsx";
+import { isPasskeyCreateSupported, registerPasskey } from "./passkey-register.ts";
 import { fullDate, whenWords } from "./permission-words.ts";
 import { SettingGroup, SettingRow } from "./SettingRows.tsx";
 import { buildQrSvg, type QrSvgData, safeHandoffUrl } from "./secure-access.ts";
 
 const HANDOFF_AUTO_HIDE_MS = 120_000;
 const COPY_FEEDBACK_MS = 2_000;
+const MAX_PASSKEYS = 16;
 
 function deviceLabel(raw: string): string {
 	switch (raw) {
@@ -97,6 +99,7 @@ export function AccountGroup({
 			</SettingRow>
 			<p className="hint">{tr("Signs out this browser and every other phone or computer.")}</p>
 			{onUnauthorized !== undefined ? <SignedInDevices onUnauthorized={onUnauthorized} /> : null}
+			{onUnauthorized !== undefined ? <PasskeysSection onUnauthorized={onUnauthorized} /> : null}
 			{onUnauthorized !== undefined && externalUrl ? (
 				<ExternalDeviceSignIn externalUrl={externalUrl} onUnauthorized={onUnauthorized} />
 			) : null}
@@ -235,6 +238,194 @@ function SignedInDevices({ onUnauthorized }: { onUnauthorized: () => void }) {
 											{tr("Sign out")}
 										</button>
 									)}
+								</div>
+							</li>
+						);
+					})}
+				</ul>
+			) : null}
+		</div>
+	);
+}
+
+function PasskeysSection({ onUnauthorized }: { onUnauthorized: () => void }) {
+	const [passkeys, setPasskeys] = useState<PasskeyInfo[] | undefined>();
+	const [supported, setSupported] = useState(false);
+	const [browserSupported, setBrowserSupported] = useState(false);
+	const [loadError, setLoadError] = useState(false);
+	const [actionError, setActionError] = useState<string | undefined>();
+	const [adding, setAdding] = useState(false);
+	const [removingId, setRemovingId] = useState<string | undefined>();
+	const [reloadToken, setReloadToken] = useState(0);
+	const unauthorizedRef = useRef(onUnauthorized);
+	unauthorizedRef.current = onUnauthorized;
+	const mountedRef = useRef(true);
+	const addingRef = useRef(false);
+	const removingRef = useRef(false);
+	const idPrefix = useId();
+
+	useEffect(() => {
+		mountedRef.current = true;
+		setBrowserSupported(isPasskeyCreateSupported());
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+
+	useEffect(() => {
+		let active = true;
+		setLoadError(false);
+		void reloadToken;
+		void api.listPasskeys().then(
+			(data) => {
+				if (!active) return;
+				setPasskeys(data.passkeys);
+				setSupported(data.supported);
+			},
+			(error) => {
+				if (!active) return;
+				if (error instanceof UnauthorizedError) {
+					unauthorizedRef.current();
+					return;
+				}
+				setLoadError(true);
+			},
+		);
+		return () => {
+			active = false;
+		};
+	}, [reloadToken]);
+
+	const add = (): void => {
+		if (addingRef.current || removingRef.current) return;
+		addingRef.current = true;
+		setAdding(true);
+		setActionError(undefined);
+		void registerPasskey().then((result) => {
+			addingRef.current = false;
+			if (!mountedRef.current) return;
+			setAdding(false);
+			if (result.ok) {
+				setPasskeys((prev) => [result.passkey, ...(prev ?? [])]);
+				return;
+			}
+			switch (result.code) {
+				case "unauthorized":
+					unauthorizedRef.current();
+					break;
+				case "duplicate":
+					setActionError(tr("That passkey is already saved."));
+					break;
+				case "limit":
+					setActionError(tr("You can save up to 16 passkeys. Remove one first."));
+					break;
+				case "unsupported":
+					setActionError(tr("Open Pot over HTTPS or localhost (not 127.0.0.1) to add a passkey."));
+					break;
+				case "cancelled":
+					break;
+				default:
+					setActionError(tr("Could not add a passkey. Try again."));
+					break;
+			}
+		});
+	};
+
+	const remove = (id: string): void => {
+		if (removingRef.current || addingRef.current) return;
+		removingRef.current = true;
+		setRemovingId(id);
+		setActionError(undefined);
+		void api.deletePasskey(id).then(
+			() => {
+				removingRef.current = false;
+				if (!mountedRef.current) return;
+				setRemovingId(undefined);
+				setPasskeys((prev) => prev?.filter((item) => item.id !== id));
+			},
+			(error) => {
+				removingRef.current = false;
+				if (error instanceof UnauthorizedError) {
+					unauthorizedRef.current();
+					return;
+				}
+				if (!mountedRef.current) return;
+				setRemovingId(undefined);
+				if (error instanceof ApiError && error.status === 404) {
+					setPasskeys((prev) => prev?.filter((item) => item.id !== id));
+					return;
+				}
+				setActionError(tr("Could not remove that passkey. Try again."));
+			},
+		);
+	};
+
+	const atLimit = passkeys !== undefined && passkeys.length >= MAX_PASSKEYS;
+	const now = Date.now();
+	return (
+		<div className="account-devices">
+			<SettingRow label={tr("Passkeys")}>
+				{passkeys !== undefined && supported && browserSupported && !atLimit ? (
+					<button
+						type="button"
+						className="ghost small"
+						aria-disabled={adding || removingId !== undefined || undefined}
+						aria-busy={adding}
+						onClick={add}
+					>
+						{adding ? tr("Adding…") : tr("Add passkey")}
+					</button>
+				) : null}
+			</SettingRow>
+			{passkeys !== undefined && !supported ? (
+				<p className="hint">
+					{tr("Open Pot over HTTPS or localhost (not 127.0.0.1) to add a passkey.")}
+				</p>
+			) : null}
+			{atLimit ? (
+				<p className="hint">{tr("You can save up to 16 passkeys. Remove one first.")}</p>
+			) : null}
+			{loadError ? (
+				<Alert
+					message={tr("Could not load passkeys.")}
+					action={{ label: tr("Retry"), onClick: () => setReloadToken((n) => n + 1) }}
+					live
+				/>
+			) : null}
+			{actionError ? <Alert message={actionError} live /> : null}
+			{passkeys === undefined && !loadError ? (
+				<p className="hint">{tr("Checking…")}</p>
+			) : passkeys && passkeys.length === 0 ? (
+				<p className="hint">
+					{tr("No passkeys saved yet. Sign in with Face ID, Touch ID, or your phone.")}
+				</p>
+			) : passkeys ? (
+				<ul className="account-device-list">
+					{passkeys.map((item, index) => {
+						const subId = `${idPrefix}-pk-${index}`;
+						const stamp = item.lastUsedAt ?? item.createdAt;
+						const stampText = item.lastUsedAt
+							? tr("Last used: {when}", { when: whenWords(stamp, now) })
+							: tr("Added: {when}", { when: whenWords(stamp, now) });
+						return (
+							<li key={item.id} className="account-device-row">
+								<div className="account-device-meta">
+									<span className="account-device-name">{item.label}</span>
+									<span id={subId} className="account-device-sub" title={fullDate(stamp)}>
+										{`${item.rpId} · ${stampText}`}
+									</span>
+								</div>
+								<div className="setting-control">
+									<button
+										type="button"
+										className="ghost small"
+										aria-label={tr("Remove passkey {name}", { name: item.label })}
+										aria-describedby={subId}
+										aria-disabled={removingId !== undefined || adding || undefined}
+										onClick={() => remove(item.id)}
+									>
+										{tr("Remove")}
+									</button>
 								</div>
 							</li>
 						);
@@ -549,7 +740,7 @@ export function SignOutEverywhereDialog(props: {
 			</div>
 			<p id="sign-out-all-text">
 				{tr(
-					"This browser and every other phone or computer are signed out. To get back in, run pot login on the computer that runs Pot to get a new sign-in link.",
+					"This browser and every other phone or computer are signed out. Saved passkeys stay registered so you can sign back in with a passkey, or run pot login on the computer that runs Pot for a new link.",
 				)}
 			</p>
 			{failed ? <Alert message={tr("Could not sign out everywhere. Try again.")} live /> : null}

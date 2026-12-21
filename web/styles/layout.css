@@ -77,6 +77,15 @@
 	letter-spacing: -0.01em;
 }
 
+.signed-out-passkey {
+	display: flex;
+}
+
+.signed-out-passkey button[aria-disabled="true"] {
+	opacity: 0.55;
+	cursor: default;
+}
+
 .signed-out-form {
 	display: flex;
 	flex-wrap: wrap;
