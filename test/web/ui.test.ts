@@ -644,3 +644,83 @@ export function check() {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("TimelineCardBoundary renders inline Retry/Reload without Modal when chunk fails and clears when resetKey changes", async () => {
+	const { pathToFileURL } = await import("node:url");
+	const root = path.resolve(".");
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-card-boundary-"));
+	try {
+		const entry = path.join(dir, "entry.tsx");
+		writeFileSync(
+			entry,
+			`
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TimelineCardBoundary } from ${JSON.stringify(path.join(root, "web/src/Chat.tsx"))};
+export function check() {
+	const failedState = TimelineCardBoundary.getDerivedStateFromError();
+	const instance = new TimelineCardBoundary({
+		resetKey: "pi",
+		onReset: () => {},
+		children: createElement("div", null, "ok"),
+	});
+	instance.state = { failed: true, prevKey: "pi" };
+	const html = renderToStaticMarkup(instance.render() as React.ReactElement);
+	const sameKey = TimelineCardBoundary.getDerivedStateFromProps(
+		{ resetKey: "pi", onReset: () => {}, children: null },
+		{ failed: true, prevKey: "pi" },
+	);
+	const clearedOnSlug = TimelineCardBoundary.getDerivedStateFromProps(
+		{ resetKey: "scout", onReset: () => {}, children: null },
+		{ failed: true, prevKey: "pi" },
+	);
+	return { failedState, html, sameKey, clearedOnSlug };
+}
+`,
+		);
+		const outFile = path.join(dir, "bundle.cjs");
+		await build({
+			entryPoints: [entry],
+			bundle: true,
+			platform: "node",
+			format: "cjs",
+			nodePaths: [path.join(root, "node_modules")],
+			outfile: outFile,
+			jsx: "automatic",
+			logLevel: "error",
+		});
+		const mod = (await import(pathToFileURL(outFile).href)) as {
+			check?: () => {
+				failedState: { failed?: boolean };
+				html: string;
+				sameKey: unknown;
+				clearedOnSlug: unknown;
+			};
+			default?: {
+				check?: () => {
+					failedState: { failed?: boolean };
+					html: string;
+					sameKey: unknown;
+					clearedOnSlug: unknown;
+				};
+			};
+		};
+		const check = mod.check ?? mod.default?.check;
+		assert.ok(check);
+		const res = check();
+		assert.equal(res.failedState.failed, true);
+		assert.match(res.html, /class="note" role="alert"/);
+		assert.match(res.html, /This card couldn&#x27;t load\./);
+		assert.match(res.html, />Retry</);
+		assert.match(res.html, />Reload page</);
+		assert.doesNotMatch(
+			res.html,
+			/<dialog\b/i,
+			"TimelineCardBoundary must never render a blocking Modal",
+		);
+		assert.equal(res.sameKey, null);
+		assert.deepEqual(res.clearedOnSlug, { failed: false, prevKey: "scout" });
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

@@ -53,7 +53,6 @@ import { LazyBoundary, lazyScreen } from "./LazyBoundary.tsx";
 import { filePreviewable, formatSize, libraryFileUrl } from "./library.ts";
 import { insertMention, mentionMatches, mentionQuery } from "./mentions.ts";
 import { composeWithQuote, replyPreview } from "./message-actions.ts";
-import { optimizeBrowserDeps } from "./optimize-image-browser.ts";
 import type { RoomMember } from "./rooms.ts";
 import { loadSendKey, shouldSend } from "./send-key.ts";
 import type { AttachmentDto } from "./state.ts";
@@ -507,6 +506,7 @@ export function Composer(
 		picks.current = picks.current.then(async () => {
 			// The queue must survive one pick's failure (it would otherwise skip every later pick).
 			const from = nextChip.current;
+			const { optimizeBrowserDeps } = await import("./optimize-image-browser.ts");
 			const result = await attachFiles(chipRow.current, files, from, {
 				image: optimizeBrowserDeps(),
 				fileOf: (bytes, original) =>

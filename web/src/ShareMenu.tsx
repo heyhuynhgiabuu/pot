@@ -10,9 +10,10 @@ import { BotMenuPortal } from "./BotMenu.tsx";
 import { restoreFocus } from "./dialog.ts";
 import { tr } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
+import { LazyBoundary, lazyScreen } from "./LazyBoundary.tsx";
 import { copyText } from "./MessageMenu.tsx";
-import { ShareDeleteDialog } from "./ShareDelete.tsx";
 import {
+	DELETE_TITLE,
 	DELETED_NOTICE,
 	MENU_LOADING,
 	SHARE_LABEL,
@@ -39,6 +40,9 @@ import type { ShareView } from "./TemplateDetails.tsx";
 
 const TemplateDialog = lazy(() =>
 	import("./TemplateDetails.tsx").then((m) => ({ default: m.TemplateDialog })),
+);
+const [ShareDeleteDialog, resetShareDelete] = lazyScreen(() =>
+	import("./ShareDelete.tsx").then((m) => m.ShareDeleteDialog),
 );
 
 /** What the menu's actions need from the chat around them. */
@@ -220,14 +224,23 @@ export function ShareMenuView(props: {
 					/>
 				</Suspense>
 			) : null}
-			{deleting ? (
-				<ShareDeleteDialog
-					busy={busy === true}
-					error={problem ? { message: problem } : undefined}
-					onDelete={onConfirmDelete}
-					onCancel={onCancelDelete}
-				/>
-			) : null}
+			<LazyBoundary
+				title={DELETE_TITLE}
+				active={Boolean(deleting)}
+				onReset={resetShareDelete}
+				onClose={onCancelDelete}
+			>
+				{deleting ? (
+					<Suspense fallback={null}>
+						<ShareDeleteDialog
+							busy={busy === true}
+							error={problem ? { message: problem } : undefined}
+							onDelete={onConfirmDelete}
+							onCancel={onCancelDelete}
+						/>
+					</Suspense>
+				) : null}
+			</LazyBoundary>
 		</>
 	);
 }

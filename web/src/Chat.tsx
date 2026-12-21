@@ -29,7 +29,6 @@ import { guardSlash } from "./composer.ts";
 import { firstSentence } from "./format.ts";
 import { tr } from "./i18n.ts";
 import { Avatar, AvatarsContext, Icon } from "./icons.tsx";
-import { JobCard } from "./Jobs.tsx";
 import { lazyScreen } from "./LazyBoundary.tsx";
 import { Lightbox } from "./lightbox.tsx";
 import {
@@ -42,8 +41,6 @@ import {
 } from "./lightbox-state.ts";
 import { NavToggle } from "./NavToggle.tsx";
 import type { Loaded } from "./Panels.tsx";
-import { RoutineMissed } from "./RoutineMissed.tsx";
-import { RoutineSuggestionCard } from "./RoutineSuggestionCard.tsx";
 import { ShareCard } from "./ShareCard.tsx";
 import { ShareMenu } from "./ShareMenu.tsx";
 import { SpendLimitCard, WeeklyLimitCard } from "./SpendLimitCard.tsx";
@@ -60,6 +57,13 @@ import { useComposeFill } from "./useComposeFill.ts";
 const STARTERS = ["What can you help me with?", "Help me plan my day", "Explain something to me"];
 const [QueuedMessages, resetQueuedMessages] = lazyScreen(() =>
 	import("./QueuedMessages.tsx").then((mod) => mod.QueuedMessages),
+);
+const [JobCard, resetJobCard] = lazyScreen(() => import("./Jobs.tsx").then((mod) => mod.JobCard));
+const [RoutineMissed, resetRoutineMissed] = lazyScreen(() =>
+	import("./RoutineMissed.tsx").then((mod) => mod.RoutineMissed),
+);
+const [RoutineSuggestionCard, resetRoutineSuggestionCard] = lazyScreen(() =>
+	import("./RoutineSuggestionCard.tsx").then((mod) => mod.RoutineSuggestionCard),
 );
 
 type QueuedBoundaryProps = {
@@ -128,6 +132,79 @@ export class QueuedBoundary extends Component<QueuedBoundaryProps, QueuedBoundar
 								{tr("Reload page")}
 							</button>
 						</div>
+					</div>
+				</div>
+			);
+		}
+		return this.props.children;
+	}
+}
+
+type TimelineCardBoundaryProps = {
+	resetKey: string;
+	onReset: () => void;
+	onReload?: () => void;
+	children: ReactNode;
+};
+
+type TimelineCardBoundaryState = {
+	failed: boolean;
+	prevKey: string;
+};
+
+/** Inline non-blocking error boundary for lazy timeline cards (never mounts a Modal inside `.app`). */
+export class TimelineCardBoundary extends Component<
+	TimelineCardBoundaryProps,
+	TimelineCardBoundaryState
+> {
+	override state: TimelineCardBoundaryState = { failed: false, prevKey: this.props.resetKey };
+
+	static getDerivedStateFromError(): Partial<TimelineCardBoundaryState> {
+		return { failed: true };
+	}
+
+	static getDerivedStateFromProps(
+		props: TimelineCardBoundaryProps,
+		state: TimelineCardBoundaryState,
+	): Partial<TimelineCardBoundaryState> | null {
+		if (props.resetKey !== state.prevKey) {
+			return { failed: false, prevKey: props.resetKey };
+		}
+		return null;
+	}
+
+	override componentDidUpdate(
+		_prevProps: TimelineCardBoundaryProps,
+		prevState: TimelineCardBoundaryState,
+	): void {
+		if (prevState.failed && !this.state.failed) this.props.onReset();
+	}
+
+	private handleRetry = (): void => {
+		this.props.onReset();
+		this.setState({ failed: false });
+	};
+
+	private handleReload = (): void => {
+		if (this.props.onReload) this.props.onReload();
+		else window.location.reload();
+	};
+
+	override render(): ReactNode {
+		if (this.state.failed) {
+			return (
+				<div className="note" role="alert">
+					<span className="note-icon" aria-hidden="true">
+						<Icon name="alert" />
+					</span>
+					<p>{tr("This card couldn't load.")}</p>
+					<div className="note-actions">
+						<button type="button" className="ghost small" onClick={this.handleRetry}>
+							{tr("Retry")}
+						</button>
+						<button type="button" className="ghost small" onClick={this.handleReload}>
+							{tr("Reload page")}
+						</button>
 					</div>
 				</div>
 			);
@@ -718,47 +795,56 @@ export function Chat(props: {
 									{item.text}
 								</div>
 							) : item.type === "job" ? (
-								<JobCard
-									key={item.key}
-									slug={slug}
-									id={item.jobId}
-									entry={item.entry}
-									title={item.title}
-									status={item.status}
-									summary={item.summary}
-									job={props.jobs?.data?.find((job) => job.id === item.jobId)}
-									lookup={
-										props.jobs?.data !== undefined &&
-										!props.jobs.data.some((job) => job.id === item.jobId)
-									}
-									approvalTarget={item.jobId ? jobApprovals.get(item.jobId) : undefined}
-									onRefresh={props.onJobsChanged ?? props.jobs?.reload}
-									onUnauthorized={onUnauthorized}
-								/>
+								<TimelineCardBoundary key={item.key} resetKey={slug} onReset={resetJobCard}>
+									<Suspense fallback={null}>
+										<JobCard
+											slug={slug}
+											id={item.jobId}
+											entry={item.entry}
+											title={item.title}
+											status={item.status}
+											summary={item.summary}
+											job={props.jobs?.data?.find((job) => job.id === item.jobId)}
+											lookup={
+												props.jobs?.data !== undefined &&
+												!props.jobs.data.some((job) => job.id === item.jobId)
+											}
+											approvalTarget={item.jobId ? jobApprovals.get(item.jobId) : undefined}
+											onRefresh={props.onJobsChanged ?? props.jobs?.reload}
+											onUnauthorized={onUnauthorized}
+										/>
+									</Suspense>
+								</TimelineCardBoundary>
 							) : item.type === "routine-suggestion" ? (
-								<RoutineSuggestionCard
+								<TimelineCardBoundary
 									key={item.key}
-									suggestion={item.suggestion}
-									opened={item.opened}
-									open={async (id, requestId) => {
-										setNotice(undefined);
-										try {
-											await api.reviewRoutineSuggestion(slug, id, requestId);
-											return true;
-										} catch (cause) {
-											if (cause instanceof UnauthorizedError) onUnauthorized();
-											else setNotice(cause instanceof Error ? cause.message : String(cause));
-											return false;
-										}
-									}}
-								/>
+									resetKey={slug}
+									onReset={resetRoutineSuggestionCard}
+								>
+									<Suspense fallback={null}>
+										<RoutineSuggestionCard
+											suggestion={item.suggestion}
+											opened={item.opened}
+											open={async (id, requestId) => {
+												setNotice(undefined);
+												try {
+													await api.reviewRoutineSuggestion(slug, id, requestId);
+													return true;
+												} catch (cause) {
+													if (cause instanceof UnauthorizedError) onUnauthorized();
+													else setNotice(cause instanceof Error ? cause.message : String(cause));
+													return false;
+												}
+											}}
+										/>
+									</Suspense>
+								</TimelineCardBoundary>
 							) : item.type === "routine-missed" ? (
-								<RoutineMissed
-									key={item.key}
-									slug={slug}
-									notice={item}
-									onUnauthorized={onUnauthorized}
-								/>
+								<TimelineCardBoundary key={item.key} resetKey={slug} onReset={resetRoutineMissed}>
+									<Suspense fallback={null}>
+										<RoutineMissed slug={slug} notice={item} onUnauthorized={onUnauthorized} />
+									</Suspense>
+								</TimelineCardBoundary>
 							) : item.type === "spend-limit" ? (
 								<SpendLimitCard key={item.key} limitUsd={item.limitUsd} resetsOn={item.resetsOn} />
 							) : item.type === "weekly-limit" ? (

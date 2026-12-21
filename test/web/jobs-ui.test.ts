@@ -10,6 +10,7 @@ import { build } from "esbuild";
 const fixture = `
 import { createElement as e } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
+import { prerender } from "react-dom/static";
 import { Chat } from "./web/src/Chat.tsx";
 import { JobCard, JobsPanel, JobTranscriptEntries } from "./web/src/Jobs.tsx";
 import { RoutineRow } from "./web/src/Routines.tsx";
@@ -33,11 +34,12 @@ export function card(status, hasTranscript) {
 	}));
 }
 
-function chat(entries, jobs = []) {
-	return render(e(Chat, {
+async function chat(entries, jobs = []) {
+	const { prelude } = await prerender(e(Chat, {
 		bot, handle: { chat: { ...emptyChat(), loaded: true, entries }, status: "live", loadOlder: noop },
 		jobs: { data: jobs, loading: false, reload: noop }, onUnauthorized: noop, onOpenSites: noop,
 	}));
+	return await new Response(prelude).text();
 }
 
 export function legacy() {
@@ -119,11 +121,11 @@ const outfile = path.join(dir, "ssr.cjs");
 let ssr: {
 	appTranscript(): string;
 	card(status: string, hasTranscript?: boolean): string;
-	legacy(): string;
-	needsYou(): string;
+	legacy(): Promise<string>;
+	needsYou(): Promise<string>;
 	jobsPanel(): string;
 	routineReceipt(): string;
-	routineSuggestion(opened: boolean): string;
+	routineSuggestion(opened: boolean): Promise<string>;
 	sidebar(count: number, rail: boolean): string;
 };
 
@@ -177,16 +179,16 @@ for (const [status, label, stop, follow] of [
 	});
 }
 
-test("legacy results have a readable escaped card without owner actions or a receipt link", () => {
-	const html = ssr.legacy();
+test("legacy results have a readable escaped card without owner actions or a receipt link", async () => {
+	const html = (await ssr.legacy()).replaceAll("<!-- -->", "");
 	assert.match(html, /id="job-card-10"/);
 	assert.equal(html.match(/&lt;img src=x/g)?.length, 2);
 	assert.doesNotMatch(html, /<(?:img src=x)|>Stop<|>Follow up<|>Open transcript<|>Work receipt</);
 	assert.doesNotMatch(ssr.card("running", false), />Open transcript</);
 });
 
-test("needs-you job controls target the focusable pending approval for that job", () => {
-	const html = ssr.needsYou();
+test("needs-you job controls target the focusable pending approval for that job", async () => {
+	const html = (await ssr.needsYou()).replaceAll("<!-- -->", "");
 	assert.match(html, /aria-controls="approval-22:a2">View approval<\/button>/);
 	assert.match(html, /id="approval-22:a2" tabindex="-1"/);
 	assert.doesNotMatch(html, /aria-controls="approval-22:a1"/);
@@ -217,8 +219,8 @@ test("routine Last runs renders a collapsed receipt with the same escaped fields
 	assert.doesNotMatch(html, /<img src=x/);
 });
 
-test("a routine suggestion cites the runs as plain text and marks the owner action once opened", () => {
-	const html = ssr.routineSuggestion(false);
+test("a routine suggestion cites the runs as plain text and marks the owner action once opened", async () => {
+	const html = (await ssr.routineSuggestion(false)).replaceAll("<!-- -->", "");
 	assert.match(html, /Suggested change for Daily reports/);
 	assert.match(
 		html,
@@ -230,8 +232,9 @@ test("a routine suggestion cites the runs as plain text and marks the owner acti
 	assert.doesNotMatch(html, /&amp;lt;/);
 	assert.match(html, />Review suggested changes<\/button>/);
 	assert.match(html, /<span class="quiet" role="status" tabindex="-1"><\/span>/i);
-	assert.match(ssr.routineSuggestion(true), /role="status" tabindex="-1">Opened in chat<\/span>/i);
-	assert.doesNotMatch(ssr.routineSuggestion(true), />Review suggested changes<\/button>/);
+	const opened = (await ssr.routineSuggestion(true)).replaceAll("<!-- -->", "");
+	assert.match(opened, /role="status" tabindex="-1">Opened in chat<\/span>/i);
+	assert.doesNotMatch(opened, />Review suggested changes<\/button>/);
 });
 
 test("sidebar job count is singular, plural, and spaced for screen readers in rail mode", () => {

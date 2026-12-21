@@ -324,6 +324,7 @@ test("web sources: no style props, no raw HTML, no runtime <style>", () => {
 
 const entry = `
 import { renderToString as renderRaw } from "react-dom/server";
+import { prerender } from "react-dom/static";
 import { PrimaryContext as PrimaryAvatarContext } from "./web/src/icons.tsx";
 // The app provides the primary's slug to every avatar; these renders stand in for it ("pi" holds the role in the fixtures).
 const renderToString = (element) => renderRaw(createElement(PrimaryAvatarContext.Provider, { value: "pi" }, element));
@@ -482,10 +483,11 @@ export function renderChat(variant, slug) {
 	return renderToString(createElement(Chat, { bot: bot(slug ? { slug, name: "Scout" } : {}), handle, onUnauthorized: noop, onOpenSites: noop, initialDetail: "simple" }));
 }
 /** A chat made of the given entries, for the choice cards: the bot's role is what a proposal is compared with. */
-export function renderCardChat({ list, role, roleBefore }) {
+export async function renderCardChat({ list, role, roleBefore }) {
 	const chat = { ...emptyChat(), loaded: true, entries: list, live: { busy: false, tools: [] } };
 	const handle = { chat, status: "live", error: undefined, loadingOlder: false, loadOlder: async () => {} };
-	return renderToString(createElement(Chat, { bot: bot({ role, ...(roleBefore ? { roleBefore } : {}) }), handle, onUnauthorized: noop, onOpenSites: noop, detail: "simple" }));
+	const { prelude } = await prerender(createElement(PrimaryAvatarContext.Provider, { value: "pi" }, createElement(Chat, { bot: bot({ role, ...(roleBefore ? { roleBefore } : {}) }), handle, onUnauthorized: noop, onOpenSites: noop, detail: "simple" })));
+	return await new Response(prelude).text();
 }
 /** One chat with the bot, the live state and (optionally) the stored avatars of the context chosen by the test. */
 export function renderChatWith({ extra, live, avatars, infoOpen, entries }) {
@@ -538,10 +540,10 @@ type Ssr = {
 		list: unknown[];
 		role?: string;
 		roleBefore?: Record<string, string>;
-	}): string;
+	}): Promise<string>;
 };
 
-async function withSsr(use: (ssr: Ssr) => void): Promise<void> {
+async function withSsr(use: (ssr: Ssr) => void | Promise<void>): Promise<void> {
 	const dir = mkdtempSync(path.join(os.tmpdir(), "pibot-design-"));
 	try {
 		const outfile = path.join(dir, "ssr.cjs");
@@ -554,7 +556,7 @@ async function withSsr(use: (ssr: Ssr) => void): Promise<void> {
 			outfile,
 			logLevel: "silent",
 		});
-		use(createRequire(import.meta.url)(outfile));
+		await use(createRequire(import.meta.url)(outfile));
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -585,7 +587,7 @@ function readable(html: string): string {
 const BANNED = /\b(slug|allowlist|egress|hosts?|conversation id|livedoc|tool calls?|inherited)\b/i;
 
 test("vocabulary: Simple-mode views (app, sidebar, chat in every state, Settings pages, new bot) use none of the banned words", async () => {
-	await withSsr((ssr) => {
+	await withSsr(async (ssr) => {
 		const views: Record<string, string> = {
 			app: ssr.renderApp(),
 			sidebar: ssr.renderSidebar(),
@@ -614,7 +616,7 @@ test("vocabulary: Simple-mode views (app, sidebar, chat in every state, Settings
 			"chat (answered)": ssr.renderChat("answered"),
 			"chat (routine)": ssr.renderChat("routine"),
 			"chat (quiet routine)": ssr.renderChat("quiet"),
-			"chat (skipped routine job)": ssr.renderCardChat({
+			"chat (skipped routine job)": await ssr.renderCardChat({
 				list: [
 					{
 						id: 1,
@@ -626,35 +628,39 @@ test("vocabulary: Simple-mode views (app, sidebar, chat in every state, Settings
 				],
 			}),
 			...Object.fromEntries(
-				[false, true].map((opened) => [
-					`chat (routine suggestion, ${opened ? "opened" : "unopened"})`,
-					ssr.renderCardChat({
-						list: [
-							{
-								id: 1,
-								kind: "routine-suggestion",
-								name: "Daily reports",
-								at: 2000,
-								change: "Check missing reports.",
-								runs: [
-									{
-										at: 1000,
-										atText: "Thu 1 Jan, 0:00",
-										status: "quiet",
-										review: "No reports arrived.",
-									},
-								],
-							},
-							...(opened ? [{ id: 2, kind: "user", text: "Review this change", answers: 1 }] : []),
-						],
-					}),
-				]),
+				await Promise.all(
+					[false, true].map(async (opened) => [
+						`chat (routine suggestion, ${opened ? "opened" : "unopened"})`,
+						await ssr.renderCardChat({
+							list: [
+								{
+									id: 1,
+									kind: "routine-suggestion",
+									name: "Daily reports",
+									at: 2000,
+									change: "Check missing reports.",
+									runs: [
+										{
+											at: 1000,
+											atText: "Thu 1 Jan, 0:00",
+											status: "quiet",
+											review: "No reports arrived.",
+										},
+									],
+								},
+								...(opened
+									? [{ id: 2, kind: "user", text: "Review this change", answers: 1 }]
+									: []),
+							],
+						}),
+					]),
+				),
 			),
 			"chat (empty)": ssr.renderChat("empty"),
 			"chat (loading)": ssr.renderChat("loading"),
 			"chat (connection lost)": ssr.renderChat("lost"),
 			"chat (error)": ssr.renderChat("error"),
-			"chat (weekly limit)": ssr.renderCardChat({
+			"chat (weekly limit)": await ssr.renderCardChat({
 				list: [
 					{
 						id: 1,
@@ -3053,8 +3059,8 @@ function optionRows(
 }
 
 test("cards (SSR): an open single-choice card sits under the answer text — the question, lettered options as buttons, a Something else row, no Done", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderCardChat({ list: askEntries(SINGLE) });
+	await withSsr(async (ssr) => {
+		const html = await ssr.renderCardChat({ list: askEntries(SINGLE) });
 		const text = readable(html);
 		assert.match(text, /Nice to meet you\./);
 		assert.match(text, /Which colour\?/);
@@ -3079,8 +3085,8 @@ test("cards (SSR): an open single-choice card sits under the answer text — the
 });
 
 test("cards (SSR): a multi card has the bot's own Something else (no second one) and a Done pill, disabled until something is picked", async () => {
-	await withSsr((ssr) => {
-		const html = ssr.renderCardChat({ list: askEntries(MULTI) });
+	await withSsr(async (ssr) => {
+		const html = await ssr.renderCardChat({ list: askEntries(MULTI) });
 		assert.deepEqual(
 			optionRows(html).map((row) => row.text),
 			["Personal assistant", "Research and reports", "Something else"],
@@ -3097,8 +3103,8 @@ test("cards (SSR): a multi card has the bot's own Something else (no second one)
 });
 
 test("cards (SSR): an answered card is frozen — every option disabled, the chosen ones marked, no Done, no extra row; typed words choose nothing", async () => {
-	await withSsr((ssr) => {
-		const single = ssr.renderCardChat({
+	await withSsr(async (ssr) => {
+		const single = await ssr.renderCardChat({
 			list: askEntries(SINGLE, [{ id: 3, kind: "user", text: "Green", answers: 2, at: 3000 }]),
 		});
 		assert.deepEqual(
@@ -3113,7 +3119,7 @@ test("cards (SSR): an answered card is frozen — every option disabled, the cho
 		assert.doesNotMatch(single, /choices-done/);
 		assert.match(single, /class="choices answered"/);
 
-		const multi = ssr.renderCardChat({
+		const multi = await ssr.renderCardChat({
 			list: askEntries(MULTI, [
 				{
 					id: 3,
@@ -3130,7 +3136,7 @@ test("cards (SSR): an answered card is frozen — every option disabled, the cho
 		);
 		assert.doesNotMatch(multi, /choices-done/);
 
-		const typed = ssr.renderCardChat({
+		const typed = await ssr.renderCardChat({
 			list: askEntries(MULTI, [
 				{ id: 3, kind: "user", text: "Something completely different", answers: 2 },
 			]),
@@ -3141,7 +3147,7 @@ test("cards (SSR): an answered card is frozen — every option disabled, the cho
 		);
 
 		// A later message that does not name the card leaves it open.
-		const plain = ssr.renderCardChat({
+		const plain = await ssr.renderCardChat({
 			list: askEntries(SINGLE, [{ id: 3, kind: "user", text: "Green", at: 3000 }]),
 		});
 		assert.ok(optionRows(plain).every((row) => !row.disabled));
@@ -3152,9 +3158,9 @@ const OLD_ROLE = "You are Pi, the primary teammate. It helps with anything.";
 const NEW_ROLE = "Thư ký cá nhân của Buu.\nĐọc và tóm tắt email.";
 
 test("cards (SSR): a proposed new role shows what it does now and what it would do, with Apply and Discard; applied once the bot's own text is the proposal", async () => {
-	await withSsr((ssr) => {
+	await withSsr(async (ssr) => {
 		const list = askEntries({ applyRole: NEW_ROLE });
-		const open = ssr.renderCardChat({ list, role: OLD_ROLE });
+		const open = await ssr.renderCardChat({ list, role: OLD_ROLE });
 		const text = readable(open);
 		assert.match(text, /Change what it does\?/);
 		assert.match(text, /What it does now .*You are Pi, the primary teammate\./);
@@ -3164,7 +3170,7 @@ test("cards (SSR): a proposed new role shows what it does now and what it would 
 		assert.doesNotMatch(text, CARD_BANNED);
 		assert.doesNotMatch(text, BANNED);
 
-		const applied = ssr.renderCardChat({ list, role: NEW_ROLE });
+		const applied = await ssr.renderCardChat({ list, role: NEW_ROLE });
 		assert.match(readable(applied), /Done — this is what it does now/);
 		assert.doesNotMatch(applied, />Apply</);
 		assert.doesNotMatch(applied, />Discard</);
@@ -3176,31 +3182,31 @@ test("cards (SSR): a proposed new role shows what it does now and what it would 
 });
 
 test("cards (SSR): through Chat, an applied role card after a reload shows what the server kept as the old role; before Apply the old side is the current role", async () => {
-	await withSsr((ssr) => {
+	await withSsr(async (ssr) => {
 		const EDITED = "Edited by hand in About.";
 		const list = askEntries({ applyRole: NEW_ROLE });
 		// A fresh mount of an applied card: the bot's role is already the card's text (reload), the server kept OLD for entry 2.
 		const reloaded = readable(
-			ssr.renderCardChat({ list, role: NEW_ROLE, roleBefore: { "2": OLD_ROLE } }),
+			await ssr.renderCardChat({ list, role: NEW_ROLE, roleBefore: { "2": OLD_ROLE } }),
 		);
 		assert.match(reloaded, /What it did before .*You are Pi, the primary teammate\./);
 		assert.match(reloaded, /What it does Thư ký cá nhân của Buu\./);
 		// OLD → EDITED → NEW: the card shows the role actually replaced at apply (EDITED), never the older one.
 		const replaced = readable(
-			ssr.renderCardChat({ list, role: NEW_ROLE, roleBefore: { "2": EDITED } }),
+			await ssr.renderCardChat({ list, role: NEW_ROLE, roleBefore: { "2": EDITED } }),
 		);
 		assert.match(replaced, /What it did before Edited by hand in About\./);
 		assert.doesNotMatch(replaced, /You are Pi, the primary teammate\./);
 		// Nothing kept (a card applied before this was stored): no invented "before".
 		assert.doesNotMatch(
-			readable(ssr.renderCardChat({ list, role: NEW_ROLE })),
+			readable(await ssr.renderCardChat({ list, role: NEW_ROLE })),
 			/What it did before/,
 		);
 	});
 });
 
 test("cards (SSR): only the newest proposal can be applied; an older one is shown without buttons", async () => {
-	await withSsr((ssr) => {
+	await withSsr(async (ssr) => {
 		const list = [
 			{ id: 1, kind: "user", text: "Hi", at: 1 },
 			{
@@ -3221,7 +3227,7 @@ test("cards (SSR): only the newest proposal can be applied; an older one is show
 				at: 4,
 			},
 		];
-		const html = ssr.renderCardChat({ list, role: OLD_ROLE });
+		const html = await ssr.renderCardChat({ list, role: OLD_ROLE });
 		assert.equal([...html.matchAll(/>Apply</g)].length, 1, "one Apply, on the newest");
 		assert.ok(html.indexOf(">Apply<") > html.indexOf("Newer idea."));
 		assert.equal(
@@ -3233,13 +3239,13 @@ test("cards (SSR): only the newest proposal can be applied; an older one is show
 });
 
 test("cards (SSR): an answer that is only a card still shows (no empty text), and a plain answer has none", async () => {
-	await withSsr((ssr) => {
-		const only = ssr.renderCardChat({
+	await withSsr(async (ssr) => {
+		const only = await ssr.renderCardChat({
 			list: [{ id: 1, kind: "assistant", text: "", card: SINGLE, toolCalls: [], at: 2000 }],
 		});
 		assert.equal(optionRows(only).length, 4);
 		assert.doesNotMatch(only, /class="answer"/);
-		const plain = ssr.renderCardChat({
+		const plain = await ssr.renderCardChat({
 			list: [{ id: 1, kind: "assistant", text: "Just text.", toolCalls: [], at: 2000 }],
 		});
 		assert.doesNotMatch(plain, /class="choices/);
