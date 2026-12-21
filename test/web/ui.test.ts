@@ -659,7 +659,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { TimelineCardBoundary } from ${JSON.stringify(path.join(root, "web/src/Chat.tsx"))};
 import { lazyScreen } from ${JSON.stringify(path.join(root, "web/src/LazyBoundary.tsx"))};
 export async function check() {
-	const failedState = TimelineCardBoundary.getDerivedStateFromError();
+	const err = new Error("chunk failed");
+	const failedState = TimelineCardBoundary.getDerivedStateFromError(err);
 	const calls: string[] = [];
 	const instance = new TimelineCardBoundary({
 		resetKey: "pi",
@@ -669,23 +670,32 @@ export async function check() {
 		children: createElement("div", null, "ok"),
 	});
 	instance.setState = (next) => calls.push("setState:" + JSON.stringify(next));
-	instance.state = { failed: true };
+	instance.state = { error: err };
 	const html = renderToStaticMarkup(instance.render() as React.ReactElement);
 
 	// Same props -> no-op.
-	instance.componentDidUpdate({ resetKey: "pi", retryGen: 0, onReset: () => {}, children: null });
+	instance.componentDidUpdate(
+		{ resetKey: "pi", retryGen: 0, onReset: () => {}, children: null },
+		{ error: err },
+	);
 	const afterSame = [...calls];
 
-	// Sibling retryGen bump clears local failed state without double-calling onReset().
+	// Sibling retryGen bump clears local error state without double-calling onReset().
 	calls.length = 0;
 	instance.props = { ...instance.props, retryGen: 1 };
-	instance.componentDidUpdate({ resetKey: "pi", retryGen: 0, onReset: () => {}, children: null });
+	instance.componentDidUpdate(
+		{ resetKey: "pi", retryGen: 0, onReset: () => {}, children: null },
+		{ error: err },
+	);
 	const afterRetryGen = [...calls];
 
-	// resetKey change resets lazyScreen and clears error BEFORE clearing failed state.
+	// resetKey change resets lazyScreen and clears error BEFORE clearing local error state.
 	calls.length = 0;
 	instance.props = { ...instance.props, resetKey: "scout" };
-	instance.componentDidUpdate({ resetKey: "pi", retryGen: 1, onReset: () => {}, children: null });
+	instance.componentDidUpdate(
+		{ resetKey: "pi", retryGen: 1, onReset: () => {}, children: null },
+		{ error: err },
+	);
 	const afterResetKey = [...calls];
 
 	// Unmount while failed calls onReset() and onClearError(); unmount while healthy does neither.
@@ -693,7 +703,7 @@ export async function check() {
 	instance.componentWillUnmount();
 	const afterUnmountFailed = [...calls];
 	calls.length = 0;
-	instance.state = { failed: false };
+	instance.state = { error: undefined };
 	instance.componentWillUnmount();
 	const afterUnmountHealthy = [...calls];
 
@@ -739,7 +749,7 @@ export async function check() {
 	const badGenAfter = resetBad.generation?.();
 
 	return {
-		failedState,
+		failed: failedState.error === err,
 		html,
 		afterSame,
 		afterRetryGen,
@@ -768,7 +778,7 @@ export async function check() {
 		});
 		const mod = (await import(pathToFileURL(outFile).href)) as {
 			check?: () => Promise<{
-				failedState: { failed?: boolean };
+				failed: boolean;
 				html: string;
 				afterSame: string[];
 				afterRetryGen: string[];
@@ -783,7 +793,7 @@ export async function check() {
 			}>;
 			default?: {
 				check?: () => Promise<{
-					failedState: { failed?: boolean };
+					failed: boolean;
 					html: string;
 					afterSame: string[];
 					afterRetryGen: string[];
@@ -801,7 +811,7 @@ export async function check() {
 		const check = mod.check ?? mod.default?.check;
 		assert.ok(check);
 		const res = await check();
-		assert.equal(res.failedState.failed, true);
+		assert.equal(res.failed, true);
 		assert.match(res.html, /class="note" role="alert"/);
 		assert.match(res.html, /This card couldn&#x27;t load\./);
 		assert.match(res.html, />Retry</);
@@ -812,8 +822,8 @@ export async function check() {
 			"TimelineCardBoundary must never render a blocking Modal",
 		);
 		assert.deepEqual(res.afterSame, []);
-		assert.deepEqual(res.afterRetryGen, ["clear", 'setState:{"failed":false}']);
-		assert.deepEqual(res.afterResetKey, ["reset", "clear", 'setState:{"failed":false}']);
+		assert.deepEqual(res.afterRetryGen, ["clear", "setState:{}"]);
+		assert.deepEqual(res.afterResetKey, ["reset", "clear", "setState:{}"]);
 		assert.deepEqual(res.afterUnmountFailed, ["reset", "clear"]);
 		assert.deepEqual(res.afterUnmountHealthy, []);
 		assert.equal(res.okLoads, 1);

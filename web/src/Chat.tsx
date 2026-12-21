@@ -171,7 +171,7 @@ type TimelineCardBoundaryProps = {
 };
 
 type TimelineCardBoundaryState = {
-	failed: boolean;
+	error: Error | undefined;
 };
 
 /** Inline non-blocking error boundary for lazy timeline cards (never mounts a Modal inside `.app`). */
@@ -179,16 +179,21 @@ export class TimelineCardBoundary extends Component<
 	TimelineCardBoundaryProps,
 	TimelineCardBoundaryState
 > {
-	override state: TimelineCardBoundaryState = { failed: false };
-	private readonly mountGen = this.props.onReset.generation?.();
+	override state: TimelineCardBoundaryState = { error: undefined };
+	private activeGen = this.props.onReset.generation?.();
+	private suppressedError: Error | undefined;
 
-	static getDerivedStateFromError(): Partial<TimelineCardBoundaryState> {
-		return { failed: true };
+	static getDerivedStateFromError(error: Error): Partial<TimelineCardBoundaryState> {
+		return { error };
 	}
 
-	override componentDidCatch(): void {
+	override componentDidCatch(error: Error): void {
+		if (error === this.suppressedError) {
+			this.suppressedError = undefined;
+			return;
+		}
 		const currentGen = this.props.onReset.generation?.();
-		if (this.mountGen !== undefined && currentGen !== undefined && currentGen !== this.mountGen) {
+		if (this.activeGen !== undefined && currentGen !== undefined && currentGen !== this.activeGen) {
 			return;
 		}
 		this.props.onError?.();
@@ -197,31 +202,46 @@ export class TimelineCardBoundary extends Component<
 	override componentDidMount(): void {
 		const currentGen = this.props.onReset.generation?.();
 		if (
-			this.state.failed &&
-			this.mountGen !== undefined &&
+			this.state.error !== undefined &&
+			this.activeGen !== undefined &&
 			currentGen !== undefined &&
-			currentGen !== this.mountGen
+			currentGen !== this.activeGen
 		) {
+			this.suppressedError = this.state.error;
+			this.activeGen = currentGen;
 			this.props.onClearError?.();
-			this.setState({ failed: false });
+			this.setState({ error: undefined });
+		} else if (this.state.error === undefined && currentGen !== undefined) {
+			this.activeGen = currentGen;
 		}
 	}
 
-	override componentDidUpdate(prevProps: TimelineCardBoundaryProps): void {
-		if (!this.state.failed) return;
-		if (prevProps.resetKey !== this.props.resetKey) {
-			this.props.onReset();
-			this.props.onClearError?.();
-			this.setState({ failed: false });
-		} else if (prevProps.retryGen !== this.props.retryGen) {
-			// Sibling boundary clicked Retry and already called onReset() once.
-			this.props.onClearError?.();
-			this.setState({ failed: false });
+	override componentDidUpdate(
+		prevProps: TimelineCardBoundaryProps,
+		prevState: TimelineCardBoundaryState,
+	): void {
+		if (this.state.error !== undefined) {
+			if (prevProps.resetKey !== this.props.resetKey) {
+				this.props.onReset();
+				this.suppressedError = undefined;
+				this.activeGen = this.props.onReset.generation?.();
+				this.props.onClearError?.();
+				this.setState({ error: undefined });
+			} else if (prevProps.retryGen !== this.props.retryGen) {
+				// Sibling boundary clicked Retry and already called onReset() once.
+				this.suppressedError = undefined;
+				this.activeGen = this.props.onReset.generation?.();
+				this.props.onClearError?.();
+				this.setState({ error: undefined });
+			}
+		} else if (prevState.error !== undefined) {
+			this.suppressedError = undefined;
+			this.activeGen = this.props.onReset.generation?.();
 		}
 	}
 
 	override componentWillUnmount(): void {
-		if (this.state.failed) {
+		if (this.state.error !== undefined) {
 			this.props.onReset();
 			this.props.onClearError?.();
 		}
@@ -229,9 +249,11 @@ export class TimelineCardBoundary extends Component<
 
 	private handleRetry = (): void => {
 		this.props.onReset();
+		this.suppressedError = undefined;
+		this.activeGen = this.props.onReset.generation?.();
 		this.props.onClearError?.();
 		this.props.onRetry?.();
-		this.setState({ failed: false });
+		this.setState({ error: undefined });
 	};
 
 	private handleReload = (): void => {
@@ -240,7 +262,7 @@ export class TimelineCardBoundary extends Component<
 	};
 
 	override render(): ReactNode {
-		if (this.state.failed) {
+		if (this.state.error !== undefined) {
 			return (
 				<div className="note" role="alert">
 					<span className="note-icon" aria-hidden="true">

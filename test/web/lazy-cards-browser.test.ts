@@ -178,7 +178,7 @@ function JumpHarness({ mode, id, nonce, stats }) {
 	);
 }
 
-function UnmountThenJumpHarness({ setStepRef, stats }) {
+function UnmountThenJumpHarness({ setStepRef, stats, alwaysFail = false }) {
 	const [step, setStep] = useState("fail10");
 	const [tick, setTick] = useState(0);
 	const [failedEntries, setFailedEntries] = useState(() => new Set());
@@ -188,6 +188,7 @@ function UnmountThenJumpHarness({ setStepRef, stats }) {
 		const [Screen, rawReset] = lazyScreen(() => {
 			tries += 1;
 			if (tries === 1) return Promise.reject(new Error("job chunk failed"));
+			if (alwaysFail) return Promise.reject(new Error("job chunk failed again"));
 			return new Promise((resolve) =>
 				setTimeout(
 					() =>
@@ -201,6 +202,7 @@ function UnmountThenJumpHarness({ setStepRef, stats }) {
 	setStepRef.current = (next) => {
 		setStep(next);
 		if (next === "jump20") setOpenEntry({ id: 20, nonce: 1 });
+		if (next === "jump10") setOpenEntry({ id: 10, nonce: 1 });
 	};
 	const onMount = useCallback(() => setTick((n) => n + 1), []);
 	const markFailed = useCallback((entry) => {
@@ -218,7 +220,7 @@ function UnmountThenJumpHarness({ setStepRef, stats }) {
 			return next;
 		});
 	}, []);
-	const items = step === "fail10" ? [10] : step === "jump20" ? [20] : [];
+	const items = step === "fail10" || step === "jump10" ? [10] : step === "jump20" ? [20] : [];
 	const targetEntries = openEntry ? items.filter((id) => id === openEntry.id) : [];
 	const pendingTarget = targetEntries.some((id) => !failedEntries.has(id));
 	const pendingTargetFailed = targetEntries.length > 0 && !pendingTarget;
@@ -468,6 +470,70 @@ void (async () => {
 			r.unmount();
 		}
 
+		// 8. Keyed replacement #10 -> #20 where gen=1 also rejects settles jump with load-failed (never hangs).
+		{
+			const stats = { notFound: 0, loadOlder: 0, loadFailed: 0, tooFar: 0, settled: [], tries: () => 0 };
+			const setStepRef = { current: null };
+			const r = createRoot(container);
+			r.render(h(UnmountThenJumpHarness, { setStepRef, stats, alwaysFail: true }));
+			const failed = await wait(() => container.querySelector('#unmount-jump .note[role="alert"]') !== null);
+			setStepRef.current("jump20");
+			const settled = await wait(() => stats.settled.includes(1));
+			results.unmountThenJumpAlwaysFail = {
+				failed,
+				settled,
+				loadFailed: stats.loadFailed,
+				notFound: stats.notFound,
+				tries: stats.tries(),
+			};
+			r.unmount();
+		}
+
+		// 9. Clicking Retry when gen=1 also rejects still marks entry failed and settles jump with load-failed.
+		{
+			const stats = { notFound: 0, loadOlder: 0, loadFailed: 0, tooFar: 0, settled: [], tries: () => 0 };
+			const setStepRef = { current: null };
+			const r = createRoot(container);
+			r.render(h(UnmountThenJumpHarness, { setStepRef, stats, alwaysFail: true }));
+			await wait(() => container.querySelector('#unmount-jump .note[role="alert"]') !== null);
+			container.querySelector("#unmount-jump .note button")?.click();
+			await wait(() => stats.tries() === 2 && container.querySelector('#unmount-jump .note[role="alert"]') !== null);
+			setStepRef.current("jump10");
+			const settled = await wait(() => stats.settled.includes(1));
+			results.retryFailsAgain = {
+				settled,
+				loadFailed: stats.loadFailed,
+				notFound: stats.notFound,
+				tries: stats.tries(),
+			};
+			r.unmount();
+		}
+
+		// 10. Synchronous throw inside lazyScreen factory is caught and marks lazyScreen failed (reset bumps generation).
+		{
+			let shouldThrow = true;
+			const [SyncScreen, syncReset] = lazyScreen(() => {
+				if (shouldThrow) throw new Error("sync boom");
+				return Promise.resolve(() => h("div", { className: "sync-ok" }, "ok"));
+			});
+			const r = createRoot(container);
+			r.render(
+				h(
+					TimelineCardBoundary,
+					{ resetKey: "pi", onReset: syncReset },
+					h(Suspense, { fallback: null }, h(SyncScreen, {})),
+				),
+			);
+			const caught = await wait(() => container.querySelector('#root .note[role="alert"]') !== null);
+			const genBefore = syncReset.generation?.();
+			shouldThrow = false;
+			container.querySelector("#root .note button")?.click();
+			const recovered = await wait(() => container.querySelector("#root .sync-ok") !== null);
+			const genAfter = syncReset.generation?.();
+			results.syncThrow = { caught, recovered, genBefore, genAfter };
+			r.unmount();
+		}
+
 		const ok =
 			results.siblings.bothFailed &&
 			results.siblings.noDialog &&
@@ -506,7 +572,20 @@ void (async () => {
 			results.throwingSibling.mountedA &&
 			results.throwingSibling.caughtB &&
 			results.throwingSibling.aMounts === 1 &&
-			results.throwingSibling.aUnmounts === 0;
+			results.throwingSibling.aUnmounts === 0 &&
+			results.unmountThenJumpAlwaysFail.failed &&
+			results.unmountThenJumpAlwaysFail.settled &&
+			results.unmountThenJumpAlwaysFail.loadFailed === 1 &&
+			results.unmountThenJumpAlwaysFail.notFound === 0 &&
+			results.unmountThenJumpAlwaysFail.tries === 2 &&
+			results.retryFailsAgain.settled &&
+			results.retryFailsAgain.loadFailed === 1 &&
+			results.retryFailsAgain.notFound === 0 &&
+			results.retryFailsAgain.tries === 2 &&
+			results.syncThrow.caught &&
+			results.syncThrow.recovered &&
+			results.syncThrow.genBefore === 0 &&
+			results.syncThrow.genAfter === 1;
 		document.body.dataset.report = "ok=" + ok + " results=" + JSON.stringify(results);
 	} catch (err) {
 		document.body.dataset.report = "ERROR=" + (err instanceof Error ? err.message : String(err));
