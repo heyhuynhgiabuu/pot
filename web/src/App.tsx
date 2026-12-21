@@ -31,6 +31,7 @@ import { hasNavDot } from "./nav-dot.ts";
 import { noticeDismissal } from "./notice.ts";
 import { clearReturn, peekReturn, takeLaunchBot } from "./oauth-callback.ts";
 import type { OpenTarget } from "./open-target.ts";
+import { isPasskeyBrowserSupported, signInWithPasskey } from "./passkey-signin.ts";
 import { type RoomInfo, roleOf, roomFailures, roomsMayHaveNewCards } from "./rooms.ts";
 import { activeCount } from "./running.ts";
 import { Sidebar } from "./Sidebar.tsx";
@@ -125,12 +126,50 @@ export function SignedOut({
 }) {
 	const [token, setToken] = useState("");
 	const [submitting, setSubmitting] = useState(false);
+	const [passkeyBusy, setPasskeyBusy] = useState(false);
+	const [canPasskey, setCanPasskey] = useState(false);
 	const [error, setError] = useState<string | undefined>();
+
+	useEffect(() => {
+		setCanPasskey(isPasskeyBrowserSupported());
+	}, []);
+
+	const runPasskey = async (): Promise<void> => {
+		if (passkeyBusy || submitting) return;
+		setPasskeyBusy(true);
+		setError(undefined);
+		const result = await signInWithPasskey();
+		if (result.ok) {
+			window.location.replace("/");
+			return;
+		}
+		setPasskeyBusy(false);
+		switch (result.code) {
+			case "none":
+				setError(
+					tr(
+						"No passkey is registered for this address yet. Sign in with a token first, then add one in Settings.",
+					),
+				);
+				break;
+			case "rate_limited":
+				setError(tr("Too many sign-in attempts. Wait a minute and try again."));
+				break;
+			case "unsupported":
+				setError(tr("Open Pot over HTTPS or localhost (not 127.0.0.1) to use a passkey."));
+				break;
+			case "cancelled":
+				break;
+			default:
+				setError(tr("Passkey sign-in failed. Try again or paste a sign-in token."));
+				break;
+		}
+	};
 
 	const submit = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
 		event.preventDefault();
 		const trimmed = token.trim();
-		if (!trimmed || submitting) return;
+		if (!trimmed || submitting || passkeyBusy) return;
 		setSubmitting(true);
 		setError(undefined);
 		try {
@@ -176,6 +215,19 @@ export function SignedOut({
 					") on the host computer for a fresh one-time link or token without restarting, or copy a token from Settings on a signed-in device.",
 				)}
 			</p>
+			{canPasskey ? (
+				<div className="signed-out-passkey">
+					<button
+						type="button"
+						className="primary"
+						aria-disabled={passkeyBusy || submitting || undefined}
+						aria-busy={passkeyBusy}
+						onClick={() => void runPasskey()}
+					>
+						{passkeyBusy ? tr("Signing in…") : tr("Sign in with passkey")}
+					</button>
+				</div>
+			) : null}
 			<form className="signed-out-form" onSubmit={(event) => void submit(event)}>
 				<input
 					type="text"
@@ -187,10 +239,14 @@ export function SignedOut({
 					autoComplete="off"
 					autoCapitalize="off"
 					spellCheck={false}
-					disabled={submitting}
+					disabled={submitting || passkeyBusy}
 					required
 				/>
-				<button type="submit" className="primary" disabled={submitting || !token.trim()}>
+				<button
+					type="submit"
+					className={canPasskey ? "ghost" : "primary"}
+					disabled={submitting || passkeyBusy || !token.trim()}
+				>
 					{submitting ? tr("Signing in…") : tr("Sign in")}
 				</button>
 			</form>

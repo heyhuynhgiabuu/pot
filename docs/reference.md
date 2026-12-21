@@ -436,6 +436,17 @@ SIGINT/SIGTERM end every stream, close the harness and VMs, and exit 0.
   `GET /api/sessions` lists active devices (`{sessions:[{id,label,createdAt,lastSeenAt,expiresAt,current}]}`);
   `DELETE /api/sessions/:id` revokes a single device session (clearing the cookie with `signedOut: true` when revoking
   the caller's own session); `POST /api/sessions/revoke-all` signs out everywhere.
+  **Passkeys (WebAuthn):** zero-dependency `node:crypto` passkey authentication (ES256 and RS256 >= 2048-bit) stored at
+  `data/state/passkeys.json` (`0600`, max `16`; missing means none, corrupt fails closed and is never overwritten).
+  Passkeys are accepted only on `http://localhost:<bound-port>`, configured `PI_BOT_EXTERNAL_URL` (domain, never IP
+  literal), or active Tailscale Serve `https:` origin — never `127.0.0.1`, `[::1]`, generic `PI_BOT_ALLOWED_HOSTS`, or
+  `X-Forwarded-Proto`. Registration omits `authenticatorAttachment` so cross-device QR sign-in works from any browser.
+  `GET /api/passkeys`, `POST /api/passkeys/register/options`, `POST /api/passkeys/register/verify`, and
+  `DELETE /api/passkeys/:id` manage credentials for the signed-in owner; unauthenticated sign-in uses rate-limited
+  `POST /api/auth/passkey/options` (`409` if none registered for that domain) and `POST /api/auth/passkey/verify`,
+  surfaced on both the 401 sign-in page (`/signin.js` + `/signin.css`) and the React signed-out screen while keeping
+  the no-JS `<form method="post" action="/signin">` fallback. `revokeAll()` clears pending passkey challenges while
+  keeping saved passkeys registered.
 - **Requests:** every `/api` call needs the cookie (401 otherwise). Non-GET requests also need an `Origin` equal to
   `Host` and `Content-Type: application/json` (403 / 415), bodies are limited to 64 KB (413), bad JSON is 400
   (the one exception is the avatar upload below: an image body, 512 KiB).

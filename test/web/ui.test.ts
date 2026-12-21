@@ -87,6 +87,8 @@ test("build:ui produces index.html, app.js (+ map), chunks (+ manifest) and app.
 		"index.html",
 		"manifest.webmanifest",
 		"offline.html",
+		"signin.css",
+		"signin.js",
 		"sw.js",
 		UI_MANIFEST_FILE,
 		"voice-worklet.js",
@@ -254,7 +256,13 @@ test("without a session: / is a 401 sign-in page (strict CSP), assets and the AP
 			assert.equal(index.headers["content-type"], "text/html; charset=utf-8");
 			assert.equal(index.headers["content-security-policy"], STRICT_CSP);
 			assert.match(index.text, /one-time sign-in link/);
-			assert.doesNotMatch(index.text, /<script/i);
+			assert.match(index.text, /<link rel="stylesheet" href="\/signin\.css">/);
+			assert.match(index.text, /<script src="\/signin\.js" defer><\/script>/);
+			const withoutSigninScript = index.text.replace(
+				'<script src="/signin.js" defer></script>',
+				"",
+			);
+			assert.doesNotMatch(withoutSigninScript, /<script|\sstyle=|\son[a-z]+\s*=/i);
 			for (const url of ["/app.js", "/app.css", "/app.js.map", "/api/bots"]) {
 				assert.equal((await h.request("GET", url, { cookie: false })).status, 401, url);
 			}

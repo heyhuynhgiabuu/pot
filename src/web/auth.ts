@@ -117,11 +117,13 @@ function safeEqual(a: Buffer, b: Buffer): boolean {
 
 export class Auth {
 	private readonly cookieKey: Buffer;
+	private readonly webauthnUserKey: Buffer;
 	private readonly now: () => number;
 	/** SHA-256 of each outstanding sign-in token → expiry (epoch ms). */
 	private readonly tokens: { hash: Buffer; expires: number }[] = [];
 	/** In-memory latest activity timestamp per session id so `GET /api/sessions` stays fresh between throttled disk writes. */
 	private readonly lastSeen = new Map<string, number>();
+	private readonly revokeAllListeners = new Set<() => void>();
 	private readonly store: SessionStore;
 	private readonly signinStore?: SigninTokenStore;
 
@@ -133,9 +135,28 @@ export class Auth {
 	) {
 		// The label stays v1: the cookie's `v2` prefix, not the key, is what refuses stateless v1 cookies.
 		this.cookieKey = createHmac("sha256", ownerKey).update("pibot-session-cookie-v1").digest();
+		this.webauthnUserKey = createHmac("sha256", ownerKey).update("pot-webauthn-user-v1").digest();
 		this.store = store;
 		this.now = now;
 		this.signinStore = signinStore;
+	}
+
+	/** Opaque deterministic WebAuthn `user.id` bytes derived from `owner.key`. */
+	passkeyUserHandle(): Buffer {
+		return Buffer.from(this.webauthnUserKey);
+	}
+
+	/** Unpadded base64url form of `passkeyUserHandle()` for WebAuthn options JSON. */
+	passkeyUserId(): string {
+		return this.webauthnUserKey.toString("base64url");
+	}
+
+	/** Subscribe to `revokeAll()` so ephemeral ceremonies (e.g. passkey challenges) clear immediately. */
+	onRevokeAll(listener: () => void): () => void {
+		this.revokeAllListeners.add(listener);
+		return () => {
+			this.revokeAllListeners.delete(listener);
+		};
 	}
 
 	/** A fresh one-time sign-in token (the caller prints it inside a URL; it is never stored in clear). */
@@ -285,6 +306,7 @@ export class Auth {
 		this.lastSeen.clear();
 		this.tokens.length = 0;
 		this.signinStore?.clear();
+		for (const listener of this.revokeAllListeners) listener();
 	}
 
 	/** The nonce and expiry of a well-formed, correctly signed, unexpired v2 cookie (the store is not asked). */

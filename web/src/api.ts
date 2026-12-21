@@ -803,6 +803,45 @@ export type SessionInfo = {
 	current: boolean;
 };
 
+/** Safe passkey summary returned by `GET /api/passkeys`. */
+export type PasskeyInfo = {
+	id: string;
+	label: string;
+	rpId: string;
+	createdAt: number;
+	lastUsedAt?: number;
+};
+
+/** Reply of `GET /api/passkeys`. */
+export type PasskeysResponse = {
+	passkeys: PasskeyInfo[];
+	supported: boolean;
+	rpId?: string;
+};
+
+/** Reply of `POST /api/passkeys/register/options`. */
+export type PasskeyRegisterOptionsResponse = {
+	ceremonyId: string;
+	publicKey: {
+		challenge: string;
+		rp: { name: string; id: string };
+		user: { id: string; name: string; displayName: string };
+		pubKeyCredParams: { type: "public-key"; alg: number }[];
+		attestation: "none" | "indirect" | "direct" | "enterprise";
+		timeout: number;
+		excludeCredentials: {
+			type: "public-key";
+			id: string;
+			transports?: ("usb" | "nfc" | "ble" | "smart-card" | "hybrid" | "internal")[];
+		}[];
+		authenticatorSelection: {
+			residentKey?: "required" | "preferred" | "discouraged";
+			requireResidentKey?: boolean;
+			userVerification?: "required" | "preferred" | "discouraged";
+		};
+	};
+};
+
 export const api = {
 	/** M7b1: the owner has seen chat `target` (a bot address or `room:<id>`) up to entry `entryId`; the server never moves the marker back. */
 	seen: (target: string, entryId: number): Promise<{ target: string; entryId: number }> =>
@@ -1442,6 +1481,17 @@ export const api = {
 			if (result.signedOut) clearVoiceStatusCache();
 			return result;
 		}),
+	/** List saved WebAuthn passkeys and whether this address supports passkeys. */
+	listPasskeys: () => call<PasskeysResponse>("GET", "/api/passkeys"),
+	/** Request WebAuthn registration options bound to the current session and address. */
+	passkeyRegisterOptions: () =>
+		call<PasskeyRegisterOptionsResponse>("POST", "/api/passkeys/register/options", {}),
+	/** Verify and store a newly created WebAuthn passkey. */
+	passkeyRegisterVerify: (payload: Record<string, unknown>) =>
+		call<{ passkey: PasskeyInfo }>("POST", "/api/passkeys/register/verify", payload),
+	/** Remove one saved WebAuthn passkey by its SHA-256 id. */
+	deletePasskey: (id: string) =>
+		call<{ ok: boolean }>("DELETE", `/api/passkeys/${encodeURIComponent(id)}`),
 };
 
 const VOICE_STATUS_TTL_MS = 30_000;

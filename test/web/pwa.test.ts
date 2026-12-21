@@ -139,7 +139,13 @@ test("the public paths are exactly the PWA files, a separate allowlist from the 
 test("the sign-in page has a no-JS form that POSTs /signin with a token field", () => {
 	assert.match(SIGN_IN_REQUIRED_HTML, /<form method="post" action="\/signin">/);
 	assert.match(SIGN_IN_REQUIRED_HTML, /<input name="token"/);
-	assert.doesNotMatch(SIGN_IN_REQUIRED_HTML, /<script|\sstyle=/i);
+	assert.match(SIGN_IN_REQUIRED_HTML, /<link rel="stylesheet" href="\/signin\.css">/);
+	assert.match(SIGN_IN_REQUIRED_HTML, /<script src="\/signin\.js" defer><\/script>/);
+	const withoutSigninScript = SIGN_IN_REQUIRED_HTML.replace(
+		'<script src="/signin.js" defer></script>',
+		"",
+	);
+	assert.doesNotMatch(withoutSigninScript, /<script|\sstyle=|\son[a-z]+\s*=/i);
 });
 
 test("the service worker caches only the offline page: no /api, no stream, no app.js", () => {

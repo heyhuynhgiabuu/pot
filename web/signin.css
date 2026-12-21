@@ -1,0 +1,131 @@
+/* Standalone stylesheet for the 401 sign-in pages (served outside app.css). */
+:root {
+	color-scheme: light dark;
+	--bg: #f6f6f5;
+	--surface: #ffffff;
+	--ink: #171717;
+	--ink-2: #525252;
+	--line: #e2e2df;
+	--accent: #171717;
+	--accent-ink: #ffffff;
+	--danger: #b42318;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #111111;
+		--surface: #1b1b1b;
+		--ink: #f3f3f2;
+		--ink-2: #a3a3a0;
+		--line: #2d2d2a;
+		--accent: #f3f3f2;
+		--accent-ink: #111111;
+		--danger: #f97066;
+	}
+}
+
+* {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+	padding: 24px 16px;
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+	font-size: 15px;
+	line-height: 1.5;
+	color: var(--ink);
+	background: var(--bg);
+}
+
+.signin-card {
+	max-width: 440px;
+	margin: 10vh auto 0;
+	padding: 24px;
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	background: var(--surface);
+}
+
+.signin-card h1 {
+	margin: 0 0 12px;
+	font-size: 20px;
+	line-height: 28px;
+	font-weight: 600;
+}
+
+.signin-card p {
+	margin: 0 0 12px;
+	color: var(--ink-2);
+	font-size: 14px;
+}
+
+.signin-card code {
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-size: 13px;
+	color: var(--ink);
+}
+
+.passkey-box {
+	margin: 16px 0;
+	padding-bottom: 16px;
+	border-bottom: 1px solid var(--line);
+}
+
+.passkey-btn {
+	width: 100%;
+	min-height: 40px;
+	padding: 8px 14px;
+	border: 0;
+	border-radius: 8px;
+	background: var(--accent);
+	color: var(--accent-ink);
+	font-size: 14px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.passkey-btn[aria-disabled="true"] {
+	opacity: 0.55;
+	cursor: default;
+}
+
+.passkey-status {
+	margin: 8px 0 0;
+	font-size: 13px;
+	color: var(--danger);
+}
+
+.passkey-status:empty {
+	display: none;
+}
+
+.signin-card form {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.signin-card input {
+	flex: 1 1 200px;
+	min-width: 0;
+	min-height: 38px;
+	padding: 6px 10px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: transparent;
+	color: var(--ink);
+	font-size: 14px;
+}
+
+.signin-card button[type="submit"] {
+	min-height: 38px;
+	padding: 6px 14px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: transparent;
+	color: var(--ink);
+	font-size: 14px;
+	font-weight: 500;
+	cursor: pointer;
+}
