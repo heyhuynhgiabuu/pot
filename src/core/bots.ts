@@ -177,6 +177,8 @@ export type BotRecord = {
 	roleBefore?: Record<string, string>;
 	/** Set at create when a template import made the bot; absent for every other bot, never migrated. */
 	provenance?: BotProvenance;
+	/** Optional default model for background jobs and routines started by this bot; absent = same as bot model. */
+	jobModel?: { provider: string; modelId: string };
 };
 
 /** How many applied role cards keep their old role (the newest ones). */
@@ -254,6 +256,7 @@ const _BOT_DOC_DELETE_POLICY: Record<keyof BotDocValue, "keep" | "reset" | "dele
 	connectors: "delete",
 	roleBefore: "delete",
 	provenance: "delete",
+	jobModel: "delete",
 };
 void _BOT_DOC_DELETE_POLICY;
 
@@ -1113,17 +1116,18 @@ export async function ensureRoomConversation(
 	return record.id;
 }
 
-/** Bind and configure a child with its bot's current role, model, connectors and contextual tool gating. */
+/** Bind and configure a child with its bot's current role, model (or override), connectors and contextual tool gating. */
 export async function configureBotChild(
 	tx: Tx,
 	conversationId: ConversationId,
 	slug: string,
+	options?: { modelOverride?: { provider: string; modelId: string } },
 ): Promise<void> {
 	const bot = await tx.doc(BotDoc, slug, slug);
 	if (!bot.conversationId) throw new Error(`unknown bot ${JSON.stringify(slug)}`);
 	const permissions = await tx.doc(PermissionsDoc);
 	const computerNever = (permissions.computer ?? "allow") === "never" || bot.computer === "never";
-	const model = (await tx.doc(AgentDoc, bot.conversationId)).model;
+	const model = options?.modelOverride ?? (await tx.doc(AgentDoc, bot.conversationId)).model;
 	await configure(tx, conversationId, {
 		instructions: await instructionsFor(tx, slug, bot.role),
 		...(model ? { model: { provider: model.provider, modelId: model.modelId } } : {}),
@@ -1208,6 +1212,23 @@ export async function setBotModel(
 	}, ctx);
 }
 
+/** Set or clear (`null`) a bot's default model for future background jobs and routines. In-flight jobs keep theirs. */
+export async function setBotJobModel(
+	harness: Harness,
+	slug: string,
+	model: ModelRef | null,
+): Promise<void> {
+	const record = await botBySlug(harness, slug);
+	if (!record) throw new Error(`unknown bot ${JSON.stringify(slug)}`);
+	await harness.commit(async (tx) => {
+		const entry = await tx.doc(BotDoc, slug, slug);
+		if (entry.conversationId !== record.conversationId)
+			throw new Error(`unknown bot ${JSON.stringify(slug)}`);
+		if (model === null) delete entry.jobModel;
+		else entry.jobModel = { provider: model.provider, modelId: model.modelId };
+	}, ctx);
+}
+
 /** Configure `model` on every idle bot (and `root` if unbound) whose conversation still has no model set. */
 export async function configureUnsetModels(
 	harness: Harness,
@@ -1272,6 +1293,10 @@ export async function clearDeletedProviderModels(
 			}
 			if (affected && (await botBusy(tx, slug))) {
 				throw new BotBusyError(slug, "remove its model");
+			}
+			// Future jobs only: accepted jobs snapshot their model onto JobDoc at start().
+			if (isRemoved(entry.jobModel)) {
+				delete entry.jobModel;
 			}
 		}
 		const rootBinding = await tx.doc(BindingDoc, root.id);
@@ -1635,6 +1660,7 @@ async function deleteLocked(bot: BotHarness, slug: string): Promise<DeletedBot> 
 		delete entry.computer;
 		delete entry.provenance;
 		delete entry.roleBefore;
+		delete entry.jobModel;
 		const index = await tx.doc(BotIndexDoc);
 		const at = index.slugs.indexOf(slug);
 		if (at >= 0) index.slugs.splice(at, 1);

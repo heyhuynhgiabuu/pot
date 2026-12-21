@@ -20,6 +20,7 @@ import type {
 	Tx,
 } from "@earendil-works/pi-durable";
 import {
+	AgentDoc,
 	AssistantEntry,
 	defineExtension,
 	defineTask,
@@ -688,6 +689,10 @@ function createFireTask(
 	dataDir?: string,
 	blocked?: (conversationId: ConversationId) => Promise<boolean>,
 	blockNote?: (conversationId: ConversationId) => Promise<string | undefined>,
+	blockNoteForProvider?: (
+		provider: string | undefined,
+		conversationId?: ConversationId,
+	) => Promise<string | undefined>,
 ): FireTask {
 	/**
 	 * Stop just the run that holds routine input `submission`: abort the run's own task (its generation, and the tool
@@ -920,11 +925,16 @@ function createFireTask(
 					}
 				}
 				// Spend limit (usage.ts): no run, no connector call; the routine stays on and fires next time.
-				const limitNote = blockNote
-					? await blockNote(conversationId)
-					: (await blocked?.(conversationId))
-						? SPEND_LIMIT_NOTE
-						: undefined;
+				const botForLimit = await botForConversation(runtime, conversationId);
+				const parentAgent = await runtime.snapshot(AgentDoc, conversationId, context);
+				const effectiveProvider = botForLimit?.jobModel?.provider ?? parentAgent?.model?.provider;
+				const limitNote = blockNoteForProvider
+					? await blockNoteForProvider(effectiveProvider, conversationId)
+					: blockNote
+						? await blockNote(conversationId)
+						: (await blocked?.(conversationId))
+							? SPEND_LIMIT_NOTE
+							: undefined;
 				if (limitNote)
 					return finish(runtime, input, { status: "skipped", note: limitNote }, true, context);
 				const handle = await runtime.conversation(conversationId, context);
@@ -1834,6 +1844,11 @@ export type RoutinesOptions = {
 	blocked?: (conversationId: ConversationId) => Promise<boolean>;
 	/** The spend-limit skip note for `conversationId`, if blocked (`"monthly"` wins when both trip). */
 	blockNote?: (conversationId: ConversationId) => Promise<string | undefined>;
+	/** The spend-limit skip note for `provider` on `conversationId`, if blocked (`"monthly"` wins when both trip). */
+	blockNoteForProvider?: (
+		provider: string | undefined,
+		conversationId?: ConversationId,
+	) => Promise<string | undefined>;
 };
 
 /** The conversation whose routines a conversation uses: its bot's (a fork resolves to its bot). */
@@ -1860,6 +1875,7 @@ export function createRoutines(options: RoutinesOptions = {}): Routines {
 		options.dataDir,
 		options.blocked,
 		options.blockNote,
+		options.blockNoteForProvider,
 	);
 	const ops = createOps(fire);
 	const clock = options.now ?? Date.now;

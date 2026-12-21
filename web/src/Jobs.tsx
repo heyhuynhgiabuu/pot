@@ -17,6 +17,8 @@ import { Icon } from "./icons.tsx";
 import { activeJob } from "./job-poll.ts";
 import { Markdown } from "./markdown.tsx";
 import type { Loaded } from "./Panels.tsx";
+import { type EntryDto, type LiveDto, mergeEntries } from "./state.ts";
+import { openJobStream, type StreamStatus } from "./stream.ts";
 import { useNow } from "./Timeline.tsx";
 import { codemodeResultSteps, formatDuration } from "./turns.ts";
 import { dollars } from "./usage-words.ts";
@@ -144,61 +146,185 @@ function JobReceipt(props: JobAddress & { active: boolean; heading: DetailHeadin
 	);
 }
 
-function Transcript({ slug, id, onUnauthorized }: JobAddress) {
-	const [page, setPage] = useState<JobTranscript>();
+function parseEventCursor(eventId: string): number {
+	return /^\d{1,15}$/.test(eventId) ? Number(eventId) : 0;
+}
+
+function advanceCursor(current: number, entries: readonly EntryDto[], eventId: string): number {
+	const lastId = entries.at(-1)?.id ?? 0;
+	return Math.max(current, lastId, parseEventCursor(eventId));
+}
+
+function Transcript({ slug, id, isActive, onUnauthorized }: JobAddress & { isActive: boolean }) {
+	const [entries, setEntries] = useState<EntryDto[]>([]);
+	const [nextBefore, setNextBefore] = useState<number>();
+	const [hasLoaded, setHasLoaded] = useState(false);
+	const [live, setLive] = useState<LiveDto>();
+	const [streamStatus, setStreamStatus] = useState<StreamStatus>();
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string>();
+	const cursorRef = useRef(0);
+	const gapGenRef = useRef(0);
+	const hasLoadedRef = useRef(false);
+	const isActiveRef = useRef(isActive);
+	isActiveRef.current = isActive;
+
 	useEffect(() => {
 		let mounted = true;
-		void api
-			.jobTranscript(slug, id)
-			.then(
-				(data) => {
-					if (mounted) setPage(data);
-				},
-				(reason: unknown) => {
-					if (!mounted) return;
-					if (reason instanceof UnauthorizedError) onUnauthorized();
-					else setError(reason instanceof Error ? reason.message : String(reason));
-				},
-			)
-			.finally(() => {
-				if (mounted) setLoading(false);
-			});
+		const fetchPage = async (opts?: { replaceOnGap?: boolean; keepError?: boolean }) => {
+			const startGen = gapGenRef.current;
+			try {
+				const data = await api.jobTranscript(slug, id);
+				if (!mounted || gapGenRef.current !== startGen) return;
+				setEntries((old) => {
+					const merged = mergeEntries(old, data.entries);
+					cursorRef.current = Math.max(cursorRef.current, merged.at(-1)?.id ?? 0);
+					return merged;
+				});
+				setNextBefore((old) => (opts?.replaceOnGap ? data.nextBefore : (old ?? data.nextBefore)));
+				hasLoadedRef.current = true;
+				setHasLoaded(true);
+				if (!opts?.replaceOnGap && !opts?.keepError) setError(undefined);
+			} catch (reason) {
+				if (!mounted || gapGenRef.current !== startGen) return;
+				if (reason instanceof UnauthorizedError) onUnauthorized();
+				else setError(reason instanceof Error ? reason.message : String(reason));
+			} finally {
+				if (mounted && gapGenRef.current === startGen) setLoading(false);
+			}
+		};
+
+		if (!isActive) {
+			setLive(undefined);
+			setStreamStatus(undefined);
+			setLoading(true);
+			void fetchPage();
+			return () => {
+				mounted = false;
+			};
+		}
+
+		setLoading(true);
+		let gotSnapshot = false;
+		let initialFailures = 0;
+		const stop = openJobStream(slug, id, {
+			cursor: () => cursorRef.current,
+			shouldReconnect: () => isActiveRef.current,
+			onSnapshot: (event, eventId) => {
+				if (!mounted) return;
+				gotSnapshot = true;
+				initialFailures = 0;
+				if (event.gap) {
+					gapGenRef.current += 1;
+					setEntries(() => {
+						const merged = mergeEntries([], event.entries);
+						cursorRef.current = advanceCursor(0, merged, eventId);
+						return merged;
+					});
+					setNextBefore(event.nextBefore);
+					setLive(event.live);
+					hasLoadedRef.current = true;
+					setHasLoaded(true);
+					setLoading(true);
+					setError(undefined);
+					void fetchPage({ replaceOnGap: true });
+					return;
+				}
+				setEntries((old) => {
+					const merged = mergeEntries(old, event.entries);
+					cursorRef.current = advanceCursor(cursorRef.current, merged, eventId);
+					return merged;
+				});
+				setNextBefore((old) => (old !== undefined ? old : event.nextBefore));
+				setLive(event.live);
+				hasLoadedRef.current = true;
+				setHasLoaded(true);
+				setLoading(false);
+				setError(undefined);
+			},
+			onUpdate: (event, eventId) => {
+				if (!mounted) return;
+				setEntries((old) => {
+					const merged = mergeEntries(old, event.entries);
+					cursorRef.current = advanceCursor(cursorRef.current, merged, eventId);
+					return merged;
+				});
+				setLive(event.live);
+			},
+			onStatus: (status) => {
+				if (!mounted) return;
+				setStreamStatus(status);
+				if (status === "reconnecting" && !gotSnapshot) {
+					initialFailures += 1;
+					if (initialFailures >= 2 && !hasLoadedRef.current) {
+						setError(tr("Live transcript is unavailable. Showing latest messages."));
+						void fetchPage({ keepError: true });
+					}
+				}
+			},
+			onUnauthorized: () => {
+				if (mounted) onUnauthorized();
+			},
+		});
 		return () => {
 			mounted = false;
+			stop();
 		};
-	}, [slug, id, onUnauthorized]);
+	}, [slug, id, isActive, onUnauthorized]);
+
 	const load = async (before?: number) => {
+		const startGen = gapGenRef.current;
 		setError(undefined);
 		setLoading(true);
 		try {
 			const next = await api.jobTranscript(slug, id, before);
-			setPage((old) =>
-				before ? { ...next, entries: [...next.entries, ...(old?.entries ?? [])] } : next,
-			);
+			if (gapGenRef.current !== startGen) return;
+			setEntries((old) => {
+				const merged = mergeEntries(old, next.entries);
+				cursorRef.current = Math.max(cursorRef.current, merged.at(-1)?.id ?? 0);
+				return merged;
+			});
+			setNextBefore((old) => (before === undefined ? (old ?? next.nextBefore) : next.nextBefore));
+			hasLoadedRef.current = true;
+			setHasLoaded(true);
 		} catch (reason) {
+			if (gapGenRef.current !== startGen) return;
 			if (reason instanceof UnauthorizedError) onUnauthorized();
 			else setError(reason instanceof Error ? reason.message : String(reason));
 		} finally {
-			setLoading(false);
+			if (gapGenRef.current === startGen) setLoading(false);
 		}
 	};
+
+	const streamLabel =
+		streamStatus === "live"
+			? tr("Live")
+			: streamStatus === "reconnecting"
+				? tr("Reconnecting…")
+				: streamStatus === "connecting"
+					? tr("Connecting…")
+					: undefined;
+
 	return (
 		// biome-ignore lint/a11y/noNoninteractiveTabindex: the capped transcript must be keyboard-scrollable.
 		<section className="job-transcript" aria-label={tr("Job transcript")} tabIndex={0}>
 			<div className="job-actions">
-				{page?.nextBefore ? (
+				{streamLabel ? (
+					<span className="job-live-status" data-status={streamStatus} role="status">
+						{streamLabel}
+					</span>
+				) : null}
+				{nextBefore ? (
 					<button
 						type="button"
 						className="ghost small"
 						disabled={loading}
-						onClick={() => void load(page.nextBefore)}
+						onClick={() => void load(nextBefore)}
 					>
 						{tr("Load older")}
 					</button>
 				) : null}
-				{page ? (
+				{!isActive && hasLoaded ? (
 					<button
 						type="button"
 						className="ghost small"
@@ -210,14 +336,21 @@ function Transcript({ slug, id, onUnauthorized }: JobAddress) {
 				) : null}
 			</div>
 			{error ? <Alert message={error} /> : null}
-			{loading && !page ? <p className="quiet">{tr("Loading transcript…")}</p> : null}
-			{page ? <JobTranscriptEntries entries={page.entries} /> : <ol />}
+			{loading && !hasLoaded ? <p className="quiet">{tr("Loading transcript…")}</p> : null}
+			{hasLoaded ? (
+				<JobTranscriptEntries entries={entries} live={isActive ? live : undefined} />
+			) : (
+				<ol />
+			)}
 		</section>
 	);
 }
 
-/** Render the visible lines of a job transcript page. */
-export function JobTranscriptEntries({ entries }: Pick<JobTranscript, "entries">) {
+/** Render the visible lines of a job transcript page (plus live partial/tool rows while active). */
+export function JobTranscriptEntries({
+	entries,
+	live,
+}: Pick<JobTranscript, "entries"> & { live?: LiveDto }) {
 	const rows = entries.flatMap((entry) => {
 		const id = String(entry.id);
 		if (entry.kind === "user" || entry.kind === "assistant")
@@ -238,12 +371,43 @@ export function JobTranscriptEntries({ entries }: Pick<JobTranscript, "entries">
 			text: [step.detail, step.explanation?.text].filter(Boolean).join(" · "),
 		}));
 	});
+	const liveRows: { id: string; label: string; text: string }[] = [];
+	if (live?.busy) {
+		for (const tool of live.tools) {
+			if (tool.name === "codemode") continue;
+			liveRows.push({
+				id: `live-tool-${tool.callId}`,
+				label: tool.name,
+				text: tool.status,
+			});
+		}
+		for (const call of live.nested ?? []) {
+			liveRows.push({
+				id: `live-nested-${call.id}`,
+				label: call.app,
+				text: [call.verb, call.object, call.subject, call.status].filter(Boolean).join(" · "),
+			});
+		}
+		if (live.partial) {
+			liveRows.push({
+				id: "live-partial",
+				label: tr("Bot"),
+				text: live.partial,
+			});
+		}
+	}
 	return (
 		<>
-			{!rows.length ? <p className="quiet">{tr("No messages yet.")}</p> : null}
+			{!rows.length && !liveRows.length ? <p className="quiet">{tr("No messages yet.")}</p> : null}
 			<ol>
 				{rows.map((row) => (
 					<li key={row.id}>
+						<strong>{row.label}</strong>
+						<p>{row.text}</p>
+					</li>
+				))}
+				{liveRows.map((row) => (
+					<li key={row.id} className="job-transcript-live">
 						<strong>{row.label}</strong>
 						<p>{row.text}</p>
 					</li>
@@ -350,6 +514,11 @@ export function JobCard(props: {
 								{tr("{duration} elapsed", {
 									duration: formatDuration((job?.endedAt || now) - start),
 								})}
+							</span>
+						) : null}
+						{job?.model ? (
+							<span className="job-model" title={`${job.model.provider}/${job.model.modelId}`}>
+								{job.model.modelId}
 							</span>
 						) : null}
 					</div>
@@ -480,7 +649,7 @@ export function JobCard(props: {
 							</div>
 						</form>
 					) : null}
-					{transcript ? <Transcript {...jobAddress} /> : null}
+					{transcript ? <Transcript {...jobAddress} isActive={isActive} /> : null}
 					<details
 						className="work-receipt"
 						onToggle={(event) => setReceipt(event.currentTarget.open)}

@@ -732,6 +732,9 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Load older": "Tải cũ hơn",
 	"Refresh transcript": "Làm mới nhật ký",
 	"Loading transcript…": "Đang tải nhật ký…",
+	Live: "Trực tiếp",
+	"Live transcript is unavailable. Showing latest messages.":
+		"Không mở được nhật ký trực tiếp. Đang hiển thị các tin nhắn mới nhất.",
 	Instructions: "Hướng dẫn",
 	"No messages yet.": "Chưa có tin nhắn nào.",
 	"Job cancelled.": "Việc chạy nền đã bị huỷ.",
@@ -1016,6 +1019,11 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Used by new bots.": "Dùng cho các trợ lý mới tạo.",
 	"Couldn't change the model.": "Không đổi được mô hình.",
 	"Model for {name}": "Mô hình cho {name}",
+	"Couldn't change the background job model.": "Không đổi được mô hình cho việc chạy nền.",
+	"Background job model": "Mô hình cho việc chạy nền",
+	"Same as bot": "Giống trợ lý chính",
+	"Used for future background jobs and routines. In-flight jobs keep their current model.":
+		"Dùng cho việc chạy nền và lịch tự động sắp tới. Việc đang chạy giữ nguyên mô hình hiện tại.",
 	"Import Memory": "Nhập trí nhớ",
 	"Start Import": "Bắt đầu nhập",
 	"Transfer your preferences and context from another AI assistant.":

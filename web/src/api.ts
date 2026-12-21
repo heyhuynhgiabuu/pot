@@ -120,6 +120,8 @@ export type BotInfo = {
 	tools?: readonly string[];
 	/** The model it runs on (M3); null when it has none. */
 	model?: ModelRef | null;
+	/** Optional default model for future background jobs and routines; absent = same as bot model. */
+	jobModel?: ModelRef;
 	/**
 	 * Set only when a template import made the bot (tighten-only import): how the file arrived, the http(s) origin a
 	 * link came through when known, when, and `verified` always false — the dialog's "Unverified template".
@@ -357,6 +359,8 @@ export type JobInfo = {
 	hasTranscript: boolean;
 	summary: string;
 	quiet: boolean;
+	/** Model override used by this job when it differs from the bot's main model. */
+	model?: ModelRef;
 };
 
 /** One queued or running task in the sidebar's "Running now" list. */
@@ -1280,6 +1284,9 @@ export const api = {
 	/** 400 = not available, 409 = the bot is busy. */
 	setBotModel: (slug: string, model: ModelRef): Promise<{ bot: BotInfo }> =>
 		call("PUT", `${bot(slug)}/model`, model),
+	/** Set or clear (`null`) the bot's default model for future background jobs and routines. */
+	setBotJobModel: (slug: string, model: ModelRef | null): Promise<{ bot: BotInfo }> =>
+		call("PUT", `${bot(slug)}/job-model`, model === null ? { model: null } : model),
 	subscriptions: (): Promise<{ providers: ProviderRow[] }> =>
 		call("GET", "/api/settings/subscriptions"),
 	startLogin: (

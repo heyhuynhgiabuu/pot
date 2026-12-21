@@ -11,6 +11,8 @@ export type StreamStatus = "connecting" | "live" | "reconnecting";
 export type StreamHandlers<S = SnapshotEvent, U = UpdateEvent> = {
 	/** The newest entry id the client holds (0 = none): where a reconnect resumes. */
 	cursor(): number;
+	/** Optional gate checked before reconnecting after `end` or error; false stops the stream permanently. */
+	shouldReconnect?(): boolean;
 	onSnapshot(event: S, eventId: string): void;
 	onUpdate(event: U, eventId: string): void;
 	onStatus(status: StreamStatus): void;
@@ -38,6 +40,20 @@ export function openRoomStream(
 	deps?: StreamDeps,
 ): () => void {
 	return openStreamAt(`/api/rooms/${encodeURIComponent(id)}/stream`, handlers, deps);
+}
+
+/** Opens a background job's live transcript stream (`/api/bots/:slug/jobs/:id/stream`). */
+export function openJobStream(
+	slug: string,
+	id: string,
+	handlers: StreamHandlers,
+	deps?: StreamDeps,
+): () => void {
+	return openStreamAt(
+		`/api/bots/${encodeURIComponent(slug)}/jobs/${encodeURIComponent(id)}/stream`,
+		handlers,
+		deps,
+	);
 }
 
 type StreamEventLike = { data?: unknown; lastEventId?: string };
@@ -100,6 +116,10 @@ function openStreamAt<S, U>(
 		source?.close();
 		source = undefined;
 		if (stopped) return;
+		if (handlers.shouldReconnect?.() === false) {
+			stopped = true;
+			return;
+		}
 		const myEpoch = ++epoch;
 		handlers.onStatus("reconnecting");
 		failures++;
@@ -113,6 +133,13 @@ function openStreamAt<S, U>(
 
 	const wakeReconnect = (): void => {
 		if (stopped) return;
+		if (handlers.shouldReconnect?.() === false) {
+			stopped = true;
+			clearTimer();
+			source?.close();
+			source = undefined;
+			return;
+		}
 		clearTimer();
 		failures = 0;
 		const myEpoch = ++epoch;

@@ -230,14 +230,24 @@ export type Usage = {
 	setBotLimit(slug: string, weeklyUsd: number | null): Promise<BotLimitState>;
 	/** Which spend limit blocks `conversationId`, if any (`"monthly"` wins when both trip). */
 	blockReason(conversationId: ConversationId): Promise<"monthly" | "weekly" | undefined>;
+	/** Which spend limit blocks `provider` on `conversationId`, if any (`"monthly"` wins when both trip). */
+	blockReasonForProvider(
+		provider: string | undefined,
+		conversationId?: ConversationId,
+	): Promise<"monthly" | "weekly" | undefined>;
 	/** The routine/job skip note for `conversationId`, if blocked (`"monthly"` wins when both trip). */
 	blockNote(conversationId: ConversationId): Promise<string | undefined>;
+	/** The routine/job skip note for `provider` on `conversationId`, if blocked (`"monthly"` wins when both trip). */
+	blockNoteForProvider(
+		provider: string | undefined,
+		conversationId?: ConversationId,
+	): Promise<string | undefined>;
 	/** Whether new work of `conversationId` must not start: the limit is reached and its model is billed by API key. */
 	blocks(conversationId: ConversationId): Promise<boolean>;
 	/** Whether a provider's next call is blocked by the monthly or (when `conversationId` is given) per-bot weekly limit. */
 	blocksProvider(provider: string, conversationId?: ConversationId): Promise<boolean>;
 	/** Put the limit card in the chat of `conversationId` (once per conversation, period and limit amount while the process runs). */
-	noteLimit(conversationId: ConversationId): Promise<void>;
+	noteLimit(conversationId: ConversationId, providerOverride?: string): Promise<void>;
 	/** The week that starts on the Monday of `from` (default: this week). */
 	report(from?: string): Promise<UsageReport>;
 	/** The ledger itself (tests). */
@@ -368,32 +378,53 @@ export function createUsage(options: {
 	const providerOf = async (conversationId: ConversationId): Promise<string | undefined> =>
 		(await opened().harness.snapshot(AgentDoc, conversationId, ctx))?.model?.provider;
 
-	const blockReason = async (
-		conversationId: ConversationId,
+	const blockReasonForProvider = async (
+		provider: string | undefined,
+		conversationId?: ConversationId,
 	): Promise<"monthly" | "weekly" | undefined> => {
-		const provider = await providerOf(conversationId);
 		if (provider !== undefined && (await billingOf(provider)) !== "api") return undefined;
 		if ((await limit()).reached) return "monthly";
+		if (conversationId === undefined) return undefined;
 		const bot = await botForConversation(opened().harness, conversationId);
 		if (bot && (await botLimitFor(bot)).reached) return "weekly";
 		return undefined;
 	};
 
-	const blockNote = async (conversationId: ConversationId): Promise<string | undefined> => {
-		const reason = await blockReason(conversationId);
+	const blockReason = async (
+		conversationId: ConversationId,
+	): Promise<"monthly" | "weekly" | undefined> =>
+		blockReasonForProvider(await providerOf(conversationId), conversationId);
+
+	const reasonToNote = (reason: "monthly" | "weekly" | undefined): string | undefined => {
 		if (reason === "monthly") return SPEND_LIMIT_NOTE;
 		if (reason === "weekly") return WEEKLY_LIMIT_NOTE;
 		return undefined;
 	};
 
+	const blockNoteForProvider = async (
+		provider: string | undefined,
+		conversationId?: ConversationId,
+	): Promise<string | undefined> =>
+		reasonToNote(await blockReasonForProvider(provider, conversationId));
+
+	const blockNote = async (conversationId: ConversationId): Promise<string | undefined> =>
+		reasonToNote(await blockReason(conversationId));
+
 	const blocks = async (conversationId: ConversationId): Promise<boolean> =>
 		(await blockReason(conversationId)) !== undefined;
 
-	const noteLimit = async (conversationId: ConversationId): Promise<void> => {
+	const noteLimit = async (
+		conversationId: ConversationId,
+		providerOverride?: string,
+	): Promise<void> => {
 		const { harness: h } = opened();
+		const originalConversationId = conversationId;
 		const meta = await h.snapshot(JobMetaDoc, conversationId, ctx);
 		if (meta?.jobId) conversationId = meta.parentConversation as ConversationId;
-		const reason = await blockReason(conversationId);
+		const reason =
+			providerOverride !== undefined
+				? await blockReasonForProvider(providerOverride, conversationId)
+				: await blockReason(originalConversationId);
 		if (reason === "weekly") {
 			const bot = await botForConversation(h, conversationId);
 			if (!bot) return;
@@ -683,12 +714,13 @@ export function createUsage(options: {
 		const key = String(runTask);
 		if (!stopping.has(key)) {
 			stopping.add(key);
+			const effectiveProvider = await providerOf(api.conversationId);
 			// Not awaited: the abort settles this very task, which is waiting in this hook.
 			void h
 				.abortTask(runTask, ctx)
 				.catch(() => {})
 				.finally(() => stopping.delete(key));
-			void noteLimit(api.conversationId).catch(() => {});
+			void noteLimit(api.conversationId, effectiveProvider).catch(() => {});
 		}
 		await abortedOrLater(context.abortSignal, ABORT_WAIT_MS);
 	};
@@ -790,7 +822,9 @@ export function createUsage(options: {
 			return botLimitFor(bot);
 		},
 		blockReason,
+		blockReasonForProvider,
 		blockNote,
+		blockNoteForProvider,
 		blocks,
 		async blocksProvider(provider, conversationId) {
 			if ((await billingOf(provider)) !== "api") return false;
