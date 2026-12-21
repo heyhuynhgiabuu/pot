@@ -1027,7 +1027,7 @@ test("wiring: the two entry points branch on the file (a Library row, a message 
 	// The panel's default opener: images open the lightbox, media files open LibraryMediaModal, doc files open LibraryDocModal, the rest go to the new tab.
 	assert.match(
 		pane,
-		/const open =\s*props\.onOpen \?\?\s*\(\(path: string\) => \{\s*if \(filePreviewable\(path\)\) props\.onDismissOverlay\?\.\(\);\s*openFileOrLightbox\(\s*slug,\s*path,\s*files\.map\(\(file\) => file\.path\),\s*\(one\) => \{\s*const found = files\.find\(\(file\) => file\.path === one\);\s*if \(found && mediaKind\(one\)\) setMediaFile\(found\);\s*else if \(found && libraryDocKind\(one\)\) setPreviewFile\(found\);\s*else openLibraryFile\(slug, one\);\s*\},\s*\);\s*\}\);/,
+		/const open =\s*props\.onOpen \?\?\s*\(\(path: string\) => \{\s*if \(filePreviewable\(path\)\) props\.onDismissOverlay\?\.\(\);\s*openFileOrLightbox\(\s*slug,\s*path,\s*files\.map\(\(file\) => file\.path\),\s*\(one\) => \{\s*const found = files\.find\(\(file\) => file\.path === one\);\s*if \(found && mediaKind\(one\)\) setMediaFile\(found\);\s*else if \(found && libraryDocKind\(one\)\) setPreviewFile\(found\);\s*else if \(found && isHtmlWidgetPath\(one\)\) setWidgetFile\(found\);\s*else openLibraryFile\(slug, one\);\s*\},\s*\);\s*\}\);/,
 	);
 	assert.match(pane, /onClick=\{\(\) => open\(file\.path\)\}/, "the row's own click");
 	assert.match(

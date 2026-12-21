@@ -2,10 +2,15 @@
 // that keeps the list true. The server lists (GET /api/bots/:slug/library) and serves (…/library/file?path=…); the page only
 // asks, ~10 s apart, while the pane is open, the Library tab is active and the tab is visible. No React: the clock, the
 // visibility and the request are injected so a test drives them (same shape as computer.ts).
-import { LIBRARY_DOC_MAX_BYTES, playableMediaKind } from "../../src/shared/media-limits.ts";
+import {
+	isHtmlWidgetPath,
+	LIBRARY_DOC_MAX_BYTES,
+	LIBRARY_WIDGET_MAX_BYTES,
+	playableMediaKind,
+} from "../../src/shared/media-limits.ts";
 import { UnauthorizedError } from "./api.ts";
 
-export { LIBRARY_DOC_MAX_BYTES };
+export { isHtmlWidgetPath, LIBRARY_DOC_MAX_BYTES, LIBRARY_WIDGET_MAX_BYTES };
 
 /**
  * One file of the library: `path` is relative to the workspace and "/"-separated, `mtime` the server's modification time —
@@ -40,6 +45,11 @@ export function libraryDocKind(path: string): LibraryDocKind | undefined {
 /** The URL a row opens in a new tab: the bytes of one file (inline for images, text and PDF, a download for the rest). */
 export function libraryFileUrl(slug: string, path: string): string {
 	return `/api/bots/${encodeURIComponent(slug)}/library/file?path=${encodeURIComponent(path)}`;
+}
+
+/** The dedicated sandboxed preview URL for `.html`/`.htm` Library files framed by the authenticated app shell. */
+export function libraryWidgetUrl(slug: string, path: string): string {
+	return `/api/bots/${encodeURIComponent(slug)}/library/widget?path=${encodeURIComponent(path)}`;
 }
 
 export type FileKind = "image" | "video" | "audio" | "text" | "pdf" | "other";

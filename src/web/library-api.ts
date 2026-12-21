@@ -18,7 +18,11 @@ import {
 	writeLibraryMarkdownFile,
 } from "../core/library.ts";
 import { RUNS_MOUNT } from "../sandbox/run-folders.ts";
-import { isForcedAttachmentName } from "../shared/media-limits.ts";
+import {
+	isForcedAttachmentName,
+	isHtmlWidgetPath,
+	LIBRARY_WIDGET_MAX_BYTES,
+} from "../shared/media-limits.ts";
 import type { ApiResult } from "./api.ts";
 import { resolveBot } from "./api.ts";
 import { HttpError } from "./http.ts";
@@ -27,6 +31,11 @@ import { HttpError } from "./http.ts";
 export const LIBRARY_INLINE_MAX_BYTES = 5 * 1024 * 1024;
 /** Maximum JSON body size for `PUT /api/bots/:slug/library/file` (room for JSON-escaped 512 KiB Markdown). */
 export const LIBRARY_DOC_BODY_LIMIT = 3 * 1024 * 1024;
+/** Strict offline sandbox CSP for HTML widget previews framed by authenticated `GET /`. */
+export const WIDGET_CSP =
+	"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts; frame-ancestors 'self'";
+const WIDGET_PERMISSIONS_POLICY =
+	"camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-read=(), clipboard-write=()";
 
 /**
  * `GET /api/bots/:slug/library` → `{ files: [{ path, size, mtime, pinned? }], truncated }`: the regular files of the
@@ -372,6 +381,88 @@ export async function deleteLibraryFileApi(
 		if (!(error instanceof Error && /^unknown bot /.test(error.message))) throw error;
 	}
 	return { status: 200, json: { ok: true, path: relative } };
+}
+
+/**
+ * `GET /api/bots/:slug/library/widget?path=<relative path>` (HEAD: no body): serve an `.html`/`.htm` workspace file
+ * inline inside an isolated sandbox (`sandbox allow-scripts`, opaque origin, no network/cookies/app access, capped at
+ * `LIBRARY_WIDGET_MAX_BYTES`). Leaves `GET /library/file` untouched as an `application/octet-stream` attachment.
+ */
+export async function libraryWidgetApi(
+	bot: BotHarness,
+	slug: string,
+	req: IncomingMessage,
+	res: ServerResponse,
+	url: URL,
+): Promise<undefined> {
+	const { record } = await resolveBot(bot, slug); // 404 first
+	if (req.headers["sec-fetch-site"] === "cross-site") {
+		throw new HttpError(403, "cross-site widget requests are not allowed");
+	}
+	const rawPath = url.searchParams.get("path") ?? "";
+	let handle: Awaited<ReturnType<typeof openLibraryFile>>;
+	try {
+		handle = await openLibraryFile(bot.libraryRootsFor(record.slug), rawPath);
+	} catch (error) {
+		throw libraryHttpError(error);
+	}
+	let handedOff = false;
+	try {
+		if (res.destroyed || res.closed) return undefined;
+		if (!isHtmlWidgetPath(rawPath)) {
+			throw new HttpError(400, "only .html and .htm files can be previewed as widgets");
+		}
+		if (handle.size > LIBRARY_WIDGET_MAX_BYTES) {
+			throw new HttpError(413, "that HTML file is too big to preview here (over 1 MiB)");
+		}
+		const prefix = await handle.readPrefix(64 * 1024);
+		if (res.destroyed || res.closed) return undefined;
+		const sniffed = sniffFile(prefix, { prefix: prefix.length < handle.size });
+		if (sniffed.kind !== "text") {
+			throw new HttpError(400, "only UTF-8 text HTML files can be previewed as widgets");
+		}
+		const etag = libraryEtag(handle.size, handle.mtimeMs);
+		const common = {
+			"Content-Security-Policy": WIDGET_CSP,
+			"X-Frame-Options": "SAMEORIGIN",
+			"X-Content-Type-Options": "nosniff",
+			"Cross-Origin-Resource-Policy": "same-origin",
+			"Referrer-Policy": "no-referrer",
+			"Cache-Control": "no-store",
+			"Permissions-Policy": WIDGET_PERMISSIONS_POLICY,
+			ETag: etag,
+		};
+		if (matches(req.headers["if-none-match"], etag)) {
+			res.writeHead(304, common);
+			res.end();
+			return undefined;
+		}
+		res.writeHead(200, {
+			...common,
+			"Content-Type": "text/html; charset=utf-8",
+			"Content-Disposition": "inline",
+			"Content-Length": handle.size,
+		});
+		if (req.method === "HEAD" || handle.size === 0) {
+			res.end();
+			return undefined;
+		}
+		const stream = handle.createRangeStream(0, handle.size - 1);
+		handedOff = true;
+		const cleanup = (): void => {
+			if (!stream.destroyed) stream.destroy();
+			void handle.close();
+		};
+		res.once("close", cleanup);
+		stream.once("error", () => {
+			cleanup();
+			if (!res.destroyed) res.destroy();
+		});
+		stream.pipe(res);
+		return undefined;
+	} finally {
+		if (!handedOff) await handle.close();
+	}
 }
 
 /**

@@ -10,6 +10,14 @@ export const LIBRARY_MAX_FILE_BYTES = UPLOAD_MAX_BYTES;
 export const LIBRARY_MEDIA_MAX_BYTES = UPLOAD_MEDIA_MAX_BYTES;
 /** Maximum raw byte size previewed or edited inside `LibraryDocModal` (512 KiB). */
 export const LIBRARY_DOC_MAX_BYTES = 512 * 1024;
+/** Maximum raw byte size rendered inside the sandboxed HTML widget iframe (1 MiB). */
+export const LIBRARY_WIDGET_MAX_BYTES = 1024 * 1024;
+
+/** True when `pathOrName` ends with `.html` or `.htm` (case-insensitive, excluding dotfiles like `.html`). */
+export function isHtmlWidgetPath(pathOrName: string): boolean {
+	const ext = fileExtension(pathOrName);
+	return ext === "html" || ext === "htm";
+}
 
 /** File names that browsers may execute as markup/script if served inline, regardless of byte content. */
 export const FORCED_ATTACHMENT_NAME_RE = /\.(?:html?|svg|xhtml)$/i;

@@ -9,6 +9,13 @@
 export const HTML_CSP =
 	"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
+/**
+ * CSP of the authenticated app shell (`GET /` only): identical to `HTML_CSP` except `frame-src 'self'` so the
+ * sandboxed HTML widget viewer can frame `/api/bots/:slug/library/widget` without weakening `/signin` or error pages.
+ */
+export const APP_CSP =
+	"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
 /** `GET /` without a valid session cookie (status 401). */
 export const SIGN_IN_REQUIRED_HTML = `<!doctype html>
 <html lang="en">

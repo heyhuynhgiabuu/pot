@@ -1744,4 +1744,11 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Comments are too long to send in one message ({n} characters).":
 		"Các góp ý quá dài để gửi trong một tin nhắn ({n} ký tự).",
 	"Add a comment before sending.": "Hãy thêm góp ý trước khi gửi.",
+	"Widget view": "Chế độ xem tiện ích HTML",
+	Preview: "Xem trước",
+	Source: "Mã nguồn",
+	"This HTML file is too large to preview here.": "Tệp HTML này quá lớn để xem trước ở đây.",
+	"Runs in an isolated sandbox without network, cookies, or app access.":
+		"Chạy trong khung cách ly, không có mạng, cookie hay quyền truy cập ứng dụng.",
+	"Couldn't load the source.": "Không tải được mã nguồn.",
 };

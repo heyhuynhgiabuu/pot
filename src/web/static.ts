@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { CONNECTOR_PRESETS } from "../shared/connector-presets.ts";
 import { HttpError } from "./http.ts";
-import { HTML_CSP } from "./page.ts";
+import { APP_CSP, HTML_CSP } from "./page.ts";
 
 /** Where `npm run build:ui` writes (repo root `dist/ui`). */
 export const DEFAULT_UI_DIR = path.resolve(import.meta.dirname, "..", "..", "dist", "ui");
@@ -27,6 +27,8 @@ export type StaticFile = {
 	file: string;
 	type: string;
 	html: boolean;
+	/** Override `HTML_CSP` for this specific HTML response (used only by authenticated `GET /`). */
+	csp?: string;
 	/** Extra response headers (the service worker's scope). */
 	headers?: Record<string, string>;
 	/** Text placed inside `<div id="root">` until the app's script replaces it (the import shell only). */
@@ -43,7 +45,7 @@ export const PWA_ICONS = [
 
 /** URL path → file name inside the UI directory (and its content type). The complete list of public paths. */
 export const UI_FILES: ReadonlyMap<string, StaticFile> = new Map([
-	["/", { file: "index.html", type: "text/html; charset=utf-8", html: true }],
+	["/", { file: "index.html", type: "text/html; charset=utf-8", html: true, csp: APP_CSP }],
 	["/app.js", { file: "app.js", type: "text/javascript; charset=utf-8", html: false }],
 	["/app.js.map", { file: "app.js.map", type: "application/json; charset=utf-8", html: false }],
 	["/app.css", { file: "app.css", type: "text/css; charset=utf-8", html: false }],
@@ -254,7 +256,7 @@ export async function serveStatic(
 		ETag: etag,
 		...entry.headers,
 	};
-	if (entry.html) headers["Content-Security-Policy"] = HTML_CSP;
+	if (entry.html) headers["Content-Security-Policy"] = entry.csp ?? HTML_CSP;
 	if (req.headers["if-none-match"] === etag) {
 		res.writeHead(304, headers);
 		res.end();
