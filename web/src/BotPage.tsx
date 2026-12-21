@@ -24,7 +24,7 @@ import { RoutinesSection } from "./Routines.tsx";
 import { SitesSection } from "./Sites.tsx";
 
 /** Identity only: avatar, name, address, and the folded "What it does" and Tools. */
-function About({
+export function About({
 	bot,
 	name,
 	onChanged,

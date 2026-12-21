@@ -24,17 +24,19 @@ import {
 	LiveDoc,
 	ToolResultEntry,
 	ToolTask,
+	UserEntry,
 } from "@earendil-works/pi-durable";
 import { arr, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { botForConversation } from "./bots.ts";
 import { sanitizeErrorDetail } from "./failure-log.ts";
 import { sniffFile } from "./file-sniff.ts";
 import { JobMetaDoc } from "./job-store.ts";
-import { checkRelativeBaggage } from "./library.ts";
+import { checkRelativeBaggage, LibraryError, openVerifiedWorkspaceFd } from "./library.ts";
 import { PermissionsDoc } from "./permissions-store.ts";
 import { ROUTINE_ENTRY_KIND, RoutineRunDoc } from "./routine-store.ts";
 import { ASK_ENTRY_KIND, ASK_NOTE_ENTRY_KIND, ASK_REPLY_ENTRY_KIND } from "./team.ts";
 import type { Usage } from "./usage.ts";
+import { USER_ENTRY_KIND } from "./user-input.ts";
 
 /** Folder inside each bot workspace where generated images are stored. */
 export const GENERATED_DIR = "generated";
@@ -57,7 +59,10 @@ export const DEFAULT_GOOGLE_IMAGE_MODEL = "gemini-3.1-flash-image";
 /** Default direct OpenAI image model. */
 export const DEFAULT_OPENAI_IMAGE_MODEL = "gpt-image-2.6-flare";
 /** Strict workspace-relative pattern for generated image files shown inline in chat. */
-export const GENERATED_IMAGE_PATH_RE = /^generated\/[A-Za-z0-9._-]+\.(png|jpe?g|webp)$/i;
+export const GENERATED_IMAGE_PATH_RE =
+	/^generated\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.(png|jpe?g|webp)$/i;
+const MAX_ERROR_BODY_BYTES = 64 * 1024;
+const MAX_JSON_RESPONSE_BYTES = Math.ceil((IMAGE_GEN_MAX_BYTES * 4) / 3) * 2 + 256 * 1024;
 
 const GOOGLE_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
@@ -154,8 +159,57 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 	const rand = options.rand ?? (() => randomBytes(2).toString("hex"));
 	let harness: Harness | undefined;
 	let availableCached = false;
-	const inFlightByConv = new Map<number, number>();
+	type CallReservation = { runFirst: number; count: number };
+	const reservationsByConv = new Map<number, Map<string, CallReservation>>();
 	const reserveLocks = new Map<number, Promise<void>>();
+
+	const countRunImagesAndPrune = async (
+		open: Harness,
+		convId: ConversationId,
+		context: Context,
+	): Promise<{ runFirst: number | undefined; persisted: number; reserved: number }> => {
+		const live = await open.snapshot(LiveDoc, convId, context);
+		const first = live?.run?.first;
+		const key = Number(convId);
+		if (first === undefined) {
+			reservationsByConv.delete(key);
+			return { runFirst: undefined, persisted: 0, reserved: 0 };
+		}
+		const runFirst = Number(first);
+		let persisted = 0;
+		const committedCallIds = new Set<string>();
+		let cursor: Cursor | undefined;
+		do {
+			const page = await open.commit(
+				(tx) => tx.scanEntries({ conversationId: convId, minEntryId: first }, 100, cursor),
+				context,
+			);
+			for (const entry of page.items) {
+				if (!ToolResultEntry.is(entry)) continue;
+				const message = entry.model?.[0];
+				if (message?.role !== "toolResult" || message.toolName !== "generate_image") continue;
+				committedCallIds.add(message.toolCallId);
+				if (message.isError) continue;
+				const images = (message.details as { generatedImages?: unknown } | undefined)
+					?.generatedImages;
+				if (Array.isArray(images)) persisted += images.length;
+			}
+			cursor = page.next;
+		} while (cursor !== undefined);
+		const map = reservationsByConv.get(key);
+		let reserved = 0;
+		if (map) {
+			for (const [id, entry] of map) {
+				if (entry.runFirst !== runFirst || committedCallIds.has(id)) {
+					map.delete(id);
+				} else {
+					reserved += entry.count;
+				}
+			}
+			if (map.size === 0) reservationsByConv.delete(key);
+		}
+		return { runFirst, persisted, reserved };
+	};
 
 	const inspectAvailability = async (): Promise<AvailableProviders> => {
 		const [piRaw, googleAuth, openaiAuth] = await Promise.all([
@@ -179,9 +233,10 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 
 	const reserveImages = async (
 		convId: ConversationId,
+		callId: string,
 		requested: number,
 		context: Context,
-	): Promise<{ ok: true; release: () => void } | { ok: false; error: string }> => {
+	): Promise<{ ok: true; settle: (savedCount: number) => void } | { ok: false; error: string }> => {
 		if (!harness) return { ok: false, error: "Image generation is not ready yet." };
 		const open = harness;
 		const key = Number(convId);
@@ -194,24 +249,35 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 		reserveLocks.set(key, tail);
 		await prev;
 		try {
-			const persisted = await countRunImages(open, convId, context);
-			const inFlight = inFlightByConv.get(key) ?? 0;
-			if (persisted + inFlight + requested > IMAGE_GEN_MAX_PER_RUN) {
+			const { runFirst, persisted, reserved } = await countRunImagesAndPrune(open, convId, context);
+			if (persisted + reserved + requested > IMAGE_GEN_MAX_PER_RUN) {
 				return {
 					ok: false,
-					error: `Image limit reached: at most ${IMAGE_GEN_MAX_PER_RUN} generated images per turn (${persisted} created, ${inFlight} in progress).`,
+					error: `Image limit reached: at most ${IMAGE_GEN_MAX_PER_RUN} generated images per turn (${persisted} created, ${reserved} in progress).`,
 				};
 			}
-			inFlightByConv.set(key, inFlight + requested);
-			let released = false;
+			// Keep reservations keyed by callId after execute() returns until pi-durable commits ToolResultEntry.
+			let map = reservationsByConv.get(key);
+			if (!map) {
+				map = new Map();
+				reservationsByConv.set(key, map);
+			}
+			const marker = runFirst ?? -1;
+			map.set(callId, { runFirst: marker, count: requested });
+			let settled = false;
 			return {
 				ok: true,
-				release: () => {
-					if (released) return;
-					released = true;
-					const next = (inFlightByConv.get(key) ?? 0) - requested;
-					if (next <= 0) inFlightByConv.delete(key);
-					else inFlightByConv.set(key, next);
+				settle: (savedCount: number) => {
+					if (settled) return;
+					settled = true;
+					const current = reservationsByConv.get(key);
+					if (!current) return;
+					if (savedCount > 0 && runFirst !== undefined) {
+						current.set(callId, { runFirst: marker, count: savedCount });
+					} else {
+						current.delete(callId);
+						if (current.size === 0) reservationsByConv.delete(key);
+					}
 				},
 			};
 		} finally {
@@ -237,24 +303,34 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 		if ((permissions?.computer ?? "allow") === "never" || bot.computer === "never") {
 			return { ok: false, block: "Image generation is disabled while Computer access is Never." };
 		}
-		const runDoc = await harness.snapshot(RoutineRunDoc, conversationId, context);
-		const restricted = await harness.commit(async (tx) => {
+		const { hasUser, hasHelper, inRoutine } = await harness.commit(async (tx) => {
+			const runDoc = await tx.doc(RoutineRunDoc, conversationId);
 			const live = await tx.doc(LiveDoc, conversationId);
+			const kinds: string[] = [];
+			let matchedRoutine = false;
+			if (live.run?.first !== undefined) {
+				const firstEntry = await tx.entry(live.run.first);
+				if (firstEntry) kinds.push(firstEntry.kind);
+			}
 			for (const id of live.run?.inputs ?? []) {
-				if (runDoc?.submissions.includes(Number(id))) return true;
+				if (runDoc.submissions.includes(Number(id))) matchedRoutine = true;
 				const submission = await tx.submission(id);
 				const entry =
 					submission?.type === "input" && submission.entry !== undefined
 						? await tx.entry(submission.entry)
 						: undefined;
-				if (entry && HELPER_ENTRY_KINDS.has(entry.kind)) return true;
+				if (entry) kinds.push(entry.kind);
 			}
-			return false;
+			return {
+				inRoutine: matchedRoutine,
+				hasUser: kinds.some((kind) => kind === USER_ENTRY_KIND || kind === UserEntry.kind),
+				hasHelper: kinds.some((kind) => HELPER_ENTRY_KINDS.has(kind)),
+			};
 		}, context);
-		if (restricted) {
+		if (inRoutine || !hasUser || hasHelper) {
 			return {
 				ok: false,
-				block: "Image generation is not allowed during routine, teammate, or job-wake turns.",
+				block: "Image generation is only allowed directly in response to the owner's message.",
 			};
 		}
 		return { ok: true, slug: bot.slug };
@@ -308,9 +384,10 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 			const allowed = await checkAllowed(api.conversationId, context);
 			if (!allowed.ok) return errorResult(allowed.block);
 
-			const reservation = await reserveImages(api.conversationId, count, context);
+			const reservation = await reserveImages(api.conversationId, api.callId, count, context);
 			if (!reservation.ok) return errorResult(reservation.error);
 
+			const saved: GeneratedImage[] = [];
 			try {
 				const availability = await inspectAvailability();
 				availableCached =
@@ -332,7 +409,6 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 					inputImages.push(loaded.image);
 				}
 
-				const saved: GeneratedImage[] = [];
 				let stopError: string | undefined;
 				while (saved.length < count) {
 					if (context.abortSignal?.aborted) {
@@ -411,7 +487,7 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 					},
 				};
 			} finally {
-				reservation.release();
+				reservation.settle(saved.length);
 			}
 		},
 	});
@@ -433,11 +509,14 @@ export function createImageGen(options: ImageGenOptions): ImageGen {
 						? rawCount
 						: undefined;
 			if (requested === undefined) return undefined; // Let execute report validation error.
-			const persisted = await countRunImages(harness, api.conversationId, context);
-			const inFlight = inFlightByConv.get(Number(api.conversationId)) ?? 0;
-			if (persisted + inFlight + requested > IMAGE_GEN_MAX_PER_RUN) {
+			const { persisted, reserved } = await countRunImagesAndPrune(
+				harness,
+				api.conversationId,
+				context,
+			);
+			if (persisted + reserved + requested > IMAGE_GEN_MAX_PER_RUN) {
 				return {
-					block: `Image limit reached: at most ${IMAGE_GEN_MAX_PER_RUN} generated images per turn (${persisted} created, ${inFlight} in progress).`,
+					block: `Image limit reached: at most ${IMAGE_GEN_MAX_PER_RUN} generated images per turn (${persisted} created, ${reserved} in progress).`,
 				};
 			}
 			return undefined;
@@ -463,35 +542,6 @@ function errorResult(message: string): ToolExecutionResult {
 		isError: true,
 		output: [{ type: "text", text: message }],
 	};
-}
-
-async function countRunImages(
-	harness: Harness,
-	conversationId: ConversationId,
-	context: Context,
-): Promise<number> {
-	const live = await harness.snapshot(LiveDoc, conversationId, context);
-	const first = live?.run?.first;
-	if (first === undefined) return 0;
-	let total = 0;
-	let cursor: Cursor | undefined;
-	do {
-		const page = await harness.commit(
-			(tx) => tx.scanEntries({ conversationId, minEntryId: first }, 100, cursor),
-			context,
-		);
-		for (const entry of page.items) {
-			if (!ToolResultEntry.is(entry)) continue;
-			const message = entry.model?.[0];
-			if (message?.role !== "toolResult" || message.isError) continue;
-			if (message.toolName !== "generate_image") continue;
-			const images = (message.details as { generatedImages?: unknown } | undefined)
-				?.generatedImages;
-			if (Array.isArray(images)) total += images.length;
-		}
-		cursor = page.next;
-	} while (cursor !== undefined);
-	return total;
 }
 
 function pickPreferredPiModel(
@@ -733,8 +783,46 @@ async function invokeImageProvider(args: {
 	});
 }
 
+async function readBoundedText(
+	response: Response,
+	maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+	const declared = response.headers.get("content-length");
+	if (declared) {
+		const length = Number(declared);
+		if (Number.isFinite(length) && length > maxBytes) {
+			await response.body?.cancel().catch(() => undefined);
+			return { ok: false, error: `response exceeded ${maxBytes} bytes` };
+		}
+	}
+	if (!response.body) return { ok: true, text: "" };
+	const reader = response.body.getReader();
+	const chunks: Buffer[] = [];
+	let total = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value || value.byteLength === 0) continue;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel().catch(() => undefined);
+				return { ok: false, error: `response exceeded ${maxBytes} bytes` };
+			}
+			chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	return { ok: true, text: Buffer.concat(chunks, total).toString("utf8") };
+}
+
 async function readErrorBody(response: Response, secret: string): Promise<string> {
-	const raw = await response.text().catch(() => "");
+	const bounded = await readBoundedText(response, MAX_ERROR_BODY_BYTES).catch(() => ({
+		ok: true as const,
+		text: "",
+	}));
+	const raw = bounded.ok ? bounded.text : bounded.error;
 	if (!raw) return `HTTP ${response.status}`;
 	try {
 		const parsed = JSON.parse(raw) as { error?: { message?: unknown } | string };
@@ -759,6 +847,13 @@ async function callGoogleImage(args: {
 	fetchImpl: typeof globalThis.fetch;
 	signal: AbortSignal;
 }): Promise<ProviderCallResult> {
+	const check = await args.models.checkAuth("google").catch(() => undefined);
+	if (check?.type !== "api_key") {
+		return {
+			ok: false,
+			error: "Google API key is not available. Reconnect it in Settings › AI accounts.",
+		};
+	}
 	const auth = await args.models.getAuth("google").catch(() => undefined);
 	const apiKey = auth?.auth.apiKey;
 	if (!apiKey) {
@@ -817,8 +912,15 @@ async function callGoogleImage(args: {
 		}>;
 		usageMetadata?: { promptTokenCount?: unknown; candidatesTokenCount?: unknown };
 	};
+	const jsonText = await readBoundedText(response, MAX_JSON_RESPONSE_BYTES).catch(() => ({
+		ok: false as const,
+		error: "Google response could not be read.",
+	}));
+	if (!jsonText.ok) {
+		return { ok: false, error: `Google image request failed (${jsonText.error}).` };
+	}
 	try {
-		body = (await response.json()) as typeof body;
+		body = JSON.parse(jsonText.text) as typeof body;
 	} catch {
 		return { ok: false, error: "Google returned invalid JSON." };
 	}
@@ -880,6 +982,13 @@ async function callOpenAiImage(args: {
 	fetchImpl: typeof globalThis.fetch;
 	signal: AbortSignal;
 }): Promise<ProviderCallResult> {
+	const check = await args.models.checkAuth("openai").catch(() => undefined);
+	if (check?.type !== "api_key") {
+		return {
+			ok: false,
+			error: "OpenAI API key is not available. Reconnect it in Settings › AI accounts.",
+		};
+	}
 	const auth = await args.models.getAuth("openai").catch(() => undefined);
 	const apiKey = auth?.auth.apiKey;
 	if (!apiKey) {
@@ -955,8 +1064,15 @@ async function callOpenAiImage(args: {
 		data?: Array<{ b64_json?: unknown }>;
 		usage?: { input_tokens?: unknown; output_tokens?: unknown };
 	};
+	const jsonText = await readBoundedText(response, MAX_JSON_RESPONSE_BYTES).catch(() => ({
+		ok: false as const,
+		error: "OpenAI response could not be read.",
+	}));
+	if (!jsonText.ok) {
+		return { ok: false, error: `OpenAI image request failed (${jsonText.error}).` };
+	}
 	try {
-		body = (await response.json()) as typeof body;
+		body = JSON.parse(jsonText.text) as typeof body;
 	} catch {
 		return { ok: false, error: "OpenAI returned invalid JSON." };
 	}
@@ -994,70 +1110,46 @@ async function readWorkspaceInputImage(
 	if (segments.some((segment) => segment === "" || segment === "." || segment.startsWith("."))) {
 		return { ok: false, error: `Invalid input image path "${rawPath}".` };
 	}
-	const root = path.resolve(workspace);
-	const realRoot = await realpath(root).catch(() => undefined);
+	const realRoot = await realpath(path.resolve(workspace)).catch(() => undefined);
 	if (!realRoot) {
 		return { ok: false, error: `Input image "${rawPath}" was not found in the workspace.` };
 	}
-	let current = root;
-	for (let i = 0; i < segments.length - 1; i++) {
-		current = path.join(current, segments[i] as string);
-		const info = await lstat(current).catch(() => undefined);
-		if (!info?.isDirectory() || info.isSymbolicLink()) {
-			return {
-				ok: false,
-				error: `Input image "${rawPath}" is not a readable file in the workspace.`,
-			};
-		}
-	}
-	const target = path.join(current, segments.at(-1) as string);
-	const targetInfo = await lstat(target).catch(() => undefined);
-	if (!targetInfo?.isFile() || targetInfo.isSymbolicLink()) {
+	let handle: Awaited<ReturnType<typeof open>>;
+	let size: number;
+	try {
+		const verified = await openVerifiedWorkspaceFd(
+			realRoot,
+			segments,
+			IMAGE_GEN_INPUT_MAX_BYTES,
+			() =>
+				new LibraryError(
+					"not-found",
+					`Input image "${rawPath}" is not a readable file in the workspace.`,
+				),
+			`Input image "${rawPath}" must be a non-empty file up to ${IMAGE_GEN_INPUT_MAX_BYTES} bytes.`,
+		);
+		handle = verified.handle;
+		size = verified.opened.size;
+	} catch (error) {
 		return {
 			ok: false,
-			error: `Input image "${rawPath}" is not a readable file in the workspace.`,
+			error:
+				error instanceof LibraryError
+					? error.message
+					: `Input image "${rawPath}" could not be opened safely.`,
 		};
 	}
-	let handle: Awaited<ReturnType<typeof open>>;
 	try {
-		handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
-	} catch {
-		return { ok: false, error: `Input image "${rawPath}" could not be opened safely.` };
-	}
-	try {
-		const opened = await handle.stat({ bigint: false });
-		if (!opened.isFile() || opened.size <= 0 || opened.size > IMAGE_GEN_INPUT_MAX_BYTES) {
+		if (size <= 0) {
 			return {
 				ok: false,
 				error: `Input image "${rawPath}" must be a non-empty file up to ${IMAGE_GEN_INPUT_MAX_BYTES} bytes.`,
 			};
 		}
-		if (process.platform === "linux") {
-			const fdReal = await realpath(`/proc/self/fd/${handle.fd}`).catch(() => undefined);
-			if (!fdReal || !insideOf(realRoot, fdReal)) {
-				return { ok: false, error: `Input image "${rawPath}" escapes the workspace.` };
-			}
-		} else {
-			try {
-				const check = lstatSync(target);
-				const targetReal = realpathSync(target);
-				if (
-					!check.isFile() ||
-					check.isSymbolicLink() ||
-					check.dev !== opened.dev ||
-					check.ino !== opened.ino ||
-					!insideOf(realRoot, targetReal)
-				) {
-					return { ok: false, error: `Input image "${rawPath}" escapes the workspace.` };
-				}
-			} catch {
-				return { ok: false, error: `Input image "${rawPath}" could not be verified safely.` };
-			}
-		}
-		const buffer = Buffer.alloc(opened.size);
+		const buffer = Buffer.alloc(size);
 		let offset = 0;
-		while (offset < opened.size) {
-			const { bytesRead } = await handle.read(buffer, offset, opened.size - offset, offset);
+		while (offset < size) {
+			const { bytesRead } = await handle.read(buffer, offset, size - offset, offset);
 			if (bytesRead === 0) break;
 			offset += bytesRead;
 		}
@@ -1100,9 +1192,17 @@ function decodeBase64Image(
 	const cleaned = raw.trim();
 	if (!cleaned) return { ok: false, error: "Provider returned unreadable image data." };
 	const dataUrl = /^data:[^;,]+;base64,(.+)$/is.exec(cleaned);
-	const payload = dataUrl?.[1] ?? cleaned;
-	// Guard against allocating oversized buffers before checking decoded length against IMAGE_GEN_MAX_BYTES.
-	if (payload.length > Math.ceil((IMAGE_GEN_MAX_BYTES * 4) / 3) + 64) {
+	const rawPayload = dataUrl?.[1] ?? cleaned;
+	const maxBase64Chars = Math.ceil((IMAGE_GEN_MAX_BYTES * 4) / 3) + 64;
+	// Allow generous whitespace overhead for 76-col MIME line-wrapped payloads while staying strictly bounded.
+	if (rawPayload.length > maxBase64Chars + 256 * 1024) {
+		return {
+			ok: false,
+			error: `Generated image exceeded the ${IMAGE_GEN_MAX_BYTES}-byte inline limit.`,
+		};
+	}
+	const payload = rawPayload.replace(/\s+/gu, "");
+	if (payload.length > maxBase64Chars) {
 		return {
 			ok: false,
 			error: `Generated image exceeded the ${IMAGE_GEN_MAX_BYTES}-byte inline limit.`,

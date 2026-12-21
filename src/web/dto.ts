@@ -690,15 +690,7 @@ function storedGeneratedImages(details: unknown): MessageAttachment[] | undefine
 			size?: unknown;
 		};
 		if (typeof relPath !== "string" || !GENERATED_IMAGE_PATH_RE.test(relPath)) continue;
-		if (
-			typeof name !== "string" ||
-			name.length === 0 ||
-			name.length > 200 ||
-			name.includes("/") ||
-			name.includes("\\")
-		) {
-			continue;
-		}
+		if (typeof name !== "string" || name !== relPath.slice("generated/".length)) continue;
 		if (
 			typeof size !== "number" ||
 			!Number.isSafeInteger(size) ||

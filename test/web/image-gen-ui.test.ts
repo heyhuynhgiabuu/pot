@@ -13,6 +13,7 @@ const fixture = `
 import { createElement as e } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { TurnView } from "./web/src/Timeline.tsx";
+import { About } from "./web/src/BotPage.tsx";
 import { RoleRow } from "./web/src/RoleRow.tsx";
 import { setLocaleForTest } from "./web/src/i18n.ts";
 import { VI_MESSAGES } from "./web/src/i18n-vi.ts";
@@ -32,12 +33,17 @@ export function renderRole(loc) {
 		setLocaleForTest("en");
 	}
 }
+
+export function renderAbout(inGroupChat) {
+	return render(e(About, { bot, name: "Pi", onChanged: noop, onUnauthorized: noop, inGroupChat }));
+}
 `;
 
 let dir: string;
 let ui: {
 	renderTurn: (turn: Turn) => string;
 	renderRole: (loc: "en" | "vi") => string;
+	renderAbout: (inGroupChat: boolean) => string;
 };
 
 before(async () => {
@@ -153,7 +159,9 @@ test("TurnView renders generated images inline even without turn.answer, outside
 	assert.match(html, /Created an image/);
 });
 
-test("RoleRow renders localized label for generate_image", () => {
+test("RoleRow renders localized label for generate_image and About hides it in group chat", () => {
 	assert.match(ui.renderRole("en"), /create images/);
 	assert.match(ui.renderRole("vi"), /tạo hình ảnh/);
+	assert.match(ui.renderAbout(false), /create images/);
+	assert.doesNotMatch(ui.renderAbout(true), /create images/);
 });

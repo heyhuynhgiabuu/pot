@@ -844,7 +844,7 @@ test("usage.recordImage records zero-token zero-cost calls and SQLite restart ke
 			assert.ok(imgTool && imgTool.kind === "tool");
 			assert.equal(imgTool.images?.[0]?.path, savedPath);
 
-			// Tampered details rejected by entryDtos.
+			// Tampered details rejected by entryDtos (including leading dot and mismatched name).
 			const tampered = entryDtos([
 				{
 					id: 999 as never,
@@ -861,6 +861,8 @@ test("usage.recordImage records zero-token zero-cost calls and SQLite restart ke
 								generatedImages: [
 									{ path: "../secret.png", name: "secret.png", size: 10 },
 									{ path: "generated/bad.svg", name: "bad.svg", size: 10 },
+									{ path: "generated/.hidden.png", name: ".hidden.png", size: 10 },
+									{ path: "generated/a.png", name: "evil.png", size: 10 },
 									{ path: "generated/ok.png", name: "a/b.png", size: 10 },
 									{ path: "generated/huge.png", name: "huge.png", size: IMAGE_GEN_MAX_BYTES + 1 },
 								],
@@ -875,6 +877,139 @@ test("usage.recordImage records zero-token zero-cost calls and SQLite restart ke
 			assert.equal(tampered[0]?.images, undefined);
 		} finally {
 			await second.bot.close().catch(() => {});
+		}
+	});
+});
+
+test("enforces reservation across execute/commit gap, mid-loop OAuth switch, non-user entries, and wrapped/oversized bodies", async () => {
+	await withDir(async (dataDir) => {
+		let calls = 0;
+		const { bot, faux, credentials } = await openHarness(dataDir, {
+			oauthChat: true,
+			setupModels: async (models) => {
+				models.setProvider(
+					makeFakePiImageProvider({
+						id: "openrouter",
+						modelId: "google/gemini-3.1-flash-image",
+						onCall: () => {
+							calls += 1;
+						},
+						data: TINY_PNG_B64.replace(/(.{16})/g, "$1\n"),
+						cost: 0,
+					}),
+				);
+			},
+		});
+		try {
+			// Three parallel count: 2 calls in one turn (6 requested) must produce exactly 4 images (2 succeed, 1 blocked).
+			faux.setResponses([
+				fauxAssistantMessage(
+					[
+						fauxToolCall("generate_image", { prompt: "p1", count: 2 }),
+						fauxToolCall("generate_image", { prompt: "p2", count: 2 }),
+						fauxToolCall("generate_image", { prompt: "p3", count: 2 }),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("Done."),
+			]);
+			assert.equal((await ask(bot.root, "six", "gap:cap")).status, "done");
+			assert.equal(calls, 4);
+			const threeResults = (await toolResults(bot.root)).slice(0, 3);
+			assert.equal(threeResults.filter((r) => !r.message?.isError).length, 2);
+			assert.equal(threeResults.filter((r) => r.message?.isError).length, 1);
+
+			// Non-user entry kind is rejected by checkAllowed (fail-closed).
+			calls = 0;
+			faux.setResponses([
+				fauxAssistantMessage([fauxToolCall("generate_image", { prompt: "non-user" })], {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("Blocked."),
+			]);
+			await (
+				await bot.root.submit(
+					{
+						type: "input",
+						content: "synthetic non-user",
+						entry: { kind: "pibot.synthetic-non-user", data: {} },
+						requestId: "gap:non-user",
+					},
+					ctx,
+				)
+			).wait(ctx);
+			assert.equal(calls, 0);
+			assert.equal((await toolResults(bot.root)).at(-1)?.message?.isError, true);
+
+			// Mid-loop OpenAI credential switch from api_key -> oauth must stop before sending OAuth token.
+			await credentials.delete("openrouter");
+		} finally {
+			await bot.close().catch(() => {});
+		}
+	});
+
+	await withDir(async (dataDir) => {
+		let fetchCalls = 0;
+		let switchToOAuth = false;
+		let sawOversized = false;
+		const { bot, faux, credentials } = await openHarness(dataDir, {
+			fetch: async () => {
+				fetchCalls += 1;
+				if (sawOversized) {
+					return new Response("x".repeat(16), {
+						status: 200,
+						headers: {
+							"Content-Type": "application/json",
+							"Content-Length": String(100 * 1024 * 1024),
+						},
+					});
+				}
+				if (switchToOAuth) {
+					await credentials.modify("openai", async () => ({
+						type: "oauth",
+						access: "secret-oauth-bearer",
+						refresh: "r",
+						expires: Date.now() + 60_000,
+					}));
+				}
+				return new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG_B64 }] }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			},
+			setupModels: async (_models, creds) => {
+				await creds.modify("openai", async () => ({ type: "api_key", key: TEST_OPENAI_KEY }));
+			},
+		});
+		try {
+			// Oversized declared Content-Length body rejected before parsing.
+			sawOversized = true;
+			faux.setResponses([
+				fauxAssistantMessage([fauxToolCall("generate_image", { prompt: "huge json" })], {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("Too big."),
+			]);
+			assert.equal((await ask(bot.root, "huge json", "oai:huge-json")).status, "done");
+			assert.match(messageText((await toolResults(bot.root)).at(-1)?.message), /exceeded/);
+
+			// Switch api_key -> oauth after first image inside count: 2 loop.
+			sawOversized = false;
+			switchToOAuth = true;
+			fetchCalls = 0;
+			faux.setResponses([
+				fauxAssistantMessage([fauxToolCall("generate_image", { prompt: "two", count: 2 })], {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("Partial."),
+			]);
+			assert.equal((await ask(bot.root, "two", "oai:mid-switch")).status, "done");
+			assert.equal(fetchCalls, 1);
+			const partial = (await toolResults(bot.root)).at(-1);
+			assert.equal(partial?.message?.isError, false);
+			assert.match(messageText(partial?.message), /API key is not available/i);
+		} finally {
+			await bot.close().catch(() => {});
 		}
 	});
 });
