@@ -145,6 +145,7 @@ import {
 	LIBRARY_DOC_BODY_LIMIT,
 	libraryApi,
 	libraryFileApi,
+	libraryWidgetApi,
 	putLibraryFileApi,
 	putPinsApi,
 } from "./library-api.ts";
@@ -896,6 +897,12 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			pattern: new RegExp(`^/api/bots/${SLUG}/library/file$`),
 			handler: ({ req, res, params, url }) =>
 				libraryFileApi(bot, params[0] as string, req, res, url),
+		},
+		{
+			method: "GET",
+			pattern: new RegExp(`^/api/bots/${SLUG}/library/widget$`),
+			handler: ({ req, res, params, url }) =>
+				libraryWidgetApi(bot, params[0] as string, req, res, url),
 		},
 		{
 			method: "PUT",

@@ -343,6 +343,40 @@ dialog:modal {
 	justify-content: flex-end;
 }
 
+/* ── Sandboxed HTML widget viewer modal ── */
+.modal.library-widget-modal {
+	width: min(920px, 100%);
+}
+
+.library-widget-frame {
+	width: 100%;
+	height: min(65vh, 620px);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	background: var(--sheet);
+}
+
+.library-widget-note {
+	margin: 0;
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.library-widget-source {
+	margin: 0;
+	max-height: 65vh;
+	overflow: auto;
+	padding: 14px 16px;
+	border-radius: 10px;
+	border: 1px solid var(--line);
+	background: var(--sheet);
+	color: var(--ink);
+	font-family: var(--mono);
+	font-size: 12px;
+	line-height: 1.5;
+	white-space: pre;
+}
+
 .library-doc-toolbar {
 	display: flex;
 	align-items: center;

@@ -15,7 +15,7 @@ import {
 	MEASURED_FIRST_LOAD_JS_GZIP,
 } from "../../scripts/ui-budget.ts";
 import { Auth, loadOwnerKey, SESSION_COOKIE } from "../../src/web/auth.ts";
-import { HTML_CSP } from "../../src/web/page.ts";
+import { APP_CSP, HTML_CSP } from "../../src/web/page.ts";
 import { SessionStore } from "../../src/web/session-store.ts";
 import { readUiManifest, UI_FILES, UI_MANIFEST_FILE } from "../../src/web/static.ts";
 import type { Reply } from "./helpers.ts";
@@ -23,6 +23,8 @@ import { withServer } from "./helpers.ts";
 
 const STRICT_CSP =
 	"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const APP_FRAME_CSP =
+	"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 const ALLOWED_PATHS = [
 	"/",
@@ -68,9 +70,11 @@ function rawGet(
 	});
 }
 
-test("the CSP is the strict policy: no unsafe-inline, no unsafe-eval", () => {
+test("the CSP is the strict policy: no unsafe-inline, no unsafe-eval; APP_CSP adds only frame-src 'self'", () => {
 	assert.equal(HTML_CSP, STRICT_CSP);
+	assert.equal(APP_CSP, APP_FRAME_CSP);
 	assert.doesNotMatch(HTML_CSP, /unsafe-/);
+	assert.doesNotMatch(APP_CSP, /unsafe-/);
 });
 
 test("build:ui produces index.html, app.js (+ map), chunks (+ manifest) and app.css; the page has no inline script or style", async () => {
@@ -145,11 +149,22 @@ test("/ serves index.html with the strict CSP; assets have the right types and c
 			const index = await h.get("/");
 			assert.equal(index.status, 200);
 			assert.equal(index.headers["content-type"], "text/html; charset=utf-8");
-			assert.equal(index.headers["content-security-policy"], STRICT_CSP);
+			assert.equal(index.headers["content-security-policy"], APP_FRAME_CSP);
 			assert.equal(index.headers["cache-control"], "private, no-cache");
 			assert.equal(index.headers["x-content-type-options"], "nosniff");
 			assert.equal(index.headers["x-frame-options"], "DENY");
 			assert.equal(index.text, readFileSync(path.join(uiDir, "index.html"), "utf8"));
+
+			// Unauthenticated /, /signin, /offline.html, and /import keep strict HTML_CSP (no frame-src).
+			for (const [route, cookie] of [
+				["/", false],
+				["/signin?token=bad", false],
+				["/offline.html", false],
+				["/import", false],
+			] as const) {
+				const strictReply = await h.request("GET", route, { cookie });
+				assert.equal(strictReply.headers["content-security-policy"], STRICT_CSP, route);
+			}
 
 			const expected: [string, string][] = [
 				["/appearance.js", "text/javascript; charset=utf-8"],

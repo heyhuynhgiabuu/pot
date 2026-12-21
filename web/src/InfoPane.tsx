@@ -53,6 +53,7 @@ import {
 	filePreviewable,
 	fullDate,
 	groupLibrary,
+	isHtmlWidgetPath,
 	kindWord,
 	LIBRARY_CAP,
 	type LibraryFile,
@@ -90,6 +91,10 @@ const [LibraryDocModal] = lazyScreen(() =>
 
 const [LibraryMediaModal] = lazyScreen(() =>
 	import("./LibraryMediaModal.tsx").then((m) => m.LibraryMediaModal),
+);
+
+const [LibraryWidgetModal] = lazyScreen(() =>
+	import("./LibraryWidgetModal.tsx").then((m) => m.LibraryWidgetModal),
 );
 
 /** What makes the pane a dialog while it overlays the chat (below 1024px). */
@@ -371,6 +376,7 @@ export function LibraryPanel(props: {
 					const found = files.find((file) => file.path === one);
 					if (found && mediaKind(one)) setMediaFile(found);
 					else if (found && libraryDocKind(one)) setPreviewFile(found);
+					else if (found && isHtmlWidgetPath(one)) setWidgetFile(found);
 					else openLibraryFile(slug, one);
 				},
 			);
@@ -390,6 +396,7 @@ export function LibraryPanel(props: {
 	const [menu, setMenu] = useState<LibraryMenu | undefined>();
 	const [previewFile, setPreviewFile] = useState<LibraryFile | undefined>();
 	const [mediaFile, setMediaFile] = useState<LibraryFile | undefined>();
+	const [widgetFile, setWidgetFile] = useState<LibraryFile | undefined>();
 	const [confirmDelete, setConfirmDelete] = useState<LibraryFile | undefined>();
 	const [deleting, setDeleting] = useState(false);
 	const [deleteError, setDeleteError] = useState<string | undefined>();
@@ -407,6 +414,7 @@ export function LibraryPanel(props: {
 			await api.deleteLibraryFile(slug, confirmDelete.path);
 			if (previewFile?.path === confirmDelete.path) setPreviewFile(undefined);
 			if (mediaFile?.path === confirmDelete.path) setMediaFile(undefined);
+			if (widgetFile?.path === confirmDelete.path) setWidgetFile(undefined);
 			setConfirmDelete(undefined);
 			props.onRefresh?.();
 		} catch (cause) {
@@ -711,6 +719,25 @@ export function LibraryPanel(props: {
 										})
 								: undefined
 						}
+					/>
+				) : null}
+				{widgetFile ? (
+					<LibraryWidgetModal
+						key={widgetFile.path}
+						slug={slug}
+						file={widgetFile}
+						onClose={() => setWidgetFile(undefined)}
+						onAttach={
+							props.onAttachFile && widgetFile.size <= MAX_ATTACHMENT_BYTES
+								? () =>
+										props.onAttachFile?.({
+											path: widgetFile.path,
+											name: fileDisplayName(splitPath(widgetFile.path).name),
+											size: widgetFile.size,
+										})
+								: undefined
+						}
+						onUnauthorized={props.onUnauthorized}
 					/>
 				) : null}
 			</Suspense>
