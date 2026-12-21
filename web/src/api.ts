@@ -182,6 +182,8 @@ export type PermissionRuleInfo = { id: string; text: string; createdAt: number }
 export type ServerInfo = {
 	online: true;
 	address: string;
+	/** Configured `PI_BOT_EXTERNAL_URL` origin, present only when set on the server. */
+	externalUrl?: string;
 	version: string;
 	/** The server's `PI_BOT_ALLOW_HOSTS`: the ceiling a template's websites are clamped to on import. */
 	hosts: string[];
@@ -1428,6 +1430,9 @@ export const api = {
 		}),
 	/** Live signed-in devices (safe summaries only; never contains cookies or nonces). */
 	listSessions: () => call<{ sessions: SessionInfo[] }>("GET", "/api/sessions"),
+	/** Issue a fresh one-time sign-in link on the configured external HTTPS address. */
+	sessionHandoff: (): Promise<{ url: string; address: string }> =>
+		call("POST", "/api/sessions/handoff", {}),
 	/** Sign out one device session by its SHA-256 id. */
 	revokeSession: (id: string) =>
 		call<{ ok: boolean; signedOut: boolean }>(

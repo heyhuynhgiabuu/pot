@@ -395,8 +395,8 @@ export const VI_MESSAGES: Record<string, string> = {
 		"Bạn chưa đăng nhập (hoặc phiên làm việc đã hết hạn).",
 	"Run ": "Chạy ",
 	" (or ": " (hoặc ",
-	") on the host computer for a fresh one-time link or token without restarting, or copy a token from Settings › Computer on a signed-in device.":
-		") trên máy chủ để lấy liên kết hoặc mã dùng một lần mới mà không cần khởi động lại, hoặc sao chép mã từ Cài đặt › Máy tính trên thiết bị đã đăng nhập.",
+	") on the host computer for a fresh one-time link or token without restarting, or copy a token from Settings on a signed-in device.":
+		") trên máy chủ để lấy liên kết hoặc mã dùng một lần mới mà không cần khởi động lại, hoặc sao chép mã từ Cài đặt trên thiết bị đã đăng nhập.",
 	"Paste sign-in token or link": "Dán mã hoặc liên kết đăng nhập",
 	"Sign-in token": "Mã đăng nhập",
 	"Signing in…": "Đang đăng nhập…",
@@ -1678,4 +1678,16 @@ export const VI_MESSAGES: Record<string, string> = {
 	"{ctx} context · {out} output": "{ctx} ngữ cảnh · {out} đầu ra",
 	"Couldn't play this media file.": "Không phát được tệp media này.",
 	"Download {name}": "Tải xuống {name}",
+	"Too many sign-in attempts. Wait a minute and try again.":
+		"Bạn thử đăng nhập quá nhiều lần. Vui lòng đợi một phút rồi thử lại.",
+	"Sign in another device": "Đăng nhập thiết bị khác",
+	"New code": "Mã mới",
+	"Scan with your phone camera, or copy the token into an installed web app. Valid once for 10 minutes; hides from this screen after 2 minutes.":
+		"Quét bằng camera điện thoại, hoặc sao chép mã để dán vào ứng dụng web đã cài. Dùng một lần trong 10 phút; tự ẩn khỏi màn hình này sau 2 phút.",
+	"Sign-in QR code for another device": "Mã QR đăng nhập thiết bị khác",
+	"Sign-in QR code shown": "Đã hiện mã QR đăng nhập",
+	"Sign-in QR code hidden": "Đã ẩn mã QR đăng nhập",
+	"Could not create a sign-in code. Try again.": "Không tạo được mã đăng nhập. Hãy thử lại.",
+	"Could not copy. Try again.": "Không sao chép được. Hãy thử lại.",
+	"Copied sign-in link": "Đã sao chép liên kết đăng nhập",
 };

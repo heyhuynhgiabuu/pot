@@ -1,13 +1,17 @@
 // Settings › General › Account (M11): "Sign out everywhere" ends this browser's session and every other phone's or
 // computer's, and (when `onUnauthorized` is supplied) lists signed-in devices so a single lost phone can be revoked
 // without signing out the desktop. The confirm follows DeleteBot.tsx: Modal, focus on Cancel, Esc cancels.
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Alert } from "./Alert.tsx";
 import { ApiError, api, type SessionInfo, UnauthorizedError } from "./api.ts";
 import { tr } from "./i18n.ts";
 import { Modal } from "./Modal.tsx";
 import { fullDate, whenWords } from "./permission-words.ts";
 import { SettingGroup, SettingRow } from "./SettingRows.tsx";
+import { buildQrSvg, type QrSvgData, safeHandoffUrl } from "./secure-access.ts";
+
+const HANDOFF_AUTO_HIDE_MS = 120_000;
+const COPY_FEEDBACK_MS = 2_000;
 
 function deviceLabel(raw: string): string {
 	switch (raw) {
@@ -74,11 +78,14 @@ function deviceLabel(raw: string): string {
 export function AccountGroup({
 	onSignOutEverywhere,
 	onUnauthorized,
+	externalUrl,
 }: {
 	/** Resolves to an error message when the sign-out failed and this browser is still signed in. */
 	onSignOutEverywhere: () => Promise<string | undefined>;
 	/** When supplied, loads and manages individual signed-in devices. */
 	onUnauthorized?: () => void;
+	/** Configured external HTTPS origin for Tailscale-free device sign-in handoff. */
+	externalUrl?: string;
 }) {
 	const [confirming, setConfirming] = useState(false);
 	return (
@@ -90,6 +97,9 @@ export function AccountGroup({
 			</SettingRow>
 			<p className="hint">{tr("Signs out this browser and every other phone or computer.")}</p>
 			{onUnauthorized !== undefined ? <SignedInDevices onUnauthorized={onUnauthorized} /> : null}
+			{onUnauthorized !== undefined && externalUrl ? (
+				<ExternalDeviceSignIn externalUrl={externalUrl} onUnauthorized={onUnauthorized} />
+			) : null}
 			{confirming ? (
 				<SignOutEverywhereDialog
 					onSignOutEverywhere={onSignOutEverywhere}
@@ -230,6 +240,265 @@ function SignedInDevices({ onUnauthorized }: { onUnauthorized: () => void }) {
 						);
 					})}
 				</ul>
+			) : null}
+		</div>
+	);
+}
+
+/** One-time QR + link/token handoff over `PI_BOT_EXTERNAL_URL` (works without Tailscale). */
+export function ExternalDeviceSignIn({
+	externalUrl,
+	onUnauthorized,
+	initialQrSvg,
+}: {
+	externalUrl: string;
+	onUnauthorized: () => void;
+	/** Optional pre-built QR data for SSR tests only. */
+	initialQrSvg?: QrSvgData;
+}) {
+	const [qrSvg, setQrSvg] = useState<QrSvgData | undefined>(initialQrSvg);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | undefined>();
+	const [copiedKind, setCopiedKind] = useState<"link" | "token" | undefined>();
+	const [announcement, setAnnouncement] = useState("");
+	const linkRef = useRef<string | undefined>(undefined);
+	const tokenRef = useRef<string | undefined>(undefined);
+	const inFlightRef = useRef(false);
+	const seqRef = useRef(0);
+	const showBtnRef = useRef<HTMLButtonElement>(null);
+	const hideBtnRef = useRef<HTMLButtonElement>(null);
+	const qrPanelRef = useRef<HTMLDivElement>(null);
+	const focusHideOnShowRef = useRef(false);
+	const restoreFocusOnClearRef = useRef(false);
+	const hideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const mountedRef = useRef(true);
+	const prevExternalUrlRef = useRef(externalUrl);
+	const unauthorizedRef = useRef(onUnauthorized);
+	unauthorizedRef.current = onUnauthorized;
+
+	const clearTimers = useCallback((): void => {
+		if (hideTimerRef.current !== undefined) {
+			clearTimeout(hideTimerRef.current);
+			hideTimerRef.current = undefined;
+		}
+		if (copyTimerRef.current !== undefined) {
+			clearTimeout(copyTimerRef.current);
+			copyTimerRef.current = undefined;
+		}
+	}, []);
+
+	const clearQr = useCallback(
+		(announceHidden: boolean): void => {
+			if (
+				typeof document !== "undefined" &&
+				(qrPanelRef.current?.contains(document.activeElement) ||
+					document.activeElement === hideBtnRef.current)
+			) {
+				restoreFocusOnClearRef.current = true;
+			}
+			seqRef.current += 1;
+			inFlightRef.current = false;
+			clearTimers();
+			linkRef.current = undefined;
+			tokenRef.current = undefined;
+			if (!mountedRef.current) return;
+			setQrSvg(undefined);
+			setCopiedKind(undefined);
+			setBusy(false);
+			if (announceHidden) setAnnouncement(tr("Sign-in QR code hidden"));
+		},
+		[clearTimers],
+	);
+
+	useEffect(() => {
+		if (prevExternalUrlRef.current !== externalUrl) {
+			prevExternalUrlRef.current = externalUrl;
+			clearQr(false);
+		}
+	}, [externalUrl, clearQr]);
+
+	useEffect(() => {
+		if (qrSvg) {
+			restoreFocusOnClearRef.current = false;
+			if (focusHideOnShowRef.current) {
+				focusHideOnShowRef.current = false;
+				hideBtnRef.current?.focus();
+			}
+			return;
+		}
+		if (!busy) focusHideOnShowRef.current = false;
+		if (restoreFocusOnClearRef.current) {
+			restoreFocusOnClearRef.current = false;
+			showBtnRef.current?.focus();
+		}
+	}, [qrSvg, busy]);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		const onVisibility = (): void => {
+			if (document.hidden) clearQr(false);
+		};
+		document.addEventListener("visibilitychange", onVisibility);
+		return () => {
+			mountedRef.current = false;
+			document.removeEventListener("visibilitychange", onVisibility);
+			seqRef.current += 1;
+			inFlightRef.current = false;
+			clearTimers();
+			linkRef.current = undefined;
+			tokenRef.current = undefined;
+		};
+	}, [clearQr, clearTimers]);
+
+	const requestCode = (): void => {
+		if (inFlightRef.current || (typeof document !== "undefined" && document.hidden)) return;
+		inFlightRef.current = true;
+		const requestSeq = seqRef.current + 1;
+		seqRef.current = requestSeq;
+		focusHideOnShowRef.current = true;
+		setBusy(true);
+		setError(undefined);
+		setCopiedKind(undefined);
+		void api.sessionHandoff().then(
+			(reply) => {
+				if (!mountedRef.current || seqRef.current !== requestSeq) return;
+				inFlightRef.current = false;
+				if (typeof document !== "undefined" && document.hidden) {
+					clearQr(false);
+					return;
+				}
+				const safeUrl = safeHandoffUrl(reply.url, externalUrl);
+				const svg = safeUrl ? buildQrSvg(safeUrl, externalUrl) : undefined;
+				const token = safeUrl ? new URL(safeUrl).searchParams.get("token") : null;
+				if (!safeUrl || !svg || !token) {
+					clearQr(false);
+					setError(tr("Could not create a sign-in code. Try again."));
+					return;
+				}
+				linkRef.current = safeUrl;
+				tokenRef.current = token;
+				setQrSvg(svg);
+				setBusy(false);
+				setAnnouncement(tr("Sign-in QR code shown"));
+				if (hideTimerRef.current !== undefined) clearTimeout(hideTimerRef.current);
+				hideTimerRef.current = setTimeout(() => clearQr(true), HANDOFF_AUTO_HIDE_MS);
+			},
+			(err) => {
+				if (!mountedRef.current || seqRef.current !== requestSeq) return;
+				clearQr(false);
+				if (err instanceof UnauthorizedError) {
+					unauthorizedRef.current();
+					return;
+				}
+				setError(tr("Could not create a sign-in code. Try again."));
+			},
+		);
+	};
+
+	const copyValue = (kind: "link" | "token"): void => {
+		const seq = seqRef.current;
+		const value = kind === "link" ? linkRef.current : tokenRef.current;
+		if (!value) return;
+		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+			setError(tr("Could not copy. Try again."));
+			return;
+		}
+		void navigator.clipboard.writeText(value).then(
+			() => {
+				const current = kind === "link" ? linkRef.current : tokenRef.current;
+				if (!mountedRef.current || seqRef.current !== seq || current !== value) return;
+				setError(undefined);
+				setCopiedKind(kind);
+				setAnnouncement(kind === "link" ? tr("Copied sign-in link") : tr("Copied sign-in token"));
+				if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);
+				copyTimerRef.current = setTimeout(() => {
+					if (mountedRef.current && seqRef.current === seq) setCopiedKind(undefined);
+				}, COPY_FEEDBACK_MS);
+			},
+			() => {
+				const current = kind === "link" ? linkRef.current : tokenRef.current;
+				if (!mountedRef.current || seqRef.current !== seq || current !== value) return;
+				setError(tr("Could not copy. Try again."));
+			},
+		);
+	};
+
+	return (
+		<div className="account-devices">
+			<span className="sr-only" role="status" aria-live="polite">
+				{announcement}
+			</span>
+			<SettingRow label={tr("Sign in another device")}>
+				{qrSvg ? (
+					<button
+						ref={hideBtnRef}
+						type="button"
+						className="ghost small"
+						onClick={() => clearQr(true)}
+					>
+						{tr("Hide")}
+					</button>
+				) : (
+					<button
+						ref={showBtnRef}
+						type="button"
+						className="primary small"
+						disabled={busy}
+						aria-busy={busy}
+						onClick={requestCode}
+					>
+						{tr("Show QR code")}
+					</button>
+				)}
+			</SettingRow>
+			{error ? <Alert message={error} live /> : null}
+			{qrSvg ? (
+				<div className="secure-access-qr" ref={qrPanelRef}>
+					<div className="secure-access-qr-frame">
+						<svg
+							className="secure-access-qr-code"
+							viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
+							width={qrSvg.sizePx}
+							height={qrSvg.sizePx}
+							shapeRendering="crispEdges"
+							role="img"
+							aria-label={tr("Sign-in QR code for another device")}
+						>
+							<rect width={qrSvg.viewBoxSize} height={qrSvg.viewBoxSize} fill="var(--qr-bg)" />
+							<path d={qrSvg.d} fill="var(--qr-fg)" />
+						</svg>
+					</div>
+					<div className="secure-access-qr-body">
+						<p className="secure-access-qr-lead">{externalUrl}</p>
+						<p className="secure-access-qr-note">
+							{tr(
+								"Scan with your phone camera, or copy the token into an installed web app. Valid once for 10 minutes; hides from this screen after 2 minutes.",
+							)}
+						</p>
+						<div className="secure-access-qr-actions">
+							<button
+								type="button"
+								className="ghost small"
+								disabled={busy}
+								onClick={() => copyValue("link")}
+							>
+								{copiedKind === "link" ? tr("Copied") : tr("Copy link")}
+							</button>
+							<button
+								type="button"
+								className="ghost small"
+								disabled={busy}
+								onClick={() => copyValue("token")}
+							>
+								{copiedKind === "token" ? tr("Copied") : tr("Copy token")}
+							</button>
+							<button type="button" className="ghost small" disabled={busy} onClick={requestCode}>
+								{tr("New code")}
+							</button>
+						</div>
+					</div>
+				</div>
 			) : null}
 		</div>
 	);

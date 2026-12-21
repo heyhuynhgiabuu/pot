@@ -50,3 +50,15 @@ export const SIGNED_IN_HTML = `<!doctype html>
 <body><p>Signed in. <a href="/">Continue</a></p></body>
 </html>
 `;
+
+/** `GET`/`POST /signin` after hitting the per-IP or global auth rate limit (status 429). */
+export const SIGN_IN_RATE_LIMITED_HTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/png" href="/icon-192.png"><title>Pot — sign in</title></head>
+<body>
+<h1>Pot</h1>
+<p>Too many sign-in attempts. Wait a minute and try again.</p>
+<p><a href="/">Back to sign in</a></p>
+</body>
+</html>
+`;

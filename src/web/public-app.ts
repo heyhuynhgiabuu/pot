@@ -23,6 +23,26 @@ import type { BotHarness } from "../core/harness.ts";
 import { readShare, ShareLinksDoc, type SharePublished } from "../core/share-store.ts";
 import { assertBindAllowed, DEFAULT_HOST, DEFAULT_PORT } from "./config.ts";
 import { hostnameOf } from "./http.ts";
+import {
+	clientIp,
+	GLOBAL_RATE_BURST,
+	GLOBAL_RATE_PER_MINUTE,
+	MAX_CLIENT_BUCKETS,
+	PerClientLimiter,
+	RATE_BURST,
+	RATE_PER_MINUTE,
+	TokenBucket,
+} from "./rate-limit.ts";
+
+export {
+	GLOBAL_RATE_BURST,
+	GLOBAL_RATE_PER_MINUTE,
+	MAX_CLIENT_BUCKETS,
+	PerClientLimiter,
+	RATE_BURST,
+	RATE_PER_MINUTE,
+	TokenBucket,
+};
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -31,17 +51,6 @@ export const LINK_ID_PATTERN = /^[A-Za-z0-9_-]{24}$/;
 
 /** At most this many snapshot bytes get an "Add to my Pi Bot" href: browsers may refuse a huge `<a href>` (plan check #2). */
 export const IMPORT_LINK_MAX_BYTES = 32 * 1024;
-
-/** Per-client-IP token bucket: a burst of 10 and 30 requests a minute thereafter (D3). */
-export const RATE_BURST = 10;
-export const RATE_PER_MINUTE = 30;
-/** The install-wide cap behind the per-IP buckets: a burst of 200, 600 requests a minute thereafter. */
-export const GLOBAL_RATE_BURST = 200;
-export const GLOBAL_RATE_PER_MINUTE = 600;
-/** Above this many per-IP buckets, the full (idle) ones are swept; a map that is still full is emptied. */
-export const MAX_CLIENT_BUCKETS = 4096;
-/** Longest client key taken from `X-Forwarded-For`: an address, never a header's whole content (a bounded map key). */
-const MAX_CLIENT_KEY_CHARS = 64;
 
 /** The fixed inline style. Its SHA-256 is the whole of `style-src` (no `'unsafe-inline'`, no second request). */
 export const PAGE_STYLE = `:root{color-scheme:light dark}
@@ -220,111 +229,6 @@ function unreadablePage(linkId: string): string {
 `;
 }
 
-/** One token bucket (`capacity` tokens, `perMinute` refilled) and the retry-after it refuses with. */
-export class TokenBucket {
-	private readonly capacity: number;
-	private readonly perMinute: number;
-	private readonly now: () => number;
-	private tokens: number;
-	private at: number;
-
-	constructor(capacity: number, perMinute: number, now: () => number) {
-		this.capacity = capacity;
-		this.perMinute = perMinute;
-		this.now = now;
-		this.tokens = capacity;
-		this.at = now();
-	}
-
-	/** Takes one token: undefined when it was taken, else the whole seconds to wait for one. */
-	take(): number | undefined {
-		this.refill();
-		if (this.tokens < 1) return Math.max(1, Math.ceil(((1 - this.tokens) / this.perMinute) * 60));
-		this.tokens -= 1;
-		return undefined;
-	}
-
-	/** Restores a token just taken for an admission that was refused elsewhere. */
-	refund(): void {
-		this.tokens = Math.min(this.capacity, this.tokens + 1);
-	}
-
-	/**
-	 * True when the bucket is full again — the last take is at least `capacity / perMinute` minutes back — so dropping
-	 * the entry changes nothing a fresh one would not do (the bound on the map's memory).
-	 */
-	get idle(): boolean {
-		this.refill();
-		return this.tokens >= this.capacity;
-	}
-
-	/** Adds the tokens the elapsed time earned (never above `capacity`). */
-	private refill(): void {
-		const now = this.now();
-		this.tokens = Math.min(
-			this.capacity,
-			this.tokens + ((now - this.at) / 60_000) * this.perMinute,
-		);
-		this.at = now;
-	}
-}
-
-/**
- * A rate limit that keeps its memory bounded: one bucket per client IP, and the map is swept once it holds `MAX_BUCKETS`
- * entries — idle buckets go, and if that is not enough the map is emptied (the next request starts a fresh window, which
- * is the only safe way to drop state for a bucket that is still being used).
- */
-export class PerClientLimiter {
-	private readonly buckets = new Map<string, TokenBucket>();
-	private readonly global: TokenBucket;
-	private readonly burst: number;
-	private readonly perMinute: number;
-	private readonly now: () => number;
-
-	constructor(
-		options: { burst: number; perMinute: number; globalBurst: number; globalPerMinute: number },
-		now: () => number,
-	) {
-		this.burst = options.burst;
-		this.perMinute = options.perMinute;
-		this.now = now;
-		this.global = new TokenBucket(options.globalBurst, options.globalPerMinute, now);
-	}
-
-	/**
-	 * undefined: allowed. A number: the retry-after in seconds. The per-IP bucket is checked first so an over-limit
-	 * client spends no global token; a global refusal refunds the client's token.
-	 */
-	take(client: string): number | undefined {
-		const existing = this.buckets.get(client);
-		const bucket = existing ?? new TokenBucket(this.burst, this.perMinute, this.now);
-		const clientWait = bucket.take();
-		if (clientWait !== undefined) return clientWait;
-		const wait = this.global.take();
-		if (wait !== undefined) {
-			bucket.refund();
-			return wait;
-		}
-		if (!existing) {
-			if (this.buckets.size >= MAX_CLIENT_BUCKETS) this.sweep();
-			this.buckets.set(client, bucket);
-		}
-		return undefined;
-	}
-
-	/** Idle buckets out; still over the cap, all of them (bounded memory beats a stale bucket). */
-	private sweep(): void {
-		for (const [client, bucket] of this.buckets) if (bucket.idle) this.buckets.delete(client);
-		if (this.buckets.size < MAX_CLIENT_BUCKETS) return;
-		this.buckets.clear();
-	}
-
-	/** For tests: how many client buckets are held. */
-	get size(): number {
-		return this.buckets.size;
-	}
-}
-
 /**
  * The read side of the share store, and the ONLY thing this listener gets from the app (D11): `linkId` → its published
  * snapshot, through the `pibot.share-links` index and then that bot's share doc. It never resolves the live bot, so a
@@ -436,21 +340,7 @@ export async function startPublicServer(options: PublicServerOptions): Promise<P
 	 * The socket address, or the last `X-Forwarded-For` hop when the operator says a proxy sets it (D3). The value is a map
 	 * key, so it is bounded: a header long enough to matter is not another client.
 	 */
-	const clientIp = (req: IncomingMessage): string => {
-		if (trustProxy) {
-			const raw = req.headers["x-forwarded-for"];
-			const value = Array.isArray(raw) ? raw.join(",") : raw;
-			if (typeof value === "string") {
-				const hops = value
-					.split(",")
-					.map((hop) => hop.trim())
-					.filter((hop) => hop !== "");
-				const last = hops.at(-1);
-				if (last !== undefined) return last.length > MAX_CLIENT_KEY_CHARS ? "unknown" : last;
-			}
-		}
-		return req.socket.remoteAddress ?? "unknown";
-	};
+	const clientAddress = (req: IncomingMessage): string => clientIp(req, { trustProxy });
 
 	async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const method = req.method ?? "GET";
@@ -464,7 +354,7 @@ export async function startPublicServer(options: PublicServerOptions): Promise<P
 			send(res, 405, METHOD_BODY, { Allow: "GET, HEAD" }, head);
 			return;
 		}
-		const retry = limiter.take(clientIp(req));
+		const retry = limiter.take(clientAddress(req));
 		if (retry !== undefined) {
 			send(res, 429, "Too many requests.\n", { "Retry-After": String(retry) }, head);
 			return;

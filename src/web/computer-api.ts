@@ -20,12 +20,17 @@ export async function computerApi(bot: BotHarness, slug: string): Promise<ApiRes
  * `GET /api/server`: the main app's bound origin and package version, never a sign-in URL — and `hosts`, the global
  * egress allowlist (`PI_BOT_ALLOW_HOSTS`), which the import dialog needs to show which template websites survive.
  */
-export async function serverApi(bot: BotHarness, address: string): Promise<ApiResult> {
+export async function serverApi(
+	bot: BotHarness,
+	address: string,
+	externalUrl?: string,
+): Promise<ApiResult> {
 	return {
 		status: 200,
 		json: {
 			online: true,
 			address: new URL(address).origin,
+			...(externalUrl ? { externalUrl } : {}),
 			version,
 			hosts: [...bot.allowHosts],
 		},

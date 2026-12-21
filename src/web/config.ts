@@ -36,11 +36,10 @@ export type WebConfig = {
 	 * also starts the public listener on `public` (slice S4).
 	 */
 	publicUrl?: string;
-	/**
-	 * `PI_BOT_EXTERNAL_URL`: optional configured `https:` origin (e.g. Headscale, WireGuard + Caddy) used by
-	 * `pot login --qr` and automatically added to `allowedHosts`. Strictly separate from `publicUrl` (never starts port 8788).
-	 */
+	/** `PI_BOT_EXTERNAL_URL`: optional configured `https:` origin used by `pot login --qr`, remote device handoff, and `allowedHosts`. */
 	externalUrl?: string;
+	/** `PI_BOT_TRUST_PROXY=1`: trust the rightmost `X-Forwarded-For` hop from a loopback reverse proxy for auth rate limiting. */
+	trustProxy: boolean;
 	/** Where the public listener binds (`PI_BOT_PUBLIC_HOST`/`PI_BOT_PUBLIC_PORT`); only used with `publicUrl`. */
 	public: PublicListenerConfig;
 };
@@ -162,6 +161,7 @@ export function loadWebConfig(env: NodeJS.ProcessEnv = process.env): WebConfig {
 		port,
 		allowRemote,
 		allowedHosts,
+		trustProxy: env.PI_BOT_TRUST_PROXY === "1",
 		...(publicUrl ? { publicUrl } : {}),
 		...(externalUrl ? { externalUrl } : {}),
 		...(tailscalePath ? { tailscalePath } : {}),

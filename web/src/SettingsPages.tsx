@@ -339,7 +339,11 @@ export function GeneralPage({
 					<span className="setting-value">{server.data?.version ?? buildVersion}</span>
 				</SettingRow>
 			</SettingGroup>
-			<AccountGroup onSignOutEverywhere={onSignOutEverywhere} onUnauthorized={onUnauthorized} />
+			<AccountGroup
+				onSignOutEverywhere={onSignOutEverywhere}
+				onUnauthorized={onUnauthorized}
+				externalUrl={server.data?.externalUrl}
+			/>
 		</>
 	);
 }
