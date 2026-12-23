@@ -1764,6 +1764,7 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Type text to send…": "Nhập văn bản để gửi…",
 	"Send text": "Gửi",
 	"Close keyboard bar": "Đóng thanh bàn phím",
+	"Browser navigation": "Điều hướng trình duyệt",
 	"More browser actions": "Thêm thao tác trình duyệt",
 	Enter: "Enter",
 	Tab: "Tab",

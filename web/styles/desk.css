@@ -196,7 +196,6 @@
 	flex-direction: column;
 	gap: var(--space-md);
 }
-.needs-you-scroll,
 .needs-you-footer {
 	display: contents;
 }
@@ -291,26 +290,33 @@
 	.needs-you-dialog-body {
 		flex: 1;
 		min-height: 0;
-		gap: 0;
-	}
-
-	.needs-you-scroll {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-md);
-		flex: 1;
-		min-height: 0;
 		overflow-y: auto;
-		padding: 12px 16px 16px;
-		scroll-padding-bottom: 16px;
+		padding: 12px 16px 0;
+		scroll-padding-bottom: 84px;
 	}
 
 	.needs-you-footer {
+		position: sticky;
+		bottom: 0;
+		z-index: 2;
+		order: 2;
 		display: block;
 		flex: none;
+		margin: 4px -16px 0;
 		padding: 10px 16px calc(12px + env(safe-area-inset-bottom));
 		border-top: 1px solid var(--line);
 		background: var(--raised);
+	}
+
+	.needs-you-snooze-wrap {
+		position: static;
+	}
+
+	.needs-you-snooze-menu {
+		left: auto;
+		right: 16px;
+		bottom: calc(100% + var(--space-xs));
+		max-width: calc(100% - 32px);
 	}
 
 	.needs-you-actions button {

@@ -932,9 +932,13 @@ button.voice-picker-cta:hover:not(:disabled) {
 		min-height: 44px;
 	}
 
+	.voice-live-dock:not(.unavailable) button.voice-live-resume {
+		grid-column: 1 / -1;
+		justify-self: stretch;
+	}
+
 	.voice-live-dock:not(.unavailable) .voice-live-error {
 		grid-column: 1 / -1;
-		grid-row: 3;
 		margin: 0;
 	}
 }

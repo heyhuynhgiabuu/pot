@@ -799,19 +799,19 @@ export function VoiceLive(props: {
 				{error ? <p className="voice-live-error">{error}</p> : null}
 			</div>
 			<div className="voice-live-actions">
+				{resumePlayback ? (
+					<button
+						type="button"
+						className="ghost voice-live-chip voice-live-resume"
+						onClick={() => {
+							resumePlayback();
+							setResumePlayback(undefined);
+						}}
+					>
+						{tr("Tap to enable audio")}
+					</button>
+				) : null}
 				<span className="voice-live-secondary">
-					{resumePlayback ? (
-						<button
-							type="button"
-							className="ghost voice-live-chip"
-							onClick={() => {
-								resumePlayback();
-								setResumePlayback(undefined);
-							}}
-						>
-							{tr("Tap to enable audio")}
-						</button>
-					) : null}
 					<button
 						type="button"
 						className="ghost voice-live-chip"

@@ -120,6 +120,7 @@ export function BrowserPane(props: {
 	const urlInputRef = useRef<HTMLInputElement>(null);
 	const commentInputRef = useRef<HTMLInputElement>(null);
 	const kbInputRef = useRef<HTMLInputElement>(null);
+	const moreWrapRef = useRef<HTMLDivElement>(null);
 	const touchTrackerRef = useRef(createTouchStageTracker());
 	const viewportFrozenRef = useRef(false);
 	const syncViewportRef = useRef<((force: boolean) => void) | null>(null);
@@ -272,12 +273,40 @@ export function BrowserPane(props: {
 	}, [slug, postJson]);
 
 	// Freeze remote Chrome viewport resizes while the mobile keyboard bar is open or focused, then re-sync when closed.
+	const activeKb = kbOpen && interactive;
 	useEffect(() => {
-		const frozen = shouldFreezeBrowserViewport({ kbBarOpen: kbOpen && interactive, kbFocused });
+		if (!interactive) {
+			if (kbFocused) setKbFocused(false);
+			if (kbOpen) setKbOpen(false);
+		}
+		const frozen = shouldFreezeBrowserViewport({
+			kbBarOpen: activeKb,
+			kbFocused: kbFocused && activeKb,
+		});
 		const wasFrozen = viewportFrozenRef.current;
 		viewportFrozenRef.current = frozen;
 		if (wasFrozen && !frozen) syncViewportRef.current?.(false);
-	}, [kbOpen, interactive, kbFocused]);
+	}, [activeKb, interactive, kbFocused, kbOpen]);
+
+	useEffect(() => {
+		if (!moreOpen) return;
+		const onDown = (event: globalThis.PointerEvent) => {
+			if (event.target instanceof Node && moreWrapRef.current?.contains(event.target)) return;
+			setMoreOpen(false);
+		};
+		const onKey = (event: globalThis.KeyboardEvent) => {
+			if (event.key === "Escape") {
+				event.preventDefault();
+				setMoreOpen(false);
+			}
+		};
+		document.addEventListener("pointerdown", onDown);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("pointerdown", onDown);
+			document.removeEventListener("keydown", onKey);
+		};
+	}, [moreOpen]);
 
 	const imageDrawBox = useCallback(() => {
 		const el = imgRef.current;
@@ -400,7 +429,11 @@ export function BrowserPane(props: {
 
 	const onStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
 		if (!interactive || event.pointerType !== "touch") return;
-		event.currentTarget.setPointerCapture?.(event.pointerId);
+		try {
+			event.currentTarget.setPointerCapture?.(event.pointerId);
+		} catch {
+			// Ignore synthetic or already-released pointers without dropping touch tracking.
+		}
 		touchTrackerRef.current.onDown(event.pointerId, event.clientX, event.clientY);
 	};
 
@@ -1092,7 +1125,12 @@ export function BrowserPane(props: {
 				</section>
 			) : null}
 
-			<div className="browser-mobile-bar" role="toolbar" aria-label={tr("More browser actions")}>
+			<div
+				ref={moreWrapRef}
+				className="browser-mobile-bar"
+				role="toolbar"
+				aria-label={tr("Browser navigation")}
+			>
 				<button
 					type="button"
 					className="browser-icon-btn"

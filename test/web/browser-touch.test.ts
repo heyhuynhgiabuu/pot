@@ -41,6 +41,12 @@ test("createTouchStageTracker emits throttled wheel deltas (finger up => positiv
 	tracker.onCancel(2);
 	assert.equal(tracker.onMove(2, 50, 10, 300), null);
 	assert.equal(tracker.onUp(2, 50, 50, 310), null);
+
+	// Second simultaneous finger does not steal active pointer or emit a spurious tap.
+	tracker.onDown(3, 10, 10);
+	tracker.onDown(4, 200, 200);
+	assert.equal(tracker.onUp(4, 200, 200, 400), null);
+	assert.deepEqual(tracker.onUp(3, 10, 10, 410), { kind: "tap", x: 10, y: 10 });
 });
 
 test("shouldFreezeBrowserViewport freezes while keyboard bar is open or focused", () => {

@@ -1,7 +1,9 @@
-// Mounted-DOM verification of PR M2 in real headless Chrome at 390px with the real app.css:
-// BrowserPane mobile top/bottom bars + touch drag/tap/cancel + login handoff keyboard bar + viewport-resize freeze/re-sync,
-// NeedsYouCard bottom sheet + sticky safe-area footer + full P0-6 URL + horizontal swipe ignoring <pre>,
-// and 2-row Live Voice dock geometry. Skipped when Chrome is not installed.
+// Mounted-DOM verification of PR M2 in real headless Chrome at 390px (plus 1280px desktop order check) with the real app.css:
+// BrowserPane mobile top/bottom bars + touch pointer drag/tap/cancel/synthetic-click guard + login keyboard bar +
+// viewport-resize freeze + focused kb unmount unfreeze + More popover dismiss/position,
+// NeedsYouCard bottom sheet + sticky safe-area footer + full P0-6 URL + Snooze menu bounds + horizontal swipe ignoring <pre>
+// + desktop action order, and 2-row Live Voice dock geometry with resumePlayback + error.
+// Skipped when Chrome is not installed.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
 import http from "node:http";
@@ -35,9 +37,14 @@ const wait = async (pred, tries = 100) => {
 
 const sentInputs = [];
 let viewportPosts = 0;
+let currentStatus;
 
 class FakeEventSource {
-	addEventListener() {}
+	addEventListener(type, fn) {
+		if (type === "frame") {
+			setTimeout(() => fn({ data: JSON.stringify({ seq: 1, width: 390, height: 700 }) }), 0);
+		}
+	}
 	removeEventListener() {}
 	close() {}
 }
@@ -46,25 +53,16 @@ window.fetch = async (url, init) => {
 	const u = String(url);
 	if (u.endsWith("/browser/viewport")) {
 		viewportPosts += 1;
-		return Response.json(activeStatus);
+		return Response.json(currentStatus);
+	}
+	if (u.endsWith("/browser/control")) {
+		const body = JSON.parse(init?.body ?? "{}");
+		currentStatus = { ...currentStatus, control: Boolean(body.enabled), handoff: undefined };
+		return Response.json(currentStatus);
 	}
 	if (u.endsWith("/browser/input")) {
 		sentInputs.push(JSON.parse(init?.body ?? "{}"));
 		return Response.json({ ok: true });
-	}
-	if (u.includes("/api/voice/status")) {
-		return Response.json({
-			available: false,
-			live: {
-				available: true,
-				chosen: true,
-				provider: "google",
-				activeProvider: "google",
-				providers: { openai: false, google: true },
-				voice: "Puck",
-				voicesByBot: {},
-			},
-		});
 	}
 	return Response.json({});
 };
@@ -83,17 +81,19 @@ const activeStatus = {
 	handoff: { reason: "login", message: "Sign in to continue", at: 1234 },
 	downloads: [],
 };
+currentStatus = activeStatus;
 
 const items = [
 	{
 		kind: "approval",
+		room: true,
 		approval: {
 			id: "a1",
 			bot: "pi",
 			conversation: 1,
 			kind: "web",
 			status: "pending",
-			origin: "chat",
+			origin: "bot",
 			title: "Open example.com",
 			host: "example.com",
 			method: "GET",
@@ -130,6 +130,12 @@ const dispatchTouch = (el, type, x, y) => {
 	Object.defineProperty(ev, "changedTouches", { value: [t] });
 	el.dispatchEvent(ev);
 };
+const dispatchPointer = (el, type, id, x, y) => {
+	const ev = new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: id, pointerType: "touch", clientX: x, clientY: y });
+	el.dispatchEvent(ev);
+};
+
+const isDesktop = new URLSearchParams(window.location.search).get("view") === "desktop";
 
 let step = "init";
 void (async () => {
@@ -137,7 +143,50 @@ void (async () => {
 		const rootEl = document.querySelector("#root");
 		const appRoot = createRoot(rootEl);
 
-		// 1. BrowserPane mobile chrome, touch drag/tap, login keyboard bar, and viewport-resize freeze.
+		if (isDesktop) {
+			step = "desktop-sheet-order";
+			flushSync(() =>
+				appRoot.render(
+					createElement(
+						PrimaryContext.Provider,
+						{ value: "pi" },
+						createElement(
+							AvatarsContext.Provider,
+							{ value: new Map() },
+							createElement(NeedsYouCard, {
+								item: items[1],
+								position: { index: 1, total: 2 },
+								snoozedUntil: undefined,
+								bots,
+								now: 2000,
+								decisions: [],
+								sending: new Set(),
+								sent: {},
+								problems: {},
+								onDecide: noop,
+								onUndo: noop,
+								onSnooze: async () => {},
+								onUnsnooze: async () => {},
+								onReply: async () => {},
+								onOpenChat: noop,
+								onNavigate: noop,
+								onClose: noop,
+							}),
+						),
+					),
+				),
+			);
+			await wait(() => document.querySelector("dialog.needs-you-dialog[open]") !== null);
+			const actionsTop = document.querySelector(".needs-you-actions").getBoundingClientRect().top;
+			const safeTop = document.querySelector(".approval-safe").getBoundingClientRect().top;
+			const replyTop = document.querySelector(".needs-you-reply").getBoundingClientRect().top;
+			note("desktopOrder=" + (actionsTop < safeTop && safeTop < replyTop));
+			note("desktopDetail=" + JSON.stringify({ actionsTop: Math.round(actionsTop), safeTop: Math.round(safeTop), replyTop: Math.round(replyTop) }));
+			document.body.dataset.report = out.join(" | ");
+			return;
+		}
+
+		// 1. BrowserPane mobile chrome, touch pointer drag/tap/cancel/click guard, login keyboard bar, freeze + focused unmount unfreeze.
 		step = "browser";
 		flushSync(() =>
 			appRoot.render(
@@ -150,7 +199,7 @@ void (async () => {
 				}),
 			),
 		);
-		await wait(() => document.querySelector(".browser-kb-bar") !== null);
+		await wait(() => document.querySelector(".browser-kb-bar") !== null && document.querySelector(".browser-frame")?.complete);
 		const mobileBar = document.querySelector(".browser-mobile-bar");
 		const desktopActions = document.querySelector(".browser-bar-actions");
 		const mobileBarShown = getComputedStyle(mobileBar).display === "flex";
@@ -159,29 +208,56 @@ void (async () => {
 		const kbInput = document.querySelector(".browser-kb-input");
 		const kbFont16 = Number.parseFloat(getComputedStyle(kbInput).fontSize) >= 16;
 
-		// Viewport freeze: resize stage while kb bar is open must NOT post /browser/viewport, then closing re-syncs.
+		// Touch pointer checks on .browser-stage: tap + synthetic click guard + drag wheel (positive deltaY) + cancel.
+		const stage = document.querySelector(".browser-stage");
+		const sr = stage.getBoundingClientRect();
+		const cx = Math.round(sr.left + sr.width / 2);
+		const cy = Math.round(sr.top + sr.height / 2);
+		dispatchPointer(stage, "pointerdown", 10, cx, cy);
+		dispatchPointer(stage, "pointerup", 10, cx + 2, cy + 2);
+		stage.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: cx + 2, clientY: cy + 2 }));
+		dispatchPointer(stage, "pointerdown", 11, cx, cy + 40);
+		dispatchPointer(stage, "pointermove", 11, cx, cy - 10);
+		dispatchPointer(stage, "pointerup", 11, cx, cy - 10);
+		dispatchPointer(stage, "pointerdown", 12, cx, cy);
+		dispatchPointer(stage, "pointercancel", 12, cx, cy);
+		dispatchPointer(stage, "pointerup", 12, cx, cy);
+		await new Promise((r) => setTimeout(r, 40));
+		const touchClicks = sentInputs.filter((i) => i.kind === "click").length;
+		const touchWheels = sentInputs.filter((i) => i.kind === "wheel" && i.deltaY > 0).length;
+		const touchOk = touchClicks === 1 && touchWheels === 1;
+
+		// Viewport freeze while kb bar is focused, then unmount kb bar via Release control -> unfreezes & re-syncs.
 		await new Promise((r) => setTimeout(r, 50));
 		const beforeFreeze = viewportPosts;
 		const pane = document.querySelector(".browser-pane");
 		pane.style.height = "460px";
+		kbInput.focus();
 		window.dispatchEvent(new Event("resize"));
 		await new Promise((r) => setTimeout(r, 240));
 		const frozenHeld = viewportPosts === beforeFreeze;
 
-		// Close keyboard bar -> re-sync fires once with the changed stage height.
-		document.querySelector('[aria-label="Close keyboard bar"]').click();
+		document.querySelector(".browser-ctrl-btn").click();
 		await wait(() => document.querySelector(".browser-kb-bar") === null);
 		await wait(() => viewportPosts > beforeFreeze, 40);
 		const resynced = viewportPosts > beforeFreeze;
 		pane.style.height = "";
 
-		// More popover toggles cleanly.
+		// More popover is position: absolute (not fixed) and closes on outside pointerdown & Escape.
 		document.querySelector('.browser-mobile-bar [aria-label="More browser actions"]').click();
 		const moreOk = await wait(() => document.querySelector(".browser-more-popover") !== null);
-		note("browser=" + (mobileBarShown && desktopBarHidden && mobileBtns44 && kbFont16 && frozenHeld && resynced && moreOk));
-		note("browserDetail=" + JSON.stringify({ mobileBarShown, desktopBarHidden, mobileBtns44, kbFont16, frozenHeld, resynced, moreOk }));
+		const morePos = getComputedStyle(document.querySelector(".browser-more-popover")).position;
+		document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+		const moreOutsideClosed = await wait(() => document.querySelector(".browser-more-popover") === null);
+		document.querySelector('.browser-mobile-bar [aria-label="More browser actions"]').click();
+		await wait(() => document.querySelector(".browser-more-popover") !== null);
+		document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		const moreEscClosed = await wait(() => document.querySelector(".browser-more-popover") === null);
 
-		// 2. NeedsYouCard bottom sheet + full P0-6 URL + swipe navigation ignoring <pre>.
+		note("browser=" + (mobileBarShown && desktopBarHidden && mobileBtns44 && kbFont16 && touchOk && frozenHeld && resynced && moreOk && morePos === "absolute" && moreOutsideClosed && moreEscClosed));
+		note("browserDetail=" + JSON.stringify({ mobileBarShown, desktopBarHidden, mobileBtns44, kbFont16, touchClicks, touchWheels, frozenHeld, resynced, moreOk, morePos, moreOutsideClosed, moreEscClosed }));
+
+		// 2. NeedsYouCard bottom sheet + full P0-6 URL + Snooze bounds on room card + swipe navigation ignoring <pre>.
 		step = "needs-you";
 		function SheetHarness() {
 			const [idx, setIdx] = useState(0);
@@ -221,6 +297,13 @@ void (async () => {
 		const fullUrlShown = sheet.textContent.includes("https://example.com/secret?token=visible-full-url");
 		const headBtns44 = [...sheet.querySelectorAll(".needs-you-dialog-head button")].every((b) => b.getBoundingClientRect().height >= 43.5);
 		const footBtns44 = [...sheet.querySelectorAll(".needs-you-actions button")].every((b) => b.getBoundingClientRect().height >= 43.5);
+
+		// Open Snooze menu on room card and confirm it stays inside the sheet width.
+		[...sheet.querySelectorAll("button")].find((b) => b.textContent === "Snooze").click();
+		const snoozeOpen = await wait(() => sheet.querySelector(".needs-you-snooze-menu") !== null);
+		const snoozeRect = snoozeOpen ? sheet.querySelector(".needs-you-snooze-menu").getBoundingClientRect() : null;
+		const snoozeInBounds = snoozeRect !== null && snoozeRect.left >= sheetRect.left && snoozeRect.right <= sheetRect.right + 0.5;
+
 		// Swipe inside <pre> MUST be ignored.
 		const pre = sheet.querySelector("pre");
 		if (pre) {
@@ -234,10 +317,10 @@ void (async () => {
 		dispatchTouch(who, "touchstart", 280, 120);
 		dispatchTouch(who, "touchend", 120, 120);
 		const swipedTo2 = await wait(() => sheet.querySelector(".needs-you-count").textContent === "2/2");
-		note("sheet=" + (anchoredBottom && fullUrlShown && headBtns44 && footBtns44 && preIgnored && swipedTo2));
-		note("sheetDetail=" + JSON.stringify({ anchoredBottom, fullUrlShown, headBtns44, footBtns44, preIgnored, swipedTo2, bottom: Math.round(sheetRect.bottom), ih: window.innerHeight }));
+		note("sheet=" + (anchoredBottom && fullUrlShown && headBtns44 && footBtns44 && snoozeInBounds && preIgnored && swipedTo2));
+		note("sheetDetail=" + JSON.stringify({ anchoredBottom, fullUrlShown, headBtns44, footBtns44, snoozeInBounds, preIgnored, swipedTo2, bottom: Math.round(sheetRect.bottom), ih: window.innerHeight, snoozeR: snoozeRect ? Math.round(snoozeRect.right) : -1 }));
 
-		// 3. 2-row Live Voice dock geometry (rendered with real CSS classes matching VoiceLive.tsx).
+		// 3. 2-row Live Voice dock geometry WITH resumePlayback chip and error line.
 		step = "voice-dock";
 		flushSync(() =>
 			appRoot.render(
@@ -258,10 +341,12 @@ void (async () => {
 								createElement("span", { className: "voice-live-timer" }, "0:12"),
 							),
 							createElement("p", { className: "voice-live-caption" }, "Live caption line on row two"),
+							createElement("p", { className: "voice-live-error" }, "Microphone lost briefly"),
 						),
 						createElement(
 							"div",
 							{ className: "voice-live-actions" },
+							createElement("button", { type: "button", className: "ghost voice-live-chip voice-live-resume" }, "Tap to enable audio"),
 							createElement(
 								"span",
 								{ className: "voice-live-secondary" },
@@ -275,16 +360,21 @@ void (async () => {
 			),
 		);
 		await new Promise((r) => setTimeout(r, 30));
+		const dockRect = document.querySelector(".voice-live-dock").getBoundingClientRect();
 		const dockHead = document.querySelector(".voice-live-head").getBoundingClientRect();
 		const dockEnd = document.querySelector("button.voice-live-end").getBoundingClientRect();
 		const dockCap = document.querySelector(".voice-live-caption").getBoundingClientRect();
 		const dockMute = document.querySelector("button.voice-live-mute").getBoundingClientRect();
-		const dockChip = document.querySelector("button.voice-live-chip").getBoundingClientRect();
+		const dockChip = document.querySelector(".voice-live-secondary button.voice-live-chip").getBoundingClientRect();
+		const dockResume = document.querySelector("button.voice-live-resume").getBoundingClientRect();
+		const dockError = document.querySelector(".voice-live-error").getBoundingClientRect();
 		const twoRows = dockCap.top >= dockHead.bottom - 2 && dockMute.top >= dockEnd.bottom - 2;
-		const dockBtns44 = dockEnd.height >= 43.5 && dockMute.height >= 43.5 && dockChip.height >= 43.5;
-		const dockNoOverflow = document.querySelector(".voice-live-dock").getBoundingClientRect().right <= window.innerWidth + 0.5;
-		note("voiceDock=" + (twoRows && dockBtns44 && dockNoOverflow));
-		note("voiceDetail=" + JSON.stringify({ twoRows, dockBtns44, dockNoOverflow }));
+		const headUncrushed = dockHead.width >= 120 && dockCap.width >= 150;
+		const stackedExtra = dockError.top >= dockCap.bottom - 2 && dockResume.top >= dockError.bottom - 2;
+		const dockBtns44 = dockEnd.height >= 43.5 && dockMute.height >= 43.5 && dockChip.height >= 43.5 && dockResume.height >= 43.5;
+		const dockNoOverflow = dockRect.right <= window.innerWidth + 0.5;
+		note("voiceDock=" + (twoRows && headUncrushed && stackedExtra && dockBtns44 && dockNoOverflow));
+		note("voiceDetail=" + JSON.stringify({ twoRows, headUncrushed, stackedExtra, dockBtns44, dockNoOverflow, headW: Math.round(dockHead.width), capW: Math.round(dockCap.width) }));
 
 		document.body.dataset.report = out.join(" | ");
 	} catch (err) {
@@ -293,13 +383,18 @@ void (async () => {
 })();
 `;
 
-test("PR M2 BrowserPane mobile bars + keyboard freeze, NeedsYouCard bottom sheet + swipe, and 2-row Voice dock (browser E2E)", async (t) => {
+test("PR M2 BrowserPane mobile bars + touch + keyboard freeze/unfreeze, NeedsYouCard bottom sheet + snooze + desktop order, and 2-row Voice dock (browser E2E)", async (t) => {
 	const chrome = findChromeOrSkip(t);
 	if (!chrome) return;
 	const dir = mkdtempSync(path.join(os.tmpdir(), "pi-bot-m2-e2e-"));
 	let appCss = "";
 	const server = http.createServer((req, res) => {
 		const url = (req.url ?? "/").split("?")[0] ?? "/";
+		if (url.includes("/browser/frame/")) {
+			res.writeHead(200, { "Content-Type": "image/svg+xml" });
+			res.end('<svg xmlns="http://www.w3.org/2000/svg" width="390" height="700"/>');
+			return;
+		}
 		if (url === "/app.css") {
 			res.writeHead(200, { "Content-Type": "text/css; charset=utf-8" });
 			res.end(appCss);
@@ -350,7 +445,7 @@ test("PR M2 BrowserPane mobile bars + keyboard freeze, NeedsYouCard bottom sheet
 		assert.ok(addr && typeof addr === "object");
 		const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-		const stdout = await dumpDom({
+		const mobileStdout = await dumpDom({
 			chrome,
 			url: `${baseUrl}/mobile.html`,
 			workDir: dir,
@@ -358,12 +453,25 @@ test("PR M2 BrowserPane mobile bars + keyboard freeze, NeedsYouCard bottom sheet
 			extraArgs: ["--window-size=900,900", "--virtual-time-budget=12000"],
 			diagnostic: (message) => t.diagnostic(message),
 		});
-		const report = stdout.match(/data-report="([^"]*)"/)?.[1] ?? "";
-		t.diagnostic(`mobile: ${report}`);
-		assert.doesNotMatch(report, /ERROR\[/);
-		assert.match(report, /browser=true/);
-		assert.match(report, /sheet=true/);
-		assert.match(report, /voiceDock=true/);
+		const mobileReport = mobileStdout.match(/data-report="([^"]*)"/)?.[1] ?? "";
+		t.diagnostic(`mobile: ${mobileReport}`);
+		assert.doesNotMatch(mobileReport, /ERROR\[/);
+		assert.match(mobileReport, /browser=true/);
+		assert.match(mobileReport, /sheet=true/);
+		assert.match(mobileReport, /voiceDock=true/);
+
+		const desktopStdout = await dumpDom({
+			chrome,
+			url: `${baseUrl}/?view=desktop`,
+			workDir: dir,
+			readyPattern: /data-report="[^"]*"/,
+			extraArgs: ["--window-size=1280,800", "--virtual-time-budget=10000"],
+			diagnostic: (message) => t.diagnostic(message),
+		});
+		const desktopReport = desktopStdout.match(/data-report="([^"]*)"/)?.[1] ?? "";
+		t.diagnostic(`desktop: ${desktopReport}`);
+		assert.doesNotMatch(desktopReport, /ERROR\[/);
+		assert.match(desktopReport, /desktopOrder=true/);
 	} finally {
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 		removeTempDir(dir);

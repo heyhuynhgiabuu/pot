@@ -47,6 +47,7 @@ export function createTouchStageTracker(): TouchStageTracker {
 
 	return {
 		onDown(id, x, y) {
+			if (activeId !== null) return;
 			activeId = id;
 			startX = x;
 			startY = y;
@@ -61,15 +62,10 @@ export function createTouchStageTracker(): TouchStageTracker {
 			if (activeId !== id) return null;
 			const dist = Math.hypot(x - startX, y - startY);
 			if (!dragging && dist < TOUCH_TAP_SLOP_PX) return null;
-			if (!dragging) {
-				dragging = true;
-				accDx += prevX - x;
-				accDy += prevY - y;
-			} else {
-				// Finger moving up yields prevY > y -> positive deltaY (scroll page down).
-				accDx += prevX - x;
-				accDy += prevY - y;
-			}
+			dragging = true;
+			// Finger moving up yields prevY > y -> positive deltaY (scroll page down).
+			accDx += prevX - x;
+			accDy += prevY - y;
 			prevX = x;
 			prevY = y;
 			if (now - lastWheelAt < TOUCH_WHEEL_THROTTLE_MS) return null;

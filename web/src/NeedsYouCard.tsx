@@ -294,97 +294,59 @@ function NeedsYouBody(
 
 	return (
 		<div className="needs-you-dialog-body">
-			<div className="needs-you-scroll">
-				<div className="needs-you-who">
-					<Avatar slug={slug} name={botName} size={20} />
-					<span className="needs-you-bot-name">{botName}</span>
-					<span className="needs-you-when">{meta}</span>
-				</div>
-				{snoozed && props.snoozedUntil !== undefined ? (
-					<p className="quiet needs-you-snoozed-note">
-						{props.snoozedUntil === null
-							? tr("Snoozed until you unsnooze.")
-							: tr("Snoozed until {when}.", { when: dayLabel(props.snoozedUntil, now) })}
-					</p>
-				) : null}
-				{approval !== undefined ? (
-					<section className="approval-card" aria-label={tr(WAITING_WORDS)}>
-						<ApprovalAskBody
-							approval={approval}
-							botName={botName}
-							expiry={expiry}
-							titleRef={titleRef}
-						/>
-					</section>
-				) : (
-					<section className="approval-card" aria-label={tr(WAITING_WORDS)}>
-						<h2
-							className="approval-title"
-							tabIndex={-1}
-							ref={(node) => {
-								titleRef.current = node;
-							}}
-						>
-							{title}
-						</h2>
-						<p className="approval-plain">{itemPlain(item)}</p>
-					</section>
-				)}
-				{pending !== undefined ? (
-					<p className="quiet needs-you-decision">
-						{tr("{decision} — undo within {seconds}s", {
-							decision: decisionWords(pending.decision, pending.approval, pending.scope),
-							seconds: Math.max(1, Math.ceil(undoLeft(pending, now) / 1000)),
-						})}
-					</p>
-				) : null}
-				{problem !== undefined ? (
-					<p className="approval-problem" role="alert">
-						{problem}
-					</p>
-				) : null}
-				{snoozeProblem !== undefined ? (
-					<p className="approval-problem" role="alert">
-						{snoozeProblem}
-					</p>
-				) : null}
-				<p className="approval-safe">{tr(SAFETY_LINE)}</p>
-				{canReply ? (
-					<form
-						className="needs-you-reply"
-						onSubmit={(event) => {
-							event.preventDefault();
-							void sendReply();
+			<div className="needs-you-who">
+				<Avatar slug={slug} name={botName} size={20} />
+				<span className="needs-you-bot-name">{botName}</span>
+				<span className="needs-you-when">{meta}</span>
+			</div>
+			{snoozed && props.snoozedUntil !== undefined ? (
+				<p className="quiet needs-you-snoozed-note">
+					{props.snoozedUntil === null
+						? tr("Snoozed until you unsnooze.")
+						: tr("Snoozed until {when}.", { when: dayLabel(props.snoozedUntil, now) })}
+				</p>
+			) : null}
+			{approval !== undefined ? (
+				<section className="approval-card" aria-label={tr(WAITING_WORDS)}>
+					<ApprovalAskBody
+						approval={approval}
+						botName={botName}
+						expiry={expiry}
+						titleRef={titleRef}
+					/>
+				</section>
+			) : (
+				<section className="approval-card" aria-label={tr(WAITING_WORDS)}>
+					<h2
+						className="approval-title"
+						tabIndex={-1}
+						ref={(node) => {
+							titleRef.current = node;
 						}}
 					>
-						<p className="quiet">{tr("Sending this cancels the waiting requests in this chat.")}</p>
-						<label className="quiet needs-you-reply-label" htmlFor="needs-you-reply-text">
-							{tr("Replying to {name}", { name: botName })}
-						</label>
-						<textarea
-							id="needs-you-reply-text"
-							rows={2}
-							value={replyText}
-							onChange={(event) => setReplyText(event.target.value)}
-							placeholder={tr("Write a message to the bot…")}
-						/>
-						<div className="needs-you-reply-actions">
-							<button
-								type="submit"
-								className="primary"
-								disabled={replySending || replyText.trim() === ""}
-							>
-								{replySending ? tr("Sending…") : tr("Send")}
-							</button>
-						</div>
-						{replyProblem !== undefined ? (
-							<p className="approval-problem" role="alert">
-								{replyProblem}
-							</p>
-						) : null}
-					</form>
-				) : null}
-			</div>
+						{title}
+					</h2>
+					<p className="approval-plain">{itemPlain(item)}</p>
+				</section>
+			)}
+			{pending !== undefined ? (
+				<p className="quiet needs-you-decision">
+					{tr("{decision} — undo within {seconds}s", {
+						decision: decisionWords(pending.decision, pending.approval, pending.scope),
+						seconds: Math.max(1, Math.ceil(undoLeft(pending, now) / 1000)),
+					})}
+				</p>
+			) : null}
+			{problem !== undefined ? (
+				<p className="approval-problem" role="alert">
+					{problem}
+				</p>
+			) : null}
+			{snoozeProblem !== undefined ? (
+				<p className="approval-problem" role="alert">
+					{snoozeProblem}
+				</p>
+			) : null}
 			<div className="needs-you-footer">
 				<div className="needs-you-actions">
 					{approval !== undefined ? (
@@ -469,6 +431,42 @@ function NeedsYouBody(
 					)}
 				</div>
 			</div>
+			<p className="approval-safe">{tr(SAFETY_LINE)}</p>
+			{canReply ? (
+				<form
+					className="needs-you-reply"
+					onSubmit={(event) => {
+						event.preventDefault();
+						void sendReply();
+					}}
+				>
+					<p className="quiet">{tr("Sending this cancels the waiting requests in this chat.")}</p>
+					<label className="quiet needs-you-reply-label" htmlFor="needs-you-reply-text">
+						{tr("Replying to {name}", { name: botName })}
+					</label>
+					<textarea
+						id="needs-you-reply-text"
+						rows={2}
+						value={replyText}
+						onChange={(event) => setReplyText(event.target.value)}
+						placeholder={tr("Write a message to the bot…")}
+					/>
+					<div className="needs-you-reply-actions">
+						<button
+							type="submit"
+							className="primary"
+							disabled={replySending || replyText.trim() === ""}
+						>
+							{replySending ? tr("Sending…") : tr("Send")}
+						</button>
+					</div>
+					{replyProblem !== undefined ? (
+						<p className="approval-problem" role="alert">
+							{replyProblem}
+						</p>
+					) : null}
+				</form>
+			) : null}
 		</div>
 	);
 }
