@@ -6,6 +6,7 @@ import {
 	Component,
 	type DragEvent,
 	type ReactNode,
+	type RefObject,
 	Suspense,
 	useCallback,
 	useContext,
@@ -463,6 +464,8 @@ export function Chat(props: {
 	incomingAttachments?: { items: readonly AttachmentDto[]; n: number };
 	/** Open an external http/https link from the chat transcript in the live browser side pane. */
 	onOpenBrowserUrl?: (url: string) => void;
+	/** Ref populated by ShareMenu so the mobile Info Pane can open it after closing. */
+	shareOpenRef?: RefObject<(() => void) | null>;
 	/** Called when a message send succeeds. */
 	onSend?: () => void;
 }) {
@@ -780,7 +783,7 @@ export function Chat(props: {
 	const targetJobPending = targetJobEntries.some((entry) => !failedJobEntries.has(entry));
 	const targetJobFailed = targetJobEntries.length > 0 && !targetJobPending;
 
-	const { scroller, stickToBottom, onScroll, older } = useChatScroll({
+	const { scroller, stickToBottom, awayFromBottom, jumpToBottom, onScroll, older } = useChatScroll({
 		entriesLength: chat.entries.length,
 		firstKey,
 		newestEntryId,
@@ -874,6 +877,7 @@ export function Chat(props: {
 						botName={botName}
 						avatar={storedAvatar(bot.avatar) ?? avatars.get(slug)}
 						busy={chat.live.busy}
+						openRef={props.shareOpenRef}
 						host={{
 							onNotice: (message, details, bad) => setShareNotice({ message, details, bad }),
 							onUnauthorized,
@@ -1125,6 +1129,17 @@ export function Chat(props: {
 						) : null}
 					</div>
 				</div>
+				{awayFromBottom ? (
+					<button
+						type="button"
+						className="ghost jump-bottom-btn"
+						aria-label={tr("Jump to latest")}
+						title={tr("Jump to latest")}
+						onClick={jumpToBottom}
+					>
+						<Icon name="chevron-down" size={20} />
+					</button>
+				) : null}
 				{/* The image lightbox, absolutely over the scroll area and never over the page (docs/info-pane-plan.md, slice 9):
 				    the sidebar, the info pane's pill and the composer stay visible and clickable, and the filmstrip sits at
 				    the overlay's bottom edge, just above `.dock`. Nothing renders while it is closed. */}

@@ -1759,4 +1759,5 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Runs in an isolated sandbox without network, cookies, or app access.":
 		"Chạy trong khung cách ly, không có mạng, cookie hay quyền truy cập ứng dụng.",
 	"Couldn't load the source.": "Không tải được mã nguồn.",
+	"Jump to latest": "Cuộn xuống mới nhất",
 };

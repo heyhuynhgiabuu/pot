@@ -1460,11 +1460,55 @@ button.chip-button:hover:not(:disabled) {
 	border-radius: 16px;
 }
 
+/* Floating jump-to-latest control anchored inside `.transcript-wrap` (below the lightbox at z-index: 10). */
+button.jump-bottom-btn {
+	position: absolute;
+	right: 16px;
+	bottom: 16px;
+	z-index: 5;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 999px;
+	border: 1px solid var(--line);
+	background: var(--raised);
+	color: var(--ink);
+	box-shadow: var(--shadow);
+}
+
+button.jump-bottom-btn:hover {
+	background: var(--hover);
+	border-color: var(--ink-3);
+}
+
 /* Touch (moved home from touch.css, cascade-checked): on a touch screen the message actions are finger-sized too
    (44px), so a tap lands on the one it aimed at — three 26px actions in a row are easy to miss with a thumb. */
 @media (hover: none), (max-width: 767px) {
 	button.msg-action {
 		min-width: 44px;
+		min-height: 44px;
+	}
+
+	button.reaction-chip {
+		min-height: 36px;
+		padding: 4px 10px;
+	}
+}
+
+@media (max-width: 767px) {
+	.transcript {
+		padding: 16px 12px 20px;
+		scroll-padding-bottom: 16px;
+	}
+
+	.bubble {
+		max-width: 88%;
+	}
+
+	.choices .choice {
 		min-height: 44px;
 	}
 }

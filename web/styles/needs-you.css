@@ -241,11 +241,11 @@
 	/* Narrow screens: the composer owns the bottom edge (and grows with the text), so the toast docks under the top
 	 * edge instead — a floating toast there would cover what the user is typing into. */
 	.undo-toasts {
-		top: 8px;
+		top: calc(8px + env(safe-area-inset-top));
 		bottom: auto;
 		/* Clears the header's menu button (~52px): the drawer must stay reachable while Undo is on screen. */
-		left: 56px;
-		right: 8px;
+		left: calc(56px + env(safe-area-inset-left));
+		right: calc(8px + env(safe-area-inset-right));
 		transform: none;
 	}
 	.undo-toast {
@@ -260,6 +260,13 @@
 	.inbox-actions {
 		flex-wrap: wrap;
 		padding-left: 0;
+	}
+}
+
+@media (hover: none), (max-width: 767px) {
+	.inbox-actions button {
+		min-width: 44px;
+		min-height: 44px;
 	}
 }
 

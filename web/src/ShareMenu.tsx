@@ -260,8 +260,10 @@ export function ShareMenu(props: {
 	avatar?: StoredAvatar;
 	busy?: boolean;
 	host: ShareMenuHost;
+	/** Lets the mobile Info Pane trigger this menu without duplicating Share state. */
+	openRef?: RefObject<(() => void) | null>;
 }) {
-	const { slug, botName, avatar, host } = props;
+	const { slug, botName, avatar, host, openRef } = props;
 	const { onNotice, onUnauthorized, onChanged } = host;
 	const button = useRef<HTMLButtonElement>(null);
 	const [menu, setMenu] = useState<{ x: number; y: number; opener: HTMLElement } | undefined>();
@@ -294,20 +296,38 @@ export function ShareMenu(props: {
 		}
 	};
 
-	/** Open the menu under the button, or close it (a second click) — the state is read first, every time. */
+	const resolveOpener = (): { el: HTMLElement; box: DOMRect; hidden: boolean } | undefined => {
+		const el = button.current;
+		if (!el) return undefined;
+		const box = el.getBoundingClientRect();
+		const hidden = box.width === 0 && box.height === 0;
+		return {
+			el: hidden ? (document.querySelector<HTMLElement>(".bot-pill") ?? el) : el,
+			box,
+			hidden,
+		};
+	};
+
+	/** Open the menu under the button (or centered on phones when the header button is hidden), or close it. */
 	const toggle = (): void => {
 		if (menu) {
 			setMenu(undefined);
 			return;
 		}
-		const opener = button.current;
+		const opener = resolveOpener();
 		if (!opener) return;
-		const box = opener.getBoundingClientRect();
-		setMenu({ x: box.left, y: box.bottom + 4, opener });
+		setMenu(
+			opener.hidden
+				? { x: Math.max(12, Math.round((window.innerWidth - 220) / 2)), y: 64, opener: opener.el }
+				: { x: opener.box.left, y: opener.box.bottom + 4, opener: opener.el },
+		);
 		setProblem(undefined);
 		setLoad({ kind: "loading" });
 		void refresh();
 	};
+	if (openRef) openRef.current = toggle;
+
+	const fallbackOpener = (): HTMLElement | undefined => resolveOpener()?.el;
 
 	/** Stage a fresh draft directly from server state and open the review/publish dialog. */
 	const stage = async (): Promise<void> => {
@@ -441,15 +461,15 @@ export function ShareMenu(props: {
 			onConfirmDelete={() => void remove()}
 			onCancelDelete={() => {
 				setDeleting(false);
-				restoreFocus(button.current ?? undefined);
+				restoreFocus(fallbackOpener());
 			}}
 			onCloseDetails={() => {
 				setDetails(false);
-				restoreFocus(button.current ?? undefined);
+				restoreFocus(fallbackOpener());
 			}}
 			onCloseStaging={() => {
 				setStaging(false);
-				restoreFocus(button.current ?? undefined);
+				restoreFocus(fallbackOpener());
 			}}
 			onToggleMemory={(id) =>
 				setRemoved((previous) => {

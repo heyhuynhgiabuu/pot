@@ -1,5 +1,5 @@
 // Transcript scroll anchoring, stick-to-bottom tracking, and entry/approval jump scrolling.
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { approvalCardId } from "./approvals.ts";
 import { findEntryTarget, nextEntryJumpStep } from "./desk.ts";
 import {
@@ -42,6 +42,10 @@ export function useChatScroll(options: {
 	stickToBottom: () => void;
 	/** Release bottom-following before an in-place disclosure so opening a step row never pulls the row up. */
 	unstick: () => void;
+	/** True while the reader is scrolled at least 40px above the newest end of the transcript. */
+	awayFromBottom: boolean;
+	/** Snap immediately to the newest end and resume following new output. */
+	jumpToBottom: () => void;
 	onScroll: (el: HTMLDivElement) => void;
 	older: () => Promise<void>;
 } {
@@ -69,6 +73,10 @@ export function useChatScroll(options: {
 	} = options;
 	const scroller = useRef<HTMLDivElement>(null);
 	const stick = useRef(true);
+	const [awayFromBottom, setAwayFromBottom] = useState(false);
+	const syncAway = useCallback((next: boolean): void => {
+		setAwayFromBottom((prev) => (prev === next ? prev : next));
+	}, []);
 	const anchor = useRef<PrependAnchor | undefined>(undefined);
 	// A "Load older messages" load in flight: a pending anchor is kept through it and dropped once it ended with nothing
 	// prepended. React commits the prepended page after the click's continuation has run, so the anchor cannot be cleared there.
@@ -84,7 +92,12 @@ export function useChatScroll(options: {
 	const resizeHears = useCallback(() => {
 		const el = scroller.current;
 		if (el && anchor.current) anchor.current = afterGrowthBelow(anchor.current, el);
-	}, []);
+		if (el) {
+			const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+			if (atBottom) syncAway(false);
+			else if (!stick.current) syncAway(true);
+		}
+	}, [syncAway]);
 	useStickOnResize(scroller, stick, own, resizeHears);
 	// What the reader looks at while older entries load. The anchor above is the fallback for when that text is gone.
 	const shownPlace = useShownPlace(scroller);
@@ -120,6 +133,7 @@ export function useChatScroll(options: {
 		const sight = nextSeenThrough(seenThrough.current, loaded, newestEntryId, lastOwnEntry);
 		seenThrough.current = sight.seen;
 		if (sight.follow) {
+			syncAway(false);
 			stick.current = true;
 			// The reader's own message wins over an older page they asked for just before: that page must not pull them back.
 			anchor.current = undefined;
@@ -266,7 +280,16 @@ export function useChatScroll(options: {
 
 	const stickToBottom = (): void => {
 		stick.current = true;
+		syncAway(false);
 	};
+
+	const jumpToBottom = useCallback((): void => {
+		stick.current = true;
+		syncAway(false);
+		// Reuse moveToOwnEnd so the jump's own scroll event is not treated as a reader scroll up.
+		const box = scroller.current;
+		if (box) moveToOwnEnd(box, own);
+	}, [syncAway]);
 
 	const unstick = (): void => {
 		stick.current = false;
@@ -281,8 +304,9 @@ export function useChatScroll(options: {
 			if (anchor.current) anchor.current.top = el.scrollTop;
 			shownPlace.follow();
 			stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+			syncAway(!stick.current);
 		}
 	};
 
-	return { scroller, stickToBottom, unstick, onScroll, older };
+	return { scroller, stickToBottom, unstick, awayFromBottom, jumpToBottom, onScroll, older };
 }

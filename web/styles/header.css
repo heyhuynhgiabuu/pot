@@ -53,30 +53,14 @@
 	display: none;
 }
 
-/* Phones: the icon alone, the word kept for screen readers; the bar then has room for a long bot name. */
+/* Phones: Share moves into the Info Pane (Activity tab) so the pill keeps room for name + live state. */
 @media (max-width: 767px) {
 	.share-btn {
-		min-width: 44px;
-		min-height: 44px;
-		justify-content: center;
-		padding: 0;
+		display: none;
 	}
 
 	.chat-head.with-share {
-		grid-template-columns: minmax(56px, 1fr) minmax(0, auto) minmax(56px, 1fr);
-	}
-
-	.share-btn .share-icon {
-		display: inline-flex;
-	}
-
-	.share-btn .share-word {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip: rect(0, 0, 0, 0);
-		white-space: nowrap;
+		grid-template-columns: minmax(44px, 1fr) minmax(0, auto) minmax(44px, 1fr);
 	}
 }
 
@@ -279,7 +263,7 @@
 		min-inline-size: 48px;
 	}
 
-	.pill-state,
+	.pill-sub,
 	.status-words {
 		position: absolute;
 		width: 1px;

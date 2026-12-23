@@ -138,6 +138,11 @@
 		grid-template-columns: minmax(0, 1fr);
 	}
 
+	:root[data-kb-open="true"] .app {
+		height: var(--vvh, 100dvh);
+		padding-bottom: 0;
+	}
+
 	/* The drawer is the full list: no resize handle, no preview card (no hover on touch). */
 	.sidebar-edge,
 	.sidebar-resize,
