@@ -5,6 +5,14 @@
 	padding: 8px;
 }
 
+.palette-head {
+	display: contents;
+}
+
+.palette-cancel {
+	display: none;
+}
+
 .palette-field {
 	width: 100%;
 	padding: 10px 12px;
@@ -122,4 +130,55 @@
 	font-size: 12px;
 	line-height: 17px;
 	word-break: break-word;
+}
+
+@media (max-width: 767px) {
+	.modal.palette[open] {
+		display: flex;
+		flex-direction: column;
+		width: 100%;
+		max-width: 100%;
+		height: var(--vvh, 100dvh);
+		max-height: var(--vvh, 100dvh);
+		margin: 0;
+		border-radius: 0;
+		border: 0;
+		animation: none;
+		padding: calc(10px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right))
+			calc(12px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
+	}
+
+	:root[data-kb-open="true"] .modal.palette[open] {
+		padding-bottom: 12px;
+	}
+
+	.palette-head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex: none;
+	}
+
+	.palette-field {
+		flex: 1;
+		min-width: 0;
+		font-size: 16px;
+	}
+
+	.palette-cancel {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		flex: none;
+	}
+
+	.palette-list {
+		flex: 1;
+		max-height: none;
+	}
+
+	.palette-option {
+		min-height: 48px;
+		padding: 8px 10px;
+	}
 }

@@ -1486,6 +1486,8 @@ export function App() {
 								onRail={changeRail}
 								width={width}
 								onWidth={changeWidth}
+								drawerOpen={navOpen}
+								onCloseDrawer={() => closeDrawer(() => setNavOpen(false))}
 							/>
 							{navOpen ? (
 								<button

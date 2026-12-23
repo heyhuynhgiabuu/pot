@@ -210,23 +210,28 @@ export function CommandPalette(props: {
 			tabIndex={-1}
 			onKeyDown={onKeyDown}
 		>
-			<input
-				ref={field}
-				className="palette-field"
-				role="combobox"
-				aria-expanded="true"
-				aria-controls="palette-listbox"
-				aria-activedescendant={options.length > 0 ? optionId(here) : undefined}
-				aria-autocomplete="list"
-				aria-label={tr("Search bots, messages, settings")}
-				placeholder={tr("Search bots, messages, settings…")}
-				value={query}
-				onChange={(event) => updateQuery(event.target.value)}
-				autoComplete="off"
-				autoCapitalize="none"
-				autoCorrect="off"
-				spellCheck={false}
-			/>
+			<div className="palette-head">
+				<input
+					ref={field}
+					className="palette-field"
+					role="combobox"
+					aria-expanded="true"
+					aria-controls="palette-listbox"
+					aria-activedescendant={options.length > 0 ? optionId(here) : undefined}
+					aria-autocomplete="list"
+					aria-label={tr("Search bots, messages, settings")}
+					placeholder={tr("Search bots, messages, settings…")}
+					value={query}
+					onChange={(event) => updateQuery(event.target.value)}
+					autoComplete="off"
+					autoCapitalize="none"
+					autoCorrect="off"
+					spellCheck={false}
+				/>
+				<button type="button" className="ghost palette-cancel" onClick={onClose}>
+					{tr("Cancel")}
+				</button>
+			</div>
 			<div
 				className="palette-list"
 				id="palette-listbox"

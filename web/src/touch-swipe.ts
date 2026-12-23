@@ -7,6 +7,7 @@ export const SWIPE_MIN_PX = 56;
 export const SWIPE_AXIS_RATIO = 1.5;
 
 const IGNORED_TAGS = new Set(["PRE", "CODE", "INPUT", "TEXTAREA", "BUTTON", "SELECT", "A"]);
+const NON_BUTTON_IGNORED_TAGS = new Set(["PRE", "CODE", "INPUT", "TEXTAREA", "SELECT"]);
 
 /** Structural element subset so this helper compiles under both DOM and Node tsconfig libs. */
 export interface SwipeElement {
@@ -32,8 +33,10 @@ export function isSwipeIgnoredElement(
 	target: unknown,
 	boundary?: unknown,
 	overflowXOf?: (el: SwipeElement) => string,
+	options?: { allowButtons?: boolean },
 ): boolean {
 	if (typeof target !== "object" || target === null) return false;
+	const ignoredTags = options?.allowButtons ? NON_BUTTON_IGNORED_TAGS : IGNORED_TAGS;
 	let node: SwipeElement | null =
 		"tagName" in target
 			? (target as SwipeElement)
@@ -49,7 +52,7 @@ export function isSwipeIgnoredElement(
 			return typeof g.getComputedStyle === "function" ? g.getComputedStyle(el).overflowX : "";
 		});
 	while (node) {
-		if (IGNORED_TAGS.has(node.tagName)) return true;
+		if (ignoredTags.has(node.tagName)) return true;
 		if (node.isContentEditable) return true;
 		if (node.getAttribute("contenteditable") === "true") return true;
 		if (node !== boundary && node.scrollWidth > node.clientWidth + 1) {

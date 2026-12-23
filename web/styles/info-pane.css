@@ -292,6 +292,11 @@ button.library-delete:hover:not(:disabled) {
 		background: none;
 	}
 
+	button.icon-btn.library-more {
+		min-width: 44px;
+		min-height: 44px;
+	}
+
 	.library-age {
 		opacity: 1;
 	}
@@ -464,5 +469,9 @@ button.library-delete:hover:not(:disabled) {
 
 	.info-mobile-share-group {
 		display: flex;
+	}
+
+	button.library-delete {
+		display: none;
 	}
 }

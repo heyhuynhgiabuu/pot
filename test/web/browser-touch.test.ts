@@ -150,4 +150,35 @@ test("isSwipeIgnoredElement ignores code blocks, form controls, editable nodes, 
 		isSwipeIgnoredElement(plainInside, scrollBoundary, () => "auto"),
 		false,
 	);
+	// With allowButtons, buttons and links allow drawer swipe-left while inputs, code blocks, and scrollers stay ignored.
+	assert.equal(
+		isSwipeIgnoredElement(makeEl("BUTTON", { parent: plain }), boundary, () => "visible", {
+			allowButtons: true,
+		}),
+		false,
+	);
+	assert.equal(
+		isSwipeIgnoredElement(makeEl("A", { parent: plain }), boundary, () => "visible", {
+			allowButtons: true,
+		}),
+		false,
+	);
+	assert.equal(
+		isSwipeIgnoredElement(makeEl("INPUT", { parent: plain }), boundary, () => "visible", {
+			allowButtons: true,
+		}),
+		true,
+	);
+	assert.equal(
+		isSwipeIgnoredElement(makeEl("PRE", { parent: plain }), boundary, () => "visible", {
+			allowButtons: true,
+		}),
+		true,
+	);
+	assert.equal(
+		isSwipeIgnoredElement(scrollerChild, boundary, (el) => (el === scroller ? "auto" : "visible"), {
+			allowButtons: true,
+		}),
+		true,
+	);
 });
