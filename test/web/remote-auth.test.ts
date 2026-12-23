@@ -21,10 +21,17 @@ import { tempDir } from "./helpers.ts";
 
 const root = path.resolve(import.meta.dirname, "../..");
 
-function fakeReq(remoteAddress: string | undefined, xff?: string | string[]): IncomingMessage {
+function fakeReq(
+	remoteAddress: string | undefined,
+	xff?: string | string[],
+	cfConnectingIp?: string | string[],
+): IncomingMessage {
+	const headers: Record<string, string | string[]> = {};
+	if (xff !== undefined) headers["x-forwarded-for"] = xff;
+	if (cfConnectingIp !== undefined) headers["cf-connecting-ip"] = cfConnectingIp;
 	return {
 		socket: { remoteAddress },
-		headers: xff === undefined ? {} : { "x-forwarded-for": xff },
+		headers,
 	} as unknown as IncomingMessage;
 }
 
@@ -135,6 +142,46 @@ test("isLoopbackSocketAddress and clientIp enforce trustProxy and loopback peer 
 			requireLoopbackPeer: true,
 		}),
 		"unknown",
+	);
+	assert.equal(
+		clientIp(fakeReq("127.0.0.1", "198.51.100.9, 10.0.0.1", "203.0.113.42"), {
+			trustProxy: true,
+			trustCfConnectingIp: true,
+			requireLoopbackPeer: true,
+		}),
+		"203.0.113.42",
+	);
+	assert.equal(
+		clientIp(fakeReq("127.0.0.1", "198.51.100.9", "2001:db8::7"), {
+			trustProxy: true,
+			trustCfConnectingIp: true,
+			requireLoopbackPeer: true,
+		}),
+		"2001:db8::7",
+	);
+	assert.equal(
+		clientIp(fakeReq("203.0.113.5", "198.51.100.9", "203.0.113.42"), {
+			trustProxy: true,
+			trustCfConnectingIp: true,
+			requireLoopbackPeer: true,
+		}),
+		"203.0.113.5",
+	);
+	assert.equal(
+		clientIp(fakeReq("127.0.0.1", "198.51.100.9", "not-an-ip"), {
+			trustProxy: true,
+			trustCfConnectingIp: true,
+			requireLoopbackPeer: true,
+		}),
+		"198.51.100.9",
+	);
+	assert.equal(
+		clientIp(fakeReq("127.0.0.1", undefined, ["203.0.113.1", "203.0.113.2"]), {
+			trustProxy: false,
+			trustCfConnectingIp: true,
+			requireLoopbackPeer: true,
+		}),
+		"127.0.0.1",
 	);
 });
 
@@ -389,16 +436,18 @@ test("GET /api/server and POST /api/sessions/handoff enforce externalUrl, Host, 
 	}
 });
 
-test("pot service install --dry-run forwards PI_BOT_TRUST_PROXY=1", () => {
+test("pot service install --dry-run forwards PI_BOT_TRUST_PROXY=1 and PI_BOT_TRUST_CF_CONNECTING_IP=1", () => {
 	const out = execFileSync(process.execPath, ["scripts/service-cli.ts", "install", "--dry-run"], {
 		encoding: "utf8",
 		env: {
 			...process.env,
 			PI_BOT_EXTERNAL_URL: "https://pot.example.test",
 			PI_BOT_TRUST_PROXY: "1",
+			PI_BOT_TRUST_CF_CONNECTING_IP: "1",
 		},
 	});
 	assert.match(out, /PI_BOT_TRUST_PROXY/);
+	assert.match(out, /PI_BOT_TRUST_CF_CONNECTING_IP/);
 	assert.match(out, /PI_BOT_EXTERNAL_URL/);
 });
 

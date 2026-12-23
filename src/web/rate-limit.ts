@@ -127,15 +127,30 @@ export function isLoopbackSocketAddress(address: string | undefined): boolean {
 }
 
 /**
- * Extract the bounded rate-limit key for `req`: the rightmost `X-Forwarded-For` hop only when `trustProxy` is true
- * (and, when `requireLoopbackPeer` is true, the direct TCP peer is loopback); otherwise `req.socket.remoteAddress`.
+ * Extract the bounded rate-limit key for `req`:
+ * - when `trustCfConnectingIp` is true (and, if `requireLoopbackPeer` is set, the peer is loopback), a valid single
+ *   IP in `CF-Connecting-IP` wins;
+ * - else when `trustProxy` is true (with the same loopback check), the rightmost `X-Forwarded-For` hop is used;
+ * - otherwise `req.socket.remoteAddress`.
  */
 export function clientIp(
 	req: IncomingMessage,
-	options: { trustProxy: boolean; requireLoopbackPeer?: boolean },
+	options: {
+		trustProxy: boolean;
+		trustCfConnectingIp?: boolean;
+		requireLoopbackPeer?: boolean;
+	},
 ): string {
 	const peer = req.socket.remoteAddress;
-	if (options.trustProxy && (!options.requireLoopbackPeer || isLoopbackSocketAddress(peer))) {
+	const peerTrusted = !options.requireLoopbackPeer || isLoopbackSocketAddress(peer);
+	if (options.trustCfConnectingIp && peerTrusted) {
+		const cfRaw = req.headers["cf-connecting-ip"];
+		if (typeof cfRaw === "string") {
+			const cfIp = cfRaw.trim();
+			if (cfIp.length <= MAX_CLIENT_KEY_CHARS && net.isIP(cfIp) !== 0) return cfIp;
+		}
+	}
+	if (options.trustProxy && peerTrusted) {
 		const raw = req.headers["x-forwarded-for"];
 		const value = Array.isArray(raw) ? raw.join(",") : raw;
 		if (typeof value === "string") {

@@ -9,6 +9,15 @@ export const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 /** Maximum accepted incoming message payload size (256 KiB; PCM audio chunks are ~3–8 KiB). */
 export const WS_MAX_FRAME_BYTES = 256 * 1024;
+/** Default server ping interval keeping WebSockets alive past 100 s reverse-proxy idle timeouts. */
+export const WS_HEARTBEAT_MS = 30_000;
+
+/** Optional heartbeat configuration for `WsConnection` (set `heartbeatMs: 0` to disable). */
+export type WsConnectionOptions = {
+	heartbeatMs?: number;
+	setInterval?: typeof setInterval;
+	clearInterval?: typeof clearInterval;
+};
 
 const OPCODE_CONT = 0x0;
 const OPCODE_TEXT = 0x1;
@@ -84,15 +93,37 @@ export class WsConnection {
 	#closeReason = "closed";
 	#messageListeners: ((data: string | Buffer) => void)[] = [];
 	#closeListeners: ((code: number, reason: string) => void)[] = [];
+	#heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+	#clearInterval: typeof clearInterval;
 
-	constructor(socket: Duplex, initialHead?: Buffer) {
+	constructor(socket: Duplex, initialHead?: Buffer, options?: WsConnectionOptions) {
 		this.#socket = socket;
+		this.#clearInterval = options?.clearInterval ?? clearInterval;
+		const heartbeatMs = options?.heartbeatMs ?? WS_HEARTBEAT_MS;
+		const startInterval = options?.setInterval ?? setInterval;
 		socket.on("data", (chunk: Buffer) => this.#onData(chunk));
 		socket.on("error", () => this.#finish(1006, "socket error"));
 		socket.on("close", () => this.#finish(1006, "closed"));
 		socket.on("end", () => this.#finish(1000, "ended"));
+		if (heartbeatMs > 0) {
+			const timer = startInterval(() => this.ping(), heartbeatMs);
+			if (typeof timer === "object" && timer !== null && "unref" in timer) {
+				(timer as { unref?: () => void }).unref?.();
+			}
+			this.#heartbeatTimer = timer;
+		}
 		if (initialHead && initialHead.length > 0) {
 			this.#onData(initialHead);
+		}
+	}
+
+	/** Send an unmasked RFC 6455 Ping frame so intermediaries keep idle connections open. */
+	ping(): void {
+		if (this.#closed || this.#socket.destroyed) return;
+		try {
+			this.#socket.write(encodeServerFrame(OPCODE_PING, Buffer.alloc(0)));
+		} catch {
+			// Ignore write failures; socket close/error listeners handle cleanup.
 		}
 	}
 
@@ -151,6 +182,10 @@ export class WsConnection {
 	#finish(code: number, reason: string): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		if (this.#heartbeatTimer !== undefined) {
+			this.#clearInterval(this.#heartbeatTimer);
+			this.#heartbeatTimer = undefined;
+		}
 		this.#closeCode = code;
 		this.#closeReason = reason;
 		this.#buffer = Buffer.alloc(0);

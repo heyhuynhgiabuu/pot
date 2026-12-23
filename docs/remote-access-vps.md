@@ -106,6 +106,7 @@ pot.example.com {
 				}
 				request>headers>Referer delete
 				request>headers>Cookie delete
+				request>headers>Authorization delete
 			}
 		}
 	}
@@ -121,7 +122,7 @@ Ensure `/var/log/caddy` is restricted to the Caddy user (`0750`) and log files a
 
 ### Verify Log Redaction & Rate Limiting Before Sharing the URL
 
-1. **Canary test:** run `curl -sS "https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" >/dev/null` and `curl -sS -H "Referer: https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" "https://pot.example.com/icon-192.png" >/dev/null`, then confirm `grep CANARY_DO_NOT_LOG /var/log/caddy/pot.log` returns zero matches (and that Pot logs do not contain it either). Verify once from a real browser hitting `/signin?token=CANARY_DO_NOT_LOG` so favicon fetches are covered too, and confirm session cookies (`pibot_session`) never appear in `/var/log/caddy/pot.log`.
+1. **Canary test:** run `curl -sS "https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" >/dev/null`, `curl -sS -H "Referer: https://pot.example.com/signin?token=CANARY_DO_NOT_LOG" "https://pot.example.com/icon-192.png" >/dev/null`, and `curl -sS -H "Authorization: Bearer CANARY_BEARER_DO_NOT_LOG" "https://pot.example.com/api/server" >/dev/null`, then confirm `grep -E "CANARY_DO_NOT_LOG|CANARY_BEARER_DO_NOT_LOG" /var/log/caddy/pot.log` returns zero matches (and that Pot logs do not contain them either). Verify once from a real browser hitting `/signin?token=CANARY_DO_NOT_LOG` so favicon fetches are covered too, and confirm session cookies (`pibot_session`) never appear in `/var/log/caddy/pot.log`.
 2. **Per-IP rate-limit test:** from two separate networks (e.g. Wi-Fi and mobile data), exhaust `/signin` on IP A until you receive `429 Too Many Requests` with `Retry-After`, then confirm IP B still receives `401` (not `429`).
 3. **Upload & stream check:** verify SSE live updates arrive immediately, Live Voice WebSocket connects (`/api/voice/live/ws`), and a > 20 MiB MP4 upload succeeds with `201`.
 

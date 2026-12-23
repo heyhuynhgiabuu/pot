@@ -30,6 +30,7 @@ const CHALLENGE_BYTES = 32;
 const CEREMONY_TIMEOUT_MS = 60_000;
 const MAX_REGISTER_CHALLENGES = 32;
 const MAX_AUTH_CHALLENGES = 64;
+const MAX_AUTH_CHALLENGES_PER_CLIENT = 4;
 const MAX_CLIENT_DATA_BYTES = 4 * 1024;
 const MAX_AUTH_DATA_BYTES = 4 * 1024;
 const MAX_ATTESTATION_BYTES = 16 * 1024;
@@ -73,6 +74,7 @@ type AuthChallenge = {
 	challenge: Buffer;
 	rpId: string;
 	origin: string;
+	clientKey: string;
 	expiresAt: number;
 };
 
@@ -86,7 +88,7 @@ export type PasskeyService = {
 		sessionId: string,
 		body: Record<string, unknown>,
 	): PasskeySummary;
-	beginAuthentication(req: IncomingMessage): Record<string, unknown>;
+	beginAuthentication(req: IncomingMessage, clientKey?: string): Record<string, unknown>;
 	verifyAuthentication(req: IncomingMessage, body: Record<string, unknown>): string;
 	remove(id: string): boolean;
 	clearChallenges(): void;
@@ -375,17 +377,42 @@ export function createPasskeyService(deps: PasskeyServiceDeps): PasskeyService {
 			}
 		},
 
-		beginAuthentication(req) {
+		beginAuthentication(req, rawClientKey = "unknown") {
 			const ctx = requireContext(req);
 			if (!deps.store.hasAnyForRpId(ctx.rpId)) {
 				throw new HttpError(409, "no passkey is registered for this address");
 			}
+			const clientKey = rawClientKey || "unknown";
 			const now = deps.now();
 			sweep(authChallenges, now);
+			// Cap each client first so a single IP spamming options only cycles its own slots.
+			const clientIds: string[] = [];
+			for (const [id, entry] of authChallenges) {
+				if (entry.clientKey === clientKey) clientIds.push(id);
+			}
+			for (let i = 0; i <= clientIds.length - MAX_AUTH_CHALLENGES_PER_CLIENT; i++) {
+				authChallenges.delete(clientIds[i] as string);
+			}
+			// If still at the global ceiling, evict the oldest entry from whichever client holds the most slots.
 			if (authChallenges.size >= MAX_AUTH_CHALLENGES) {
-				throw new HttpError(429, "too many pending passkey requests; wait a moment and try again", {
-					"Retry-After": "60",
-				});
+				const counts = new Map<string, number>();
+				const oldestByClient = new Map<string, string>();
+				for (const [id, entry] of authChallenges) {
+					counts.set(entry.clientKey, (counts.get(entry.clientKey) ?? 0) + 1);
+					if (!oldestByClient.has(entry.clientKey)) oldestByClient.set(entry.clientKey, id);
+				}
+				let evictClient: string | undefined;
+				let evictCount = 0;
+				for (const [key, count] of counts) {
+					if (count > evictCount) {
+						evictCount = count;
+						evictClient = key;
+					}
+				}
+				const victim =
+					(evictClient !== undefined ? oldestByClient.get(evictClient) : undefined) ??
+					authChallenges.keys().next().value;
+				if (victim !== undefined) authChallenges.delete(victim);
 			}
 			const ceremonyId = randomBytes(16).toString("hex");
 			const challenge = randomBytes(CHALLENGE_BYTES);
@@ -393,6 +420,7 @@ export function createPasskeyService(deps: PasskeyServiceDeps): PasskeyService {
 				challenge,
 				rpId: ctx.rpId,
 				origin: ctx.origin,
+				clientKey,
 				expiresAt: now + CHALLENGE_TTL_MS,
 			});
 			return {

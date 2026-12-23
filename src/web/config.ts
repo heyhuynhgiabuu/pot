@@ -40,6 +40,8 @@ export type WebConfig = {
 	externalUrl?: string;
 	/** `PI_BOT_TRUST_PROXY=1`: trust the rightmost `X-Forwarded-For` hop from a loopback reverse proxy for auth rate limiting. */
 	trustProxy: boolean;
+	/** `PI_BOT_TRUST_CF_CONNECTING_IP=1`: trust a valid `CF-Connecting-IP` header from a loopback proxy (`cloudflared`) for auth rate limiting. */
+	trustCfConnectingIp: boolean;
 	/** Where the public listener binds (`PI_BOT_PUBLIC_HOST`/`PI_BOT_PUBLIC_PORT`); only used with `publicUrl`. */
 	public: PublicListenerConfig;
 };
@@ -162,6 +164,7 @@ export function loadWebConfig(env: NodeJS.ProcessEnv = process.env): WebConfig {
 		allowRemote,
 		allowedHosts,
 		trustProxy: env.PI_BOT_TRUST_PROXY === "1",
+		trustCfConnectingIp: env.PI_BOT_TRUST_CF_CONNECTING_IP === "1",
 		...(publicUrl ? { publicUrl } : {}),
 		...(externalUrl ? { externalUrl } : {}),
 		...(tailscalePath ? { tailscalePath } : {}),
