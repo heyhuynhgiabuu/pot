@@ -1,7 +1,7 @@
 // Mounted-DOM verification of PR M3 in real headless Chrome at 390px (plus 1280px desktop check) with the real app.css:
 // full-bleed CommandPalette with Cancel + 48px rows + 16px field (desktop hides Cancel and stays centered),
 // full-bleed LibraryDocModal with 44px wrapped actions, LibraryPanel mobile Delete moved into ⋯ menu (inline hidden,
-// runs/ omits Delete, 44px menu items), and Sidebar drawer swipe-left dismissing on bot rows while ignoring .dock-strip.
+// runs/ omits Delete, 44px menu items), and Sidebar drawer swipe-left dismissing on bot rows while ignoring .pi-dock-pinned and open menus/dialogs.
 // Skipped when Chrome is not installed.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -22,6 +22,7 @@ import { createRoot } from "react-dom/client";
 import { CommandPalette } from "./web/src/CommandPalette.tsx";
 import { LibraryPanel } from "./web/src/InfoPane.tsx";
 import { LibraryDocModal } from "./web/src/LibraryDocModal.tsx";
+import { LibraryWidgetModal } from "./web/src/LibraryWidgetModal.tsx";
 import { Sidebar } from "./web/src/Sidebar.tsx";
 import { AvatarsContext, PrimaryContext } from "./web/src/icons.tsx";
 
@@ -189,7 +190,7 @@ void (async () => {
 				}),
 		);
 
-		// 2. Full-bleed LibraryDocModal with 44px wrapped actions and no horizontal overflow.
+		// 2. Full-bleed LibraryDocModal (Read + Edit modes) and LibraryWidgetModal with 44px wrapped actions and no horizontal overflow.
 		step = "library-doc";
 		flushSync(() =>
 			appRoot.render(
@@ -211,17 +212,51 @@ void (async () => {
 		const docBtns44 = [
 			...docActions.querySelectorAll("button, a.library-doc-download"),
 		].every((el) => el.getBoundingClientRect().height >= 43.5);
-		const docNoOverflow = docActions.getBoundingClientRect().right <= docRect.right + 0.5;
-		note("docModal=" + (docFullBleed && docBtns44 && docNoOverflow));
+		const docActionsRight = Math.round(docActions.getBoundingClientRect().right);
+		const docNoOverflow =
+			docActionsRight <= docRect.right + 0.5 &&
+			docModal.scrollWidth <= docModal.clientWidth + 1;
+
+		// Switch to Edit mode (adds Save button) and confirm actions wrap cleanly inside modal width.
+		[...docModal.querySelectorAll(".library-doc-mode")].find((b) => b.textContent === "Edit")?.click();
+		await wait(() => document.querySelector(".library-doc-editor") !== null);
+		const editActions = docModal.querySelector(".library-doc-actions");
+		const editNoOverflow =
+			editActions.getBoundingClientRect().right <= docRect.right + 0.5 &&
+			docModal.scrollWidth <= docModal.clientWidth + 1;
+		const editFont16 = Number.parseFloat(getComputedStyle(docModal.querySelector(".library-doc-editor")).fontSize) >= 16;
+
+		// Mount LibraryWidgetModal (Preview/Source/Attach/Download/Close) and confirm no horizontal overflow.
+		flushSync(() =>
+			appRoot.render(
+				createElement(LibraryWidgetModal, {
+					slug: "pi",
+					file: { path: "apps/demo.html", size: 512, mtime: "2026-12-23T12:00:00Z" },
+					onClose: noop,
+					onAttach: noop,
+				}),
+			),
+		);
+		await wait(() => document.querySelector("dialog.library-widget-modal[open]") !== null);
+		const widgetModal = document.querySelector("dialog.library-widget-modal");
+		const widgetRect = widgetModal.getBoundingClientRect();
+		const widgetNoOverflow =
+			widgetModal.querySelector(".library-doc-actions").getBoundingClientRect().right <= widgetRect.right + 0.5 &&
+			widgetModal.scrollWidth <= widgetModal.clientWidth + 1;
+
+		note("docModal=" + (docFullBleed && docBtns44 && docNoOverflow && editNoOverflow && editFont16 && widgetNoOverflow));
 		note(
 			"docDetail=" +
 				JSON.stringify({
 					docFullBleed,
 					docBtns44,
 					docNoOverflow,
+					editNoOverflow,
+					editFont16,
+					widgetNoOverflow,
 					w: Math.round(docRect.width),
 					h: Math.round(docRect.height),
-					actionsRight: Math.round(docActions.getBoundingClientRect().right),
+					actionsRight: docActionsRight,
 				}),
 		);
 
@@ -268,7 +303,6 @@ void (async () => {
 		const hasDeleteOnNormal = normalDelItem !== undefined;
 		normalDelItem.click();
 		const confirmOpened = await wait(() => document.querySelector("#delete-library-file-title") !== null);
-		document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 		document.querySelector("dialog[open] button.ghost")?.click();
 		await wait(() => document.querySelector("#delete-library-file-title") === null);
 
@@ -299,7 +333,7 @@ void (async () => {
 				}),
 		);
 
-		// 4. Sidebar drawer swipe-left dismisses on bot row, ignores horizontally overflowing .dock-strip.
+		// 4. Sidebar drawer swipe-left dismisses on bot row, ignores .pi-dock-pinned, portaled menu, and open modal dialogs.
 		step = "sidebar-swipe";
 		let closeCount = 0;
 		flushSync(() =>
@@ -341,17 +375,42 @@ void (async () => {
 			await new Promise((r) => setTimeout(r, 30));
 		}
 		const dockIgnored = dockOverflows && closeCount === 0;
+
+		// Open a portaled bot menu and confirm swiping left on a menu item does NOT dismiss the drawer.
+		document.querySelector(".sidebar .row-more").click();
+		await wait(() => document.querySelector('.menu [role="menuitem"]') !== null);
+		const menuItem = document.querySelector('.menu [role="menuitem"]');
+		dispatchTouch(menuItem, "touchstart", 240, 200);
+		dispatchTouch(menuItem, "touchend", 80, 200);
+		await new Promise((r) => setTimeout(r, 30));
+		const menuIgnored = closeCount === 0;
+
+		// Open Rename dialog from the menu and confirm swiping left inside the dialog does NOT dismiss the drawer.
+		menuItem.click();
+		const renameOpen = await wait(() => document.querySelector("dialog[open]") !== null);
+		if (renameOpen) {
+			const dialogHeading = document.querySelector("dialog[open] h2") ?? document.querySelector("dialog[open]");
+			dispatchTouch(dialogHeading, "touchstart", 260, 260);
+			dispatchTouch(dialogHeading, "touchend", 80, 260);
+			await new Promise((r) => setTimeout(r, 30));
+		}
+		const dialogIgnored = renameOpen && closeCount === 0;
+		document.querySelector("dialog[open] button.ghost")?.click();
+		await wait(() => document.querySelector("dialog[open]") === null);
+
 		const botRow = document.querySelector(".sidebar .row");
 		dispatchTouch(botRow, "touchstart", 260, 260);
 		dispatchTouch(botRow, "touchend", 80, 260);
 		await new Promise((r) => setTimeout(r, 30));
 		const rowDismissed = closeCount === 1;
-		note("drawerSwipe=" + (dockIgnored && rowDismissed));
+		note("drawerSwipe=" + (dockIgnored && menuIgnored && dialogIgnored && rowDismissed));
 		note(
 			"drawerDetail=" +
 				JSON.stringify({
 					dockOverflows,
 					dockIgnored,
+					menuIgnored,
+					dialogIgnored,
 					rowDismissed,
 					closeCount,
 					dockSW: dockStrip ? dockStrip.scrollWidth : -1,

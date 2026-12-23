@@ -979,12 +979,23 @@ export function Sidebar(props: {
 	useEffect(() => {
 		if (!props.drawerOpen || dnd.dragging) drawerSwipe.current = undefined;
 	}, [props.drawerOpen, dnd.dragging]);
+	const hasOpenOverlay = (): boolean =>
+		document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], dialog[open]') !==
+		null;
 	const onDrawerTouchStart = (event: ReactTouchEvent<HTMLElement>): void => {
 		if (!props.drawerOpen || !props.onCloseDrawer || dnd.dragging) {
 			drawerSwipe.current = undefined;
 			return;
 		}
 		if (event.touches.length !== 1) {
+			drawerSwipe.current = undefined;
+			return;
+		}
+		if (!(event.target instanceof Node) || !aside.current?.contains(event.target)) {
+			drawerSwipe.current = undefined;
+			return;
+		}
+		if (hasOpenOverlay()) {
 			drawerSwipe.current = undefined;
 			return;
 		}
@@ -1001,7 +1012,7 @@ export function Sidebar(props: {
 		const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.id);
 		if (!touch) return;
 		drawerSwipe.current = undefined;
-		if (!props.drawerOpen || !props.onCloseDrawer || dnd.dragging) return;
+		if (!props.drawerOpen || !props.onCloseDrawer || dnd.dragging || hasOpenOverlay()) return;
 		if (classifyHorizontalSwipe(touch.clientX - start.x, touch.clientY - start.y) === "left") {
 			props.onCloseDrawer();
 		}

@@ -762,6 +762,8 @@ button.ghost.connect-pill:hover:not(:disabled) {
 @media (hover: none), (max-width: 767px) {
 	.menu {
 		max-width: calc(100vw - 16px);
+		max-height: calc(var(--vvh, 100dvh) - 16px);
+		overflow-y: auto;
 	}
 
 	.menu-item {
