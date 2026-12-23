@@ -681,7 +681,7 @@ export function Composer(
 	};
 
 	const hasDraft = text.trim().length > 0 || chips.length > 0;
-	const stopping = busy && !hasDraft;
+	const stopping = busy && text.trim() === "" && chips.length === 0;
 	const ctxPct =
 		ctxInfo?.contextWindow && ctxInfo.tokens ? (ctxInfo.tokens / ctxInfo.contextWindow) * 100 : 0;
 	const sp = ctxInfo?.spend;

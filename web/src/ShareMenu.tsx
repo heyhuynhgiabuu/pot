@@ -96,6 +96,8 @@ export function ShareMenuView(props: {
 	onCopy: () => void;
 	/** The View template details dialog gives the focus back to the Share button when it closes. */
 	opener?: RefObject<HTMLButtonElement | null>;
+	/** Resolved visible opener element for modals (`.bot-pill` on phones when `.share-btn` is hidden). */
+	dialogOpener?: HTMLElement;
 }) {
 	const {
 		bot,
@@ -122,6 +124,7 @@ export function ShareMenuView(props: {
 		onPublish,
 		onCopy,
 		opener,
+		dialogOpener,
 	} = props;
 	const open = menu !== undefined;
 	const published = publishedDetails(share);
@@ -205,7 +208,7 @@ export function ShareMenuView(props: {
 						busy={busy}
 						share={stagingView}
 						error={problem ? { message: problem } : undefined}
-						opener={opener?.current ?? undefined}
+						opener={dialogOpener ?? opener?.current ?? undefined}
 						onCancel={onCloseStaging ?? onCloseDetails}
 					/>
 				</Suspense>
@@ -219,6 +222,7 @@ export function ShareMenuView(props: {
 						busy={busy}
 						live={{ countLine: published.countLine, missingContext: published.missingContext }}
 						copy={{ onClick: onCopy, copied }}
+						opener={dialogOpener ?? opener?.current ?? undefined}
 						onCancel={onCloseDetails}
 					/>
 				</Suspense>
@@ -234,6 +238,7 @@ export function ShareMenuView(props: {
 						<ShareDeleteDialog
 							busy={busy === true}
 							error={problem ? { message: problem } : undefined}
+							opener={dialogOpener ?? opener?.current ?? undefined}
 							onDelete={onConfirmDelete}
 							onCancel={onCancelDelete}
 						/>
@@ -267,6 +272,7 @@ export function ShareMenu(props: {
 	const { onNotice, onUnauthorized, onChanged } = host;
 	const button = useRef<HTMLButtonElement>(null);
 	const [menu, setMenu] = useState<{ x: number; y: number; opener: HTMLElement } | undefined>();
+	const [dialogOpener, setDialogOpener] = useState<HTMLElement | undefined>(undefined);
 	const [load, setLoad] = useState<Load | undefined>(undefined);
 	const [sending, setSending] = useState(false);
 	const [details, setDetails] = useState(false);
@@ -316,10 +322,16 @@ export function ShareMenu(props: {
 		}
 		const opener = resolveOpener();
 		if (!opener) return;
+		setDialogOpener(opener.el);
+		const anchor = opener.hidden ? opener.el.getBoundingClientRect() : opener.box;
 		setMenu(
 			opener.hidden
-				? { x: Math.max(12, Math.round((window.innerWidth - 220) / 2)), y: 64, opener: opener.el }
-				: { x: opener.box.left, y: opener.box.bottom + 4, opener: opener.el },
+				? {
+						x: Math.max(12, Math.round((window.innerWidth - 220) / 2)),
+						y: Math.round(anchor.bottom + 4),
+						opener: opener.el,
+					}
+				: { x: opener.box.left, y: Math.round(opener.box.bottom + 4), opener: opener.el },
 		);
 		setProblem(undefined);
 		setLoad({ kind: "loading" });
@@ -390,6 +402,7 @@ export function ShareMenu(props: {
 
 	const choose = (action: MenuAction): void => {
 		const opener = menu?.opener;
+		if (opener) setDialogOpener(opener);
 		setMenu(undefined);
 		if (opener) opener.focus();
 		const share = load?.kind === "ready" ? load.share : undefined;
@@ -451,6 +464,7 @@ export function ShareMenu(props: {
 			copied={copied}
 			loading={load?.kind === "loading"}
 			opener={button}
+			dialogOpener={dialogOpener}
 			onToggleMenu={toggle}
 			onCloseMenu={(restore) => {
 				const opener = menu?.opener;

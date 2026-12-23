@@ -58,10 +58,6 @@
 	.share-btn {
 		display: none;
 	}
-
-	.chat-head.with-share {
-		grid-template-columns: minmax(44px, 1fr) minmax(0, auto) minmax(44px, 1fr);
-	}
 }
 
 .share-btn.open {
@@ -304,5 +300,19 @@
 	.chat-head.with-share .head-end {
 		flex: 0 1 auto;
 		min-width: 0;
+	}
+}
+
+/* Keep the phone pill centered after Share moves to Info Pane (overrides the container flex rule above). */
+@media (max-width: 767px) {
+	.chat-head.with-share {
+		display: grid;
+		grid-template-columns: minmax(44px, 1fr) minmax(0, auto) minmax(44px, 1fr);
+	}
+
+	.chat-head.with-share h1 {
+		margin-inline: 0;
+		justify-self: center;
+		max-width: 100%;
 	}
 }

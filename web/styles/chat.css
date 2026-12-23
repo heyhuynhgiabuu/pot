@@ -1461,6 +1461,10 @@ button.chip-button:hover:not(:disabled) {
 }
 
 /* Floating jump-to-latest control anchored inside `.transcript-wrap` (below the lightbox at z-index: 10). */
+.transcript:focus {
+	outline: none;
+}
+
 button.jump-bottom-btn {
 	position: absolute;
 	right: 16px;

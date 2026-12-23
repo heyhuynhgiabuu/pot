@@ -285,6 +285,9 @@ export function useChatScroll(options: {
 
 	const jumpToBottom = useCallback((): void => {
 		stick.current = true;
+		// Mirror sight.follow so an in-flight "Load older" page cannot yank the reader back up after they jumped down.
+		anchor.current = undefined;
+		forgetShown.current();
 		syncAway(false);
 		// Reuse moveToOwnEnd so the jump's own scroll event is not treated as a reader scroll up.
 		const box = scroller.current;

@@ -891,6 +891,7 @@ export function Chat(props: {
 			<div className="transcript-wrap">
 				<div
 					className="transcript"
+					tabIndex={-1}
 					ref={scroller}
 					onScroll={(event) => onScroll(event.currentTarget)}
 				>
@@ -1135,7 +1136,11 @@ export function Chat(props: {
 						className="ghost jump-bottom-btn"
 						aria-label={tr("Jump to latest")}
 						title={tr("Jump to latest")}
-						onClick={jumpToBottom}
+						onClick={(event) => {
+							const focused = document.activeElement === event.currentTarget;
+							jumpToBottom();
+							if (focused) scroller.current?.focus({ preventScroll: true });
+						}}
 					>
 						<Icon name="chevron-down" size={20} />
 					</button>
