@@ -108,14 +108,14 @@ const items = [
 			id: "a2",
 			bot: "pi",
 			conversation: 1,
-			kind: "web",
+			kind: "computer",
 			status: "pending",
 			origin: "chat",
-			title: "Open second.example",
-			host: "second.example",
-			method: "GET",
-			pathPreview: "https://second.example/path",
-			rule: "ask on new hosts",
+			title: "Run echo hello",
+			host: "computer",
+			method: "bash",
+			pathPreview: "echo hello-from-computer-card",
+			rule: "ask before running commands",
 			createdAt: 1001,
 		},
 	},
@@ -207,8 +207,9 @@ void (async () => {
 		const mobileBtns44 = [...mobileBar.querySelectorAll("button")].every((b) => b.getBoundingClientRect().height >= 43.5);
 		const kbInput = document.querySelector(".browser-kb-input");
 		const kbFont16 = Number.parseFloat(getComputedStyle(kbInput).fontSize) >= 16;
+		const kbControls44 = [kbInput, ...document.querySelectorAll(".browser-kb-key"), document.querySelector(".browser-url-form")].every((el) => el.getBoundingClientRect().height >= 43.5);
 
-		// Touch pointer checks on .browser-stage: tap + synthetic click guard + drag wheel (positive deltaY) + cancel.
+		// Touch pointer checks on .browser-stage: tap + mapped coords + synthetic click guard + drag wheel (positive deltaY) + cancel.
 		const stage = document.querySelector(".browser-stage");
 		const sr = stage.getBoundingClientRect();
 		const cx = Math.round(sr.left + sr.width / 2);
@@ -223,11 +224,13 @@ void (async () => {
 		dispatchPointer(stage, "pointercancel", 12, cx, cy);
 		dispatchPointer(stage, "pointerup", 12, cx, cy);
 		await new Promise((r) => setTimeout(r, 40));
-		const touchClicks = sentInputs.filter((i) => i.kind === "click").length;
+		const clickInputs = sentInputs.filter((i) => i.kind === "click");
+		const touchClicks = clickInputs.length;
+		const mappedCoordsOk = touchClicks === 1 && clickInputs[0].x >= 100 && clickInputs[0].x <= 290 && clickInputs[0].y >= 200 && clickInputs[0].y <= 500;
 		const touchWheels = sentInputs.filter((i) => i.kind === "wheel" && i.deltaY > 0).length;
-		const touchOk = touchClicks === 1 && touchWheels === 1;
+		const touchOk = touchClicks === 1 && mappedCoordsOk && touchWheels === 1;
 
-		// Viewport freeze while kb bar is focused, then unmount kb bar via Release control -> unfreezes & re-syncs.
+		// Viewport freeze while kb bar is focused, AND mid-touch interactive transition must cancel activeId instead of wedging touch.
 		await new Promise((r) => setTimeout(r, 50));
 		const beforeFreeze = viewportPosts;
 		const pane = document.querySelector(".browser-pane");
@@ -237,25 +240,42 @@ void (async () => {
 		await new Promise((r) => setTimeout(r, 240));
 		const frozenHeld = viewportPosts === beforeFreeze;
 
+		dispatchPointer(stage, "pointerdown", 13, cx, cy);
 		document.querySelector(".browser-ctrl-btn").click();
 		await wait(() => document.querySelector(".browser-kb-bar") === null);
 		await wait(() => viewportPosts > beforeFreeze, 40);
 		const resynced = viewportPosts > beforeFreeze;
 		pane.style.height = "";
 
-		// More popover is position: absolute (not fixed) and closes on outside pointerdown & Escape.
-		document.querySelector('.browser-mobile-bar [aria-label="More browser actions"]').click();
+		// Re-take control and ensure touch still works after the interrupted touch gesture.
+		document.querySelector(".browser-ctrl-btn").click();
+		await wait(() => document.querySelector(".browser-ctrl-btn")?.getAttribute("aria-pressed") === "true");
+		await wait(() => document.querySelector(".browser-stage.interactive") !== null);
+		const clicksBeforeReTap = sentInputs.filter((i) => i.kind === "click").length;
+		dispatchPointer(stage, "pointerdown", 14, cx, cy);
+		dispatchPointer(stage, "pointerup", 14, cx, cy);
+		await new Promise((r) => setTimeout(r, 30));
+		const touchRecoveredAfterFlip = sentInputs.filter((i) => i.kind === "click").length === clicksBeforeReTap + 1;
+
+		// More popover is position: absolute inside .browser-pane, closes on outside pointerdown & Escape, and Escape returns focus.
+		const moreBtn = document.querySelector('.browser-mobile-bar [aria-label="More browser actions"]');
+		moreBtn.click();
 		const moreOk = await wait(() => document.querySelector(".browser-more-popover") !== null);
-		const morePos = getComputedStyle(document.querySelector(".browser-more-popover")).position;
+		const moreEl = document.querySelector(".browser-more-popover");
+		const morePos = getComputedStyle(moreEl).position;
+		const paneRect = pane.getBoundingClientRect();
+		const moreRect = moreEl.getBoundingClientRect();
+		const moreInBounds = moreRect.left >= paneRect.left && moreRect.right <= paneRect.right + 0.5;
 		document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
 		const moreOutsideClosed = await wait(() => document.querySelector(".browser-more-popover") === null);
-		document.querySelector('.browser-mobile-bar [aria-label="More browser actions"]').click();
+		moreBtn.click();
 		await wait(() => document.querySelector(".browser-more-popover") !== null);
 		document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 		const moreEscClosed = await wait(() => document.querySelector(".browser-more-popover") === null);
+		const moreFocusReturned = document.activeElement === moreBtn;
 
-		note("browser=" + (mobileBarShown && desktopBarHidden && mobileBtns44 && kbFont16 && touchOk && frozenHeld && resynced && moreOk && morePos === "absolute" && moreOutsideClosed && moreEscClosed));
-		note("browserDetail=" + JSON.stringify({ mobileBarShown, desktopBarHidden, mobileBtns44, kbFont16, touchClicks, touchWheels, frozenHeld, resynced, moreOk, morePos, moreOutsideClosed, moreEscClosed }));
+		note("browser=" + (mobileBarShown && desktopBarHidden && mobileBtns44 && kbFont16 && kbControls44 && touchOk && frozenHeld && resynced && touchRecoveredAfterFlip && moreOk && morePos === "absolute" && moreInBounds && moreOutsideClosed && moreEscClosed && moreFocusReturned));
+		note("browserDetail=" + JSON.stringify({ mobileBarShown, desktopBarHidden, mobileBtns44, kbFont16, kbControls44, touchClicks, mappedCoordsOk, touchWheels, frozenHeld, resynced, touchRecoveredAfterFlip, moreOk, morePos, moreInBounds, moreOutsideClosed, moreEscClosed, moreFocusReturned }));
 
 		// 2. NeedsYouCard bottom sheet + full P0-6 URL + Snooze bounds on room card + swipe navigation ignoring <pre>.
 		step = "needs-you";
@@ -304,21 +324,23 @@ void (async () => {
 		const snoozeRect = snoozeOpen ? sheet.querySelector(".needs-you-snooze-menu").getBoundingClientRect() : null;
 		const snoozeInBounds = snoozeRect !== null && snoozeRect.left >= sheetRect.left && snoozeRect.right <= sheetRect.right + 0.5;
 
-		// Swipe inside <pre> MUST be ignored.
-		const pre = sheet.querySelector("pre");
-		if (pre) {
-			dispatchTouch(pre, "touchstart", 250, 200);
-			dispatchTouch(pre, "touchend", 50, 200);
-			await new Promise((r) => setTimeout(r, 30));
-		}
-		const preIgnored = sheet.querySelector(".needs-you-count").textContent === "1/2";
-		// Swipe left on sheet header/who moves to 2/2.
+		// Swipe left on sheet header/who moves to 2/2 (computer card with <pre>).
 		const who = sheet.querySelector(".needs-you-who");
 		dispatchTouch(who, "touchstart", 280, 120);
 		dispatchTouch(who, "touchend", 120, 120);
 		const swipedTo2 = await wait(() => sheet.querySelector(".needs-you-count").textContent === "2/2");
-		note("sheet=" + (anchoredBottom && fullUrlShown && headBtns44 && footBtns44 && snoozeInBounds && preIgnored && swipedTo2));
-		note("sheetDetail=" + JSON.stringify({ anchoredBottom, fullUrlShown, headBtns44, footBtns44, snoozeInBounds, preIgnored, swipedTo2, bottom: Math.round(sheetRect.bottom), ih: window.innerHeight, snoozeR: snoozeRect ? Math.round(snoozeRect.right) : -1 }));
+
+		// On card 2/2, <pre> MUST exist and swiping right inside <pre> MUST be ignored.
+		const pre = sheet.querySelector("pre");
+		const prePresent = pre !== null;
+		if (pre) {
+			dispatchTouch(pre, "touchstart", 50, 200);
+			dispatchTouch(pre, "touchend", 250, 200);
+			await new Promise((r) => setTimeout(r, 30));
+		}
+		const preIgnored = prePresent && sheet.querySelector(".needs-you-count").textContent === "2/2";
+		note("sheet=" + (anchoredBottom && fullUrlShown && headBtns44 && footBtns44 && snoozeInBounds && prePresent && preIgnored && swipedTo2));
+		note("sheetDetail=" + JSON.stringify({ anchoredBottom, fullUrlShown, headBtns44, footBtns44, snoozeInBounds, prePresent, preIgnored, swipedTo2, bottom: Math.round(sheetRect.bottom), ih: window.innerHeight, snoozeR: snoozeRect ? Math.round(snoozeRect.right) : -1 }));
 
 		// 3. 2-row Live Voice dock geometry WITH resumePlayback chip and error line.
 		step = "voice-dock";

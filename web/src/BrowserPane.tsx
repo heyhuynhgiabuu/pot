@@ -121,6 +121,7 @@ export function BrowserPane(props: {
 	const commentInputRef = useRef<HTMLInputElement>(null);
 	const kbInputRef = useRef<HTMLInputElement>(null);
 	const moreWrapRef = useRef<HTMLDivElement>(null);
+	const moreBtnRef = useRef<HTMLButtonElement>(null);
 	const touchTrackerRef = useRef(createTouchStageTracker());
 	const viewportFrozenRef = useRef(false);
 	const syncViewportRef = useRef<((force: boolean) => void) | null>(null);
@@ -276,6 +277,7 @@ export function BrowserPane(props: {
 	const activeKb = kbOpen && interactive;
 	useEffect(() => {
 		if (!interactive) {
+			touchTrackerRef.current.onCancel();
 			if (kbFocused) setKbFocused(false);
 			if (kbOpen) setKbOpen(false);
 		}
@@ -295,9 +297,10 @@ export function BrowserPane(props: {
 			setMoreOpen(false);
 		};
 		const onKey = (event: globalThis.KeyboardEvent) => {
-			if (event.key === "Escape") {
+			if (event.key === "Escape" && !event.defaultPrevented) {
 				event.preventDefault();
 				setMoreOpen(false);
+				moreBtnRef.current?.focus();
 			}
 		};
 		document.addEventListener("pointerdown", onDown);
@@ -480,13 +483,14 @@ export function BrowserPane(props: {
 	};
 
 	const onStagePointerUp = (event: PointerEvent<HTMLDivElement>) => {
-		if (!interactive || event.pointerType !== "touch") return;
+		if (event.pointerType !== "touch") return;
 		const result = touchTrackerRef.current.onUp(
 			event.pointerId,
 			event.clientX,
 			event.clientY,
 			performance.now(),
 		);
+		if (!interactive) return;
 		if (result?.kind === "tap") {
 			const coords = toViewportCoords(result.x, result.y);
 			if (!coords) return;
@@ -1166,11 +1170,9 @@ export function BrowserPane(props: {
 					disabled={busy || !interactive}
 					onClick={() => {
 						setMoreOpen(false);
-						setKbOpen((prev) => {
-							const next = !prev;
-							if (!next) setKbFocused(false);
-							return next;
-						});
+						const next = !kbOpen;
+						setKbOpen(next);
+						if (!next) setKbFocused(false);
 					}}
 				>
 					<Icon name="keyboard" size={16} />
@@ -1188,6 +1190,7 @@ export function BrowserPane(props: {
 					<Icon name="camera" size={16} />
 				</button>
 				<button
+					ref={moreBtnRef}
 					type="button"
 					className={moreOpen ? "browser-icon-btn active" : "browser-icon-btn"}
 					aria-label={tr("More browser actions")}

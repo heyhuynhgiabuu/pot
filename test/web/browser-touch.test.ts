@@ -7,7 +7,12 @@ import {
 	shouldFreezeBrowserViewport,
 	TOUCH_WHEEL_THROTTLE_MS,
 } from "../../web/src/browser-touch.ts";
-import { classifyHorizontalSwipe, SWIPE_MIN_PX } from "../../web/src/touch-swipe.ts";
+import {
+	classifyHorizontalSwipe,
+	isSwipeIgnoredElement,
+	SWIPE_MIN_PX,
+	type SwipeElement,
+} from "../../web/src/touch-swipe.ts";
 
 test("createTouchStageTracker turns sub-slop touch into tap and suppresses synthetic click", () => {
 	const tracker = createTouchStageTracker();
@@ -63,4 +68,86 @@ test("classifyHorizontalSwipe requires minimum distance and dominant horizontal 
 	// Diagonal drag fails axis ratio (100 < 80 * 1.5 = 120).
 	assert.equal(classifyHorizontalSwipe(-100, 80), null);
 	assert.equal(classifyHorizontalSwipe(120, 80), "right");
+});
+
+test("isSwipeIgnoredElement ignores code blocks, form controls, editable nodes, and horizontal scrollers", () => {
+	const makeEl = (
+		tagName: string,
+		opts: {
+			parent?: SwipeElement | null;
+			contentEditable?: boolean;
+			attr?: string;
+			scrollWidth?: number;
+			clientWidth?: number;
+		} = {},
+	): SwipeElement => ({
+		tagName,
+		isContentEditable: opts.contentEditable,
+		getAttribute: (name) => (name === "contenteditable" ? (opts.attr ?? null) : null),
+		scrollWidth: opts.scrollWidth ?? 100,
+		clientWidth: opts.clientWidth ?? 100,
+		parentElement: opts.parent ?? null,
+	});
+	const boundary = makeEl("DIV");
+	const plain = makeEl("DIV", { parent: boundary });
+	assert.equal(
+		isSwipeIgnoredElement(plain, boundary, () => "visible"),
+		false,
+	);
+
+	for (const tag of ["PRE", "CODE", "INPUT", "TEXTAREA", "BUTTON", "SELECT", "A"]) {
+		const el = makeEl(tag, { parent: plain });
+		assert.equal(
+			isSwipeIgnoredElement(el, boundary, () => "visible"),
+			true,
+			tag,
+		);
+	}
+	assert.equal(
+		isSwipeIgnoredElement(
+			makeEl("SPAN", { parent: makeEl("PRE", { parent: boundary }) }),
+			boundary,
+			() => "visible",
+		),
+		true,
+	);
+	assert.equal(
+		isSwipeIgnoredElement(
+			makeEl("DIV", { parent: boundary, contentEditable: true }),
+			boundary,
+			() => "visible",
+		),
+		true,
+	);
+	assert.equal(
+		isSwipeIgnoredElement(
+			makeEl("DIV", { parent: boundary, attr: "true" }),
+			boundary,
+			() => "visible",
+		),
+		true,
+	);
+	const scroller = makeEl("DIV", { parent: boundary, scrollWidth: 400, clientWidth: 200 });
+	const scrollerChild = makeEl("SPAN", { parent: scroller });
+	assert.equal(
+		isSwipeIgnoredElement(scrollerChild, boundary, (el) => (el === scroller ? "auto" : "visible")),
+		true,
+	);
+	assert.equal(
+		isSwipeIgnoredElement(scrollerChild, boundary, (el) =>
+			el === scroller ? "scroll" : "visible",
+		),
+		true,
+	);
+	assert.equal(
+		isSwipeIgnoredElement(scrollerChild, boundary, () => "hidden"),
+		false,
+	);
+	// A horizontally scrollable boundary itself does not block dismissing/swiping on plain content inside it.
+	const scrollBoundary = makeEl("DIV", { scrollWidth: 400, clientWidth: 200 });
+	const plainInside = makeEl("SPAN", { parent: scrollBoundary });
+	assert.equal(
+		isSwipeIgnoredElement(plainInside, scrollBoundary, () => "auto"),
+		false,
+	);
 });
