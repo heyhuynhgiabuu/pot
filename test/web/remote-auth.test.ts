@@ -459,3 +459,87 @@ test("AccountGroup SSR shows Sign in another device only when externalUrl is con
 	assert.match(withExt, /Sign in another device/);
 	assert.match(withExt, /Show QR code/);
 });
+
+test("/signin and /api/auth/passkey/options isolate rate-limit buckets by CF-Connecting-IP when enabled", async () => {
+	const dir = tempDir();
+	const bot = await openFauxBot(dir);
+	const auth = new Auth(Buffer.alloc(32, 9), new SessionStore(bot.stateDir));
+	const web = await startWebServer({
+		bot,
+		auth,
+		host: "127.0.0.1",
+		port: 0,
+		trustProxy: true,
+		trustCfConnectingIp: true,
+		authRate: { burst: 1, perMinute: 1, globalBurst: 50, globalPerMinute: 50 },
+		log: () => {},
+	});
+	try {
+		const localHost = `localhost:${web.port}`;
+		const localOrigin = `http://${localHost}`;
+		const firstSignin = await rawRequest(`${web.url}/signin?token=bad`, {
+			headers: {
+				Host: localHost,
+				"X-Forwarded-For": "10.0.0.1",
+				"CF-Connecting-IP": "198.51.100.11",
+			},
+		});
+		assert.equal(firstSignin.status, 401);
+		const limitedSignin = await rawRequest(`${web.url}/signin?token=bad`, {
+			headers: {
+				Host: localHost,
+				"X-Forwarded-For": "10.0.0.1",
+				"CF-Connecting-IP": "198.51.100.11",
+			},
+		});
+		assert.equal(limitedSignin.status, 429);
+		const otherSignin = await rawRequest(`${web.url}/signin?token=bad`, {
+			headers: {
+				Host: localHost,
+				"X-Forwarded-For": "10.0.0.1",
+				"CF-Connecting-IP": "198.51.100.12",
+			},
+		});
+		assert.equal(otherSignin.status, 401);
+
+		const passkeyOther = await rawRequest(`${web.url}/api/auth/passkey/options`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				"Content-Type": "application/json",
+				"X-Forwarded-For": "10.0.0.1",
+				"CF-Connecting-IP": "198.51.100.13",
+			},
+			body: "{}",
+		});
+		assert.equal(passkeyOther.status, 409);
+		const passkeyBlocked = await rawRequest(`${web.url}/api/auth/passkey/options`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				"Content-Type": "application/json",
+				"X-Forwarded-For": "10.0.0.1",
+				"CF-Connecting-IP": "198.51.100.13",
+			},
+			body: "{}",
+		});
+		assert.equal(passkeyBlocked.status, 429);
+		const passkeyFresh = await rawRequest(`${web.url}/api/auth/passkey/options`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				"Content-Type": "application/json",
+				"X-Forwarded-For": "10.0.0.1",
+				"CF-Connecting-IP": "198.51.100.14",
+			},
+			body: "{}",
+		});
+		assert.equal(passkeyFresh.status, 409);
+	} finally {
+		await web.close();
+		await bot.close();
+	}
+});
