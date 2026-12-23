@@ -1760,4 +1760,12 @@ export const VI_MESSAGES: Record<string, string> = {
 		"Chạy trong khung cách ly, không có mạng, cookie hay quyền truy cập ứng dụng.",
 	"Couldn't load the source.": "Không tải được mã nguồn.",
 	"Jump to latest": "Cuộn xuống mới nhất",
+	Keyboard: "Bàn phím",
+	"Type text to send…": "Nhập văn bản để gửi…",
+	"Send text": "Gửi",
+	"Close keyboard bar": "Đóng thanh bàn phím",
+	"More browser actions": "Thêm thao tác trình duyệt",
+	Enter: "Enter",
+	Tab: "Tab",
+	Backspace: "Backspace",
 };

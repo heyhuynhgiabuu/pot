@@ -799,57 +799,59 @@ export function VoiceLive(props: {
 				{error ? <p className="voice-live-error">{error}</p> : null}
 			</div>
 			<div className="voice-live-actions">
-				{resumePlayback ? (
+				<span className="voice-live-secondary">
+					{resumePlayback ? (
+						<button
+							type="button"
+							className="ghost voice-live-chip"
+							onClick={() => {
+								resumePlayback();
+								setResumePlayback(undefined);
+							}}
+						>
+							{tr("Tap to enable audio")}
+						</button>
+					) : null}
 					<button
 						type="button"
 						className="ghost voice-live-chip"
+						title={tr("Change voice")}
 						onClick={() => {
-							resumePlayback();
-							setResumePlayback(undefined);
+							unlockPreviewAudio();
+							stopCall();
+							setPhase("picker");
+							previewVoice(voice, provider);
 						}}
 					>
-						{tr("Tap to enable audio")}
+						{info.label}
 					</button>
-				) : null}
-				<button
-					type="button"
-					className="ghost voice-live-chip"
-					title={tr("Change voice")}
-					onClick={() => {
-						unlockPreviewAudio();
-						stopCall();
-						setPhase("picker");
-						previewVoice(voice, provider);
-					}}
-				>
-					{info.label}
-				</button>
-				<button
-					type="button"
-					className={muted ? "round voice-live-mute muted" : "ghost icon-btn voice-live-mute"}
-					aria-label={muted ? tr("Unmute microphone") : tr("Mute microphone")}
-					aria-pressed={muted}
-					title={muted ? tr("Unmute") : tr("Mute")}
-					onClick={() => {
-						const next = !muted;
-						setMuted(next);
-						if (openaiRef.current) {
-							openaiRef.current.setMuted(next);
-							if (next) setHearing(false);
-						} else {
-							audioRef.current?.setMuted(next);
-							if (next) {
-								setHearing(false);
-								const ws = wsRef.current;
-								if (ws && ws.readyState === WebSocket.OPEN) {
-									ws.send(JSON.stringify({ type: "audioEnd" }));
+					<button
+						type="button"
+						className={muted ? "round voice-live-mute muted" : "ghost icon-btn voice-live-mute"}
+						aria-label={muted ? tr("Unmute microphone") : tr("Mute microphone")}
+						aria-pressed={muted}
+						title={muted ? tr("Unmute") : tr("Mute")}
+						onClick={() => {
+							const next = !muted;
+							setMuted(next);
+							if (openaiRef.current) {
+								openaiRef.current.setMuted(next);
+								if (next) setHearing(false);
+							} else {
+								audioRef.current?.setMuted(next);
+								if (next) {
+									setHearing(false);
+									const ws = wsRef.current;
+									if (ws && ws.readyState === WebSocket.OPEN) {
+										ws.send(JSON.stringify({ type: "audioEnd" }));
+									}
 								}
 							}
-						}
-					}}
-				>
-					<Icon name={muted ? "mic-off" : "mic"} size={16} />
-				</button>
+						}}
+					>
+						<Icon name={muted ? "mic-off" : "mic"} size={16} />
+					</button>
+				</span>
 				<button
 					type="button"
 					className="round voice-live-end"
