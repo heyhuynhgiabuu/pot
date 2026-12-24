@@ -1,27 +1,153 @@
-// Per-browser unread markers synced as the open bot or group chat updates.
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { BotInfo } from "./api.ts";
-import { markSeenRooms, type RoomInfo } from "./rooms.ts";
+// Unified seen/unread sync: server-persisted seenEntryId/markedUnread with localStorage fallback only for never-opened chats.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type BotInfo, UnauthorizedError } from "./api.ts";
+import { displayName } from "./avatar.ts";
+import { tr } from "./i18n.ts";
+import { markSeenRooms, type RoomInfo, roomKey } from "./rooms.ts";
 import type { Place } from "./settings.ts";
 import { loadSeen, markSeen, type Seen, saveSeen } from "./sidebar.ts";
-import { markUnread } from "./unread.ts";
 
-/** Track per-browser seen timestamps for bots and group chats, advancing automatically while open. */
+/** Pending or recently settled optimistic unread toggle guarded by the poll sequence at start/settle. */
+export type OptimisticUnreadEntry = {
+	value: boolean;
+	pending: boolean;
+	afterPollId: number;
+	opId: number;
+};
+
+/** Client-side optimistic seen/unread overlays keyed by bot slug or `room:<id>`. */
+export type OptimisticSeenState = {
+	seen: Readonly<Record<string, number>>;
+	unread: Readonly<Record<string, OptimisticUnreadEntry>>;
+};
+
+/** Empty optimistic overlay (stable singleton). */
+export const EMPTY_OPTIMISTIC: OptimisticSeenState = {
+	seen: Object.create(null) as Record<string, number>,
+	unread: Object.create(null) as Record<string, OptimisticUnreadEntry>,
+};
+
+function applyItemOverlay<T extends { seenEntryId?: number | null; markedUnread?: boolean }>(
+	item: T,
+	key: string,
+	optimistic: OptimisticSeenState,
+): T {
+	const optSeen = optimistic.seen[key];
+	const optUnread = optimistic.unread[key];
+	const nextSeen =
+		optSeen !== undefined ? Math.max(item.seenEntryId ?? 0, optSeen) : item.seenEntryId;
+	const nextUnread =
+		optUnread !== undefined ? (optUnread.value ? true : undefined) : item.markedUnread;
+	if (nextSeen === item.seenEntryId && nextUnread === item.markedUnread) return item;
+	const copy = { ...item, seenEntryId: nextSeen };
+	if (nextUnread) copy.markedUnread = true;
+	else delete copy.markedUnread;
+	return copy;
+}
+
+/** Apply active optimistic seen/unread overlays onto `items`, returning `items` itself when nothing changed. */
+export function applySeenOverlay<T extends { seenEntryId?: number | null; markedUnread?: boolean }>(
+	items: T[] | undefined,
+	keyOf: (item: T) => string,
+	optimistic: OptimisticSeenState,
+): T[] | undefined {
+	if (!items) return items;
+	let out: T[] | undefined;
+	for (let i = 0; i < items.length; i++) {
+		const item = items[i] as T;
+		const next = applyItemOverlay(item, keyOf(item), optimistic);
+		if (next !== item) {
+			out ??= items.slice();
+			out[i] = next;
+		}
+	}
+	return out ?? items;
+}
+
+/** Prune settled optimistic entries once a strictly newer poll has landed or a target was removed. */
+export function pruneOptimistic(
+	state: OptimisticSeenState,
+	kind: "bot" | "room",
+	items: readonly { key: string; seenEntryId?: number | null }[],
+	pollId: number,
+): OptimisticSeenState {
+	const server = new Map(items.map((item) => [item.key, item.seenEntryId ?? null]));
+	const isMine = (key: string) =>
+		kind === "room" ? key.startsWith("room:") : !key.startsWith("room:");
+	let nextSeen: Record<string, number> | undefined;
+	for (const [key, opt] of Object.entries(state.seen)) {
+		if (!isMine(key)) continue;
+		const s = server.get(key);
+		if (!server.has(key) || (s !== null && s !== undefined && s >= opt)) {
+			nextSeen ??= Object.assign(Object.create(null) as Record<string, number>, state.seen);
+			delete nextSeen[key];
+		}
+	}
+	let nextUnread: Record<string, OptimisticUnreadEntry> | undefined;
+	for (const [key, entry] of Object.entries(state.unread)) {
+		if (!isMine(key)) continue;
+		if (!server.has(key) || (!entry.pending && pollId > entry.afterPollId)) {
+			nextUnread ??= Object.assign(
+				Object.create(null) as Record<string, OptimisticUnreadEntry>,
+				state.unread,
+			);
+			delete nextUnread[key];
+		}
+	}
+	if (!nextSeen && !nextUnread) return state;
+	return { seen: nextSeen ?? state.seen, unread: nextUnread ?? state.unread };
+}
+
+/** Track server-authoritative unread state with localStorage fallback only for never-opened chats. */
 export function useSeenSync(options: {
 	bots: BotInfo[] | undefined;
+	botsPollId?: number;
+	latestBotsPollId?: () => number;
 	selected: string | undefined;
 	rooms: RoomInfo[] | undefined;
+	roomsPollId?: number;
+	latestRoomsPollId?: () => number;
 	openRoom: string | undefined;
 	page: Place["page"];
+	onProblem?: (message: string) => void;
+	onUnauthorized?: () => void;
 }): {
 	seen: Seen;
+	bots: BotInfo[] | undefined;
+	rooms: RoomInfo[] | undefined;
 	markBotUnread: (bot: BotInfo) => void;
+	acknowledgeSeen: (target: string, entryId: number) => void;
+	acknowledgeUnreadCleared: (target: string) => void;
 } {
-	const { bots, selected, rooms, openRoom, page } = options;
+	const {
+		bots,
+		botsPollId = 0,
+		latestBotsPollId,
+		selected,
+		rooms,
+		roomsPollId = 0,
+		latestRoomsPollId,
+		openRoom,
+		page,
+	} = options;
 	const [seen, setSeen] = useState<Seen>(() => loadSeen());
 	const seenRef = useRef(seen);
+	const [optimistic, setOptimistic] = useState<OptimisticSeenState>(EMPTY_OPTIMISTIC);
+	const opSeq = useRef(0);
+	const callbacks = useRef({
+		latestBotsPollId,
+		latestRoomsPollId,
+		onProblem: options.onProblem,
+		onUnauthorized: options.onUnauthorized,
+	});
+	callbacks.current = {
+		latestBotsPollId,
+		latestRoomsPollId,
+		onProblem: options.onProblem,
+		onUnauthorized: options.onUnauthorized,
+	};
 
-	// The open group chat counts as seen up to its newest message (a room never seen starts as seen).
+	// Fallback baseline for rooms with `seenEntryId === null` (never opened on any device yet).
 	useEffect(() => {
 		if (!rooms || page === "inbox") return;
 		const next = markSeenRooms(seenRef.current, rooms, openRoom);
@@ -32,9 +158,8 @@ export function useSeenSync(options: {
 		}
 	}, [rooms, openRoom, page]);
 
-	// Looking at a bot marks what it said as seen; a bot never seen before starts as seen. Settings is a dialog over the
-	// chat, which stays on screen behind it: the open bot still counts as seen, so its replies raise no unread dot there.
-	// The inbox REPLACES the chat: replies arriving while it is open were not seen, so they keep their unread dot.
+	// Fallback baseline for bots with `seenEntryId === null` (never opened on any device yet). Settings is a dialog over
+	// the chat, so the open bot still counts as seen; the inbox replaces the chat, so replies keep their unread dot.
 	const lookingAt = selected;
 	useEffect(() => {
 		if (!bots || page === "inbox") return;
@@ -46,14 +171,131 @@ export function useSeenSync(options: {
 		}
 	}, [bots, lookingAt, page]);
 
-	// "Mark as unread" (S27): the bot's last-seen goes just before its newest activity; opening its chat sets it back (markSeen).
+	useEffect(() => {
+		if (!bots) return;
+		setOptimistic((prev) =>
+			pruneOptimistic(
+				prev,
+				"bot",
+				bots.map((bot) => ({ key: bot.slug, seenEntryId: bot.seenEntryId })),
+				botsPollId,
+			),
+		);
+	}, [bots, botsPollId]);
+
+	useEffect(() => {
+		if (!rooms) return;
+		setOptimistic((prev) =>
+			pruneOptimistic(
+				prev,
+				"room",
+				rooms.map((room) => ({ key: roomKey(room.id), seenEntryId: room.seenEntryId })),
+				roomsPollId,
+			),
+		);
+	}, [rooms, roomsPollId]);
+
+	const syncedBots = useMemo(
+		() => applySeenOverlay(bots, (bot) => bot.slug, optimistic),
+		[bots, optimistic],
+	);
+	const syncedRooms = useMemo(
+		() => applySeenOverlay(rooms, (room) => roomKey(room.id), optimistic),
+		[rooms, optimistic],
+	);
+
 	const markBotUnread = useCallback((bot: BotInfo): void => {
-		const next = markUnread(seenRef.current, bot);
-		if (next === seenRef.current) return;
-		seenRef.current = next;
-		setSeen(next);
-		saveSeen(next);
+		const slug = bot.slug;
+		const opId = ++opSeq.current;
+		const startedPoll = callbacks.current.latestBotsPollId?.() ?? 0;
+		setOptimistic((prev) => ({
+			seen: prev.seen,
+			unread: Object.assign(
+				Object.create(null) as Record<string, OptimisticUnreadEntry>,
+				prev.unread,
+				{
+					[slug]: { value: true, pending: true, afterPollId: startedPoll, opId },
+				},
+			),
+		}));
+		api.setUnread(slug, true).then(
+			() => {
+				const settledPoll = callbacks.current.latestBotsPollId?.() ?? startedPoll;
+				setOptimistic((prev) => {
+					if (prev.unread[slug]?.opId !== opId) return prev;
+					return {
+						seen: prev.seen,
+						unread: Object.assign(
+							Object.create(null) as Record<string, OptimisticUnreadEntry>,
+							prev.unread,
+							{ [slug]: { value: true, pending: false, afterPollId: settledPoll, opId } },
+						),
+					};
+				});
+			},
+			(cause: unknown) => {
+				if (cause instanceof UnauthorizedError) {
+					callbacks.current.onUnauthorized?.();
+					return;
+				}
+				setOptimistic((prev) => {
+					if (prev.unread[slug]?.opId !== opId) return prev;
+					const unread = Object.assign(
+						Object.create(null) as Record<string, OptimisticUnreadEntry>,
+						prev.unread,
+					);
+					delete unread[slug];
+					return { seen: prev.seen, unread };
+				});
+				callbacks.current.onProblem?.(
+					tr("Couldn't mark {name} as unread.", { name: displayName(bot) }),
+				);
+			},
+		);
 	}, []);
 
-	return { seen, markBotUnread };
+	const acknowledgeSeen = useCallback((target: string, entryId: number): void => {
+		const opId = ++opSeq.current;
+		const pollId = target.startsWith("room:")
+			? (callbacks.current.latestRoomsPollId?.() ?? 0)
+			: (callbacks.current.latestBotsPollId?.() ?? 0);
+		setOptimistic((prev) => ({
+			seen: Object.assign(Object.create(null) as Record<string, number>, prev.seen, {
+				[target]: Math.max(prev.seen[target] ?? 0, entryId),
+			}),
+			unread: Object.assign(
+				Object.create(null) as Record<string, OptimisticUnreadEntry>,
+				prev.unread,
+				{
+					[target]: { value: false, pending: false, afterPollId: pollId, opId },
+				},
+			),
+		}));
+	}, []);
+
+	const acknowledgeUnreadCleared = useCallback((target: string): void => {
+		const opId = ++opSeq.current;
+		const pollId = target.startsWith("room:")
+			? (callbacks.current.latestRoomsPollId?.() ?? 0)
+			: (callbacks.current.latestBotsPollId?.() ?? 0);
+		setOptimistic((prev) => ({
+			seen: prev.seen,
+			unread: Object.assign(
+				Object.create(null) as Record<string, OptimisticUnreadEntry>,
+				prev.unread,
+				{
+					[target]: { value: false, pending: false, afterPollId: pollId, opId },
+				},
+			),
+		}));
+	}, []);
+
+	return {
+		seen,
+		bots: syncedBots,
+		rooms: syncedRooms,
+		markBotUnread,
+		acknowledgeSeen,
+		acknowledgeUnreadCleared,
+	};
 }

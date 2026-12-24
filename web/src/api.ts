@@ -85,6 +85,12 @@ export type BotInfo = {
 	failed: boolean;
 	/** Epoch ms of the newest message (the bot's creation time when it has none). */
 	lastActivityAt: number;
+	/** Entry id corresponding to `lastActivityAt` (`0` when none). */
+	lastActivityEntryId?: number;
+	/** Server-persisted seen marker (`null` when never opened on any device yet). */
+	seenEntryId?: number | null;
+	/** True when explicitly marked unread across devices. */
+	markedUnread?: boolean;
 	/** Plain-text start (≤ 80 characters) of the newest answer, "" when none. Model output: shown as text only. */
 	preview: string;
 	/** The egress allowlist the bot's VM gets (empty = no network). */
@@ -857,6 +863,12 @@ export const api = {
 	/** M7b1: the owner has seen chat `target` (a bot address or `room:<id>`) up to entry `entryId`; the server never moves the marker back. */
 	seen: (target: string, entryId: number): Promise<{ target: string; entryId: number }> =>
 		call("POST", "/api/seen", { target, entryId }),
+	/** Set or clear the persisted cross-device unread override for `target` without moving `seen_markers`. */
+	setUnread: (
+		target: string,
+		unread: boolean,
+	): Promise<{ target: string; markedUnread: boolean }> =>
+		call("POST", "/api/unread", { target, unread }),
 	bots: async (): Promise<BotInfo[]> => (await call<{ bots: BotInfo[] }>("GET", "/api/bots")).bots,
 	/** Just an address, a name and a look: the server gives the bot its starter role and default websites. */
 	createBot: (name: string, avatar?: { shape: string; color: number }): Promise<{ bot: BotInfo }> =>

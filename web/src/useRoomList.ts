@@ -13,6 +13,8 @@ import type { RoomInfo } from "./rooms.ts";
 
 export interface RoomListState {
 	rooms: RoomInfo[] | undefined;
+	roomsPollId: number;
+	latestRoomsPollId: () => number;
 	setRooms: Dispatch<SetStateAction<RoomInfo[] | undefined>>;
 	openRoom: string | undefined;
 	setOpenRoom: Dispatch<SetStateAction<string | undefined>>;
@@ -31,6 +33,9 @@ export function useRoomList(
 ): RoomListState {
 	/** G1: the group chats (polled with the bots), the open one (instead of a bot's chat) and the dialogs about them. */
 	const [rooms, setRooms] = useState<RoomInfo[] | undefined>();
+	const [roomsPollId, setRoomsPollId] = useState(0);
+	const pollSeq = useRef(0);
+	const latestRoomsPollId = useCallback(() => pollSeq.current, []);
 	const [openRoom, setOpenRoom] = useState<string | undefined>();
 	const [newRoom, setNewRoom] = useState(false);
 	const freshRooms = useRef(new Map<string, { room: RoomInfo; at: number }>());
@@ -43,6 +48,7 @@ export function useRoomList(
 		let live = true;
 		const refresh = async (): Promise<void> => {
 			if (document.hidden) return;
+			const pollId = ++pollSeq.current;
 			const started = Date.now();
 			try {
 				const list = await api.rooms();
@@ -59,6 +65,7 @@ export function useRoomList(
 					if (fresh.at <= started) freshRooms.current.delete(id);
 				}
 				setRooms([...merged, ...kept]);
+				setRoomsPollId(pollId);
 				setOpenRoom((current) => {
 					if (current === undefined || known.has(current)) return current;
 					const fresh = freshRooms.current.get(current);
@@ -107,6 +114,8 @@ export function useRoomList(
 
 	return {
 		rooms,
+		roomsPollId,
+		latestRoomsPollId,
 		setRooms,
 		openRoom,
 		setOpenRoom,

@@ -257,6 +257,44 @@ test("rooms: the unread key is room:<id>, marked seen up to the newest message, 
 	assert.equal(markSeenRooms(first, rooms, undefined), first, "nothing changed: the same record");
 	const withBot = Object.assign(Object.create(null), { pi: 7 });
 	assert.equal({ ...markSeenRooms(withBot, [later], undefined) }.pi, 7, "bot keys are left alone");
+
+	// Server-authoritative rules (Approach Y) for rooms.
+	assert.equal(
+		isRoomUnread(
+			room({ lastActivityAt: 9999, lastActivityEntryId: 8, seenEntryId: 8 }),
+			{ "room:r1": 1 },
+			undefined,
+			false,
+		),
+		false,
+	);
+	assert.equal(
+		isRoomUnread(
+			room({ lastActivityAt: 100, lastActivityEntryId: 9, seenEntryId: 8 }),
+			{ "room:r1": 9999 },
+			undefined,
+			false,
+		),
+		true,
+	);
+	assert.equal(
+		isRoomUnread(
+			room({ lastActivityAt: 100, lastActivityEntryId: 8, seenEntryId: 8, markedUnread: true }),
+			{ "room:r1": 9999 },
+			undefined,
+			false,
+		),
+		true,
+	);
+	assert.equal(
+		isRoomUnread(
+			room({ lastActivityAt: 100, lastActivityEntryId: 8, seenEntryId: 8, markedUnread: true }),
+			{ "room:r1": 9999 },
+			"r1",
+			false,
+		),
+		false,
+	);
 });
 
 test("rooms: the pending list is read again when any group chat stops working or gets a message, open or not", () => {

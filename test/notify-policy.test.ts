@@ -171,6 +171,43 @@ test("the seen marker never moves backwards, and survives a reopen as a 0600 fil
 		assert.equal(afterDrop.get("room:r1"), undefined);
 		afterDrop.close?.();
 
+		// Unread overrides persist independently of seen_markers, stay silent to subscribe(), and drop unconditionally.
+		const overrideStore = openSeenStore(dir);
+		const events: Array<{ target: string; entryId: number | undefined }> = [];
+		const off = overrideStore.subscribe((target, entryId) => events.push({ target, entryId }));
+		assert.equal(overrideStore.isMarkedUnread("scout"), false);
+		assert.equal(overrideStore.markUnread("scout", 10), true);
+		assert.equal(overrideStore.markUnread("scout", 10), false);
+		assert.equal(overrideStore.isMarkedUnread("scout"), true);
+		assert.equal(overrideStore.get("scout"), 10, "seen_markers stays untouched");
+		assert.deepEqual(events, [], "markUnread must never notify subscribe listeners");
+		assert.equal(overrideStore.advance("scout", 9), false, "older seen keeps override");
+		assert.equal(overrideStore.isMarkedUnread("scout"), true);
+		assert.equal(overrideStore.markUnread("ghost", 0), true, "never-opened empty chat");
+		assert.equal(overrideStore.isMarkedUnread("ghost"), true);
+		assert.deepEqual(events, []);
+		overrideStore.close?.();
+
+		const reopened = openSeenStore(dir);
+		assert.equal(reopened.isMarkedUnread("scout"), true);
+		assert.equal(reopened.isMarkedUnread("ghost"), true);
+		assert.equal(reopened.advance("scout", 10), false, "same entryId does not move seen_markers");
+		assert.equal(reopened.isMarkedUnread("scout"), false, "but clears override <= entryId");
+		assert.equal(reopened.clearUnread("scout"), false);
+		assert.equal(reopened.clearUnread("ghost"), true);
+		assert.equal(reopened.isMarkedUnread("ghost"), false);
+		assert.equal(reopened.markUnread("never-seen", 0), true);
+		reopened.drop("never-seen");
+		assert.equal(reopened.isMarkedUnread("never-seen"), false);
+		reopened.close?.();
+
+		const afterRestartDrop = openSeenStore(dir);
+		assert.equal(afterRestartDrop.isMarkedUnread("never-seen"), false);
+		assert.equal(afterRestartDrop.isMarkedUnread("scout"), false);
+		assert.equal(afterRestartDrop.isMarkedUnread("ghost"), false);
+		off();
+		afterRestartDrop.close?.();
+
 		// A garbled legacy seen.json in a fresh dir opens as an empty store and is left alone.
 		const legacyFile = path.join(legacyDir, "seen.json");
 		writeFileSync(legacyFile, "{ not json");

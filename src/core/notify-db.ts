@@ -35,6 +35,9 @@ export type NotifyDb = {
 	loadSeen(): Map<string, number>;
 	setSeen(target: string, entryId: number, now: number): void;
 	deleteSeen(target: string): void;
+	loadUnread(): Map<string, number>;
+	setUnread(target: string, entryId: number, now: number): void;
+	deleteUnread(target: string): void;
 	loadPending(): PendingNotify[];
 	replacePending(rows: readonly PendingNotify[]): void;
 	hasNotified(key: string): boolean;
@@ -196,6 +199,12 @@ export function openNotifyDb(stateDir: string, now: () => number = Date.now): No
 			updated_at INTEGER NOT NULL
 		);
 
+		CREATE TABLE IF NOT EXISTS unread_overrides (
+			target TEXT PRIMARY KEY,
+			entry_id INTEGER NOT NULL,
+			marked_at INTEGER NOT NULL
+		);
+
 		CREATE TABLE IF NOT EXISTS pending_notifies (
 			key TEXT PRIMARY KEY,
 			target TEXT NOT NULL,
@@ -330,6 +339,30 @@ export function openNotifyDb(stateDir: string, now: () => number = Date.now): No
 		deleteSeen(target) {
 			if (closed) return;
 			db.prepare("DELETE FROM seen_markers WHERE target = ?").run(target);
+		},
+		loadUnread() {
+			const map = new Map<string, number>();
+			if (closed) return map;
+			const rows = db.prepare("SELECT target, entry_id FROM unread_overrides").all() as {
+				target: string;
+				entry_id: number;
+			}[];
+			for (const row of rows) {
+				if (Number.isSafeInteger(row.entry_id) && row.entry_id >= 0) {
+					map.set(row.target, row.entry_id);
+				}
+			}
+			return map;
+		},
+		setUnread(target, entryId, ts) {
+			if (closed) return;
+			db.prepare(
+				"INSERT OR REPLACE INTO unread_overrides (target, entry_id, marked_at) VALUES (?, ?, ?)",
+			).run(target, entryId, ts);
+		},
+		deleteUnread(target) {
+			if (closed) return;
+			db.prepare("DELETE FROM unread_overrides WHERE target = ?").run(target);
 		},
 		loadPending() {
 			if (closed) return [];

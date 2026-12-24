@@ -43,3 +43,24 @@ export function settleSeenReport(
 	}
 	return { reported, acknowledge: false };
 }
+
+/** True when an open empty chat (`newest === 0`) has finished loading with a persisted unread override to clear. */
+export function shouldClearEmptyUnread(state: {
+	target: string | undefined;
+	loaded: boolean;
+	newest: number;
+	markedUnread: boolean;
+	visible: boolean;
+	focused: boolean;
+	cleared: boolean;
+}): boolean {
+	return (
+		state.target !== undefined &&
+		state.loaded &&
+		state.newest === 0 &&
+		state.markedUnread &&
+		state.visible &&
+		state.focused &&
+		!state.cleared
+	);
+}

@@ -28,6 +28,12 @@ export type RoomInfo = {
 	failed?: boolean;
 	/** Epoch ms of the newest message or note (the creation time when empty). */
 	lastActivityAt: number;
+	/** Entry id corresponding to `lastActivityAt` (`0` when none). */
+	lastActivityEntryId?: number;
+	/** Server-persisted seen marker (`null` when never opened on any device yet). */
+	seenEntryId?: number | null;
+	/** True when explicitly marked unread across devices. */
+	markedUnread?: boolean;
 	/** Plain-text start of the newest message ("Scout: …" for a bot's); "" when none. Bot output: text only. */
 	preview: string;
 	createdAt: number;
@@ -196,7 +202,7 @@ export function markSeenRooms(
 	return next ?? seen;
 }
 
-/** Something newer than what was last seen, while the room is not open and not working (the bots' rule). */
+/** Something newer than what was last seen, while the room is not open and not working (server-authoritative when seenEntryId exists). */
 export function isRoomUnread(
 	room: RoomInfo,
 	seen: Seen,
@@ -204,6 +210,10 @@ export function isRoomUnread(
 	busy: boolean,
 ): boolean {
 	if (busy || room.id === selected) return false;
+	if (room.markedUnread) return true;
+	if (room.seenEntryId !== undefined && room.seenEntryId !== null) {
+		return (room.lastActivityEntryId ?? 0) > room.seenEntryId;
+	}
 	const at = seen[roomKey(room.id)];
 	return at !== undefined && room.lastActivityAt > at;
 }

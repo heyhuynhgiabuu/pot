@@ -86,6 +86,7 @@ async function roomDto(
 		? (await conversation.entries({ order: "descending" }, ACTIVITY_WINDOW, undefined, ctx)).items
 		: [];
 	let lastActivityAt = room.createdAt;
+	let lastActivityEntryId = 0;
 	let preview = "";
 	let seen = false;
 	// `recent` is newest first, so the first entry that carries a time is the newest. A card raised counts (its
@@ -94,6 +95,7 @@ async function roomDto(
 		const at = roomEntryAt(entry, names);
 		if (!seen && at !== undefined) {
 			lastActivityAt = at;
+			lastActivityEntryId = entry.id as number;
 			seen = true;
 		}
 	}
@@ -102,6 +104,7 @@ async function roomDto(
 			preview = previewText(dto.kind === "bot" ? `${dto.from.name}: ${dto.text}` : dto.text);
 		if (preview !== "") break;
 	}
+	const target = roomTarget(room.id);
 	return {
 		id: room.id,
 		title: roomTitle(
@@ -112,6 +115,9 @@ async function roomDto(
 		readOnly: isReadOnly(room),
 		busy: await rooms.busy(room),
 		lastActivityAt,
+		lastActivityEntryId,
+		seenEntryId: bot.notifications.seen.get(target) ?? null,
+		...(bot.notifications.seen.isMarkedUnread(target) ? { markedUnread: true as const } : {}),
 		preview,
 		createdAt: room.createdAt,
 	};

@@ -2284,6 +2284,41 @@ test("unread: newer than last seen, not open, not running; a bot seen for the fi
 	// nothing changed: the same object (no state churn on every poll)
 	assert.equal(markSeen(second, [a, b2], "b"), second);
 	assert.equal(isUnread(a, {}, undefined, false), false, "no record: not unread");
+
+	// Server-authoritative rules (Approach Y): markedUnread wins, non-null seenEntryId ignores stale localStorage.
+	const serverRead = botOf({
+		slug: "b",
+		lastActivityAt: 9999,
+		lastActivityEntryId: 10,
+		seenEntryId: 10,
+	});
+	assert.equal(isUnread(serverRead, { b: 1 }, "a", false), false);
+	const serverUnread = botOf({
+		slug: "b",
+		lastActivityAt: 100,
+		lastActivityEntryId: 11,
+		seenEntryId: 10,
+	});
+	assert.equal(isUnread(serverUnread, { b: 9999 }, "a", false), true);
+	const marked = botOf({
+		slug: "b",
+		lastActivityAt: 100,
+		lastActivityEntryId: 10,
+		seenEntryId: 10,
+		markedUnread: true,
+	});
+	assert.equal(isUnread(marked, { b: 9999 }, "a", false), true);
+	assert.equal(isUnread(marked, { b: 9999 }, "b", false), false, "open bot is never unread");
+	assert.equal(isUnread(marked, { b: 9999 }, "a", true), false, "working bot shows working");
+	// seenEntryId === null falls back to localStorage.
+	const fallback = botOf({
+		slug: "b",
+		lastActivityAt: 1200,
+		lastActivityEntryId: 5,
+		seenEntryId: null,
+	});
+	assert.equal(isUnread(fallback, { b: 900 }, "a", false), true);
+	assert.equal(isUnread(fallback, { b: 1200 }, "a", false), false);
 });
 
 test("last-seen storage: tolerant of garbage, blocked storage and prototype keys", () => {

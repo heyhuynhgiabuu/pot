@@ -427,7 +427,7 @@ export function markSeen(seen: Seen, bots: readonly BotInfo[], selected: string 
 	return next ?? seen;
 }
 
-/** Finished something newer than what was last seen, while not looking at it and not running. */
+/** Finished something newer than what was last seen, while not looking at it and not running (server-authoritative when seenEntryId exists). */
 export function isUnread(
 	bot: BotInfo,
 	seen: Seen,
@@ -435,6 +435,10 @@ export function isUnread(
 	busy: boolean,
 ): boolean {
 	if (busy || bot.slug === selected) return false;
+	if (bot.markedUnread) return true;
+	if (bot.seenEntryId !== undefined && bot.seenEntryId !== null) {
+		return (bot.lastActivityEntryId ?? 0) > bot.seenEntryId;
+	}
 	const at = seen[bot.slug];
 	return at !== undefined && bot.lastActivityAt > at;
 }

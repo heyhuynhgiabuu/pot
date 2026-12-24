@@ -156,9 +156,11 @@ test("create 201, list, survives a server restart; GET /api/bots keeps its exact
 			"createdAt",
 			"id",
 			"lastActivityAt",
+			"lastActivityEntryId",
 			"members",
 			"preview",
 			"readOnly",
+			"seenEntryId",
 			"title",
 		]);
 
@@ -173,6 +175,7 @@ test("create 201, list, survives a server restart; GET /api/bots keeps its exact
 			"hosts",
 			"hostsSource",
 			"lastActivityAt",
+			"lastActivityEntryId",
 			"model",
 			"name",
 			"nextRun",
@@ -183,6 +186,7 @@ test("create 201, list, survives a server restart; GET /api/bots keeps its exact
 			"primary",
 			"role",
 			"sandboxed",
+			"seenEntryId",
 			"slug",
 			"tools",
 		]);
