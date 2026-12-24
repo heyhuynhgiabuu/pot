@@ -10,6 +10,7 @@ import path from "node:path";
 import test from "node:test";
 import { build } from "esbuild";
 import type { BotInfo } from "../../web/src/api.ts";
+import { clampMenuPosition, menuViewport } from "../../web/src/menu-root.ts";
 import { NAME_MAX, NAME_TAKEN, nameProblem } from "../../web/src/newbot.ts";
 import {
 	focusAfterChange,
@@ -788,5 +789,79 @@ test("css: a dock item and a rail avatar suppress the iOS callout and text selec
 	assert.match(
 		css,
 		/\.dock-item,\s*\.rail-bot \{[^}]*-webkit-touch-callout: none;[^}]*user-select: none/,
+	);
+});
+
+test("menuViewport and clampMenuPosition keep floating menus inside visualViewport", () => {
+	assert.deepEqual(
+		menuViewport({
+			innerWidth: 390,
+			innerHeight: 844,
+			visualViewport: { width: 390, height: 500, offsetLeft: 0, offsetTop: 20, scale: 1 },
+		}),
+		{ width: 390, height: 500, offsetLeft: 0, offsetTop: 20 },
+	);
+	assert.deepEqual(
+		menuViewport({
+			innerWidth: 390,
+			innerHeight: 844,
+			visualViewport: { width: 390, height: 500, offsetLeft: -10, offsetTop: -12, scale: 1 },
+		}),
+		{ width: 390, height: 500, offsetLeft: 0, offsetTop: 0 },
+		"negative bounce offsets clamp at 0",
+	);
+	assert.deepEqual(
+		menuViewport({
+			innerWidth: 390,
+			innerHeight: 844,
+			visualViewport: { width: 200, height: 400, offsetLeft: 50, offsetTop: 80, scale: 1.5 },
+		}),
+		{ width: 390, height: 844, offsetLeft: 0, offsetTop: 0 },
+		"pinch-zoomed visualViewport falls back to layout viewport",
+	);
+	assert.deepEqual(
+		clampMenuPosition({
+			x: 350,
+			y: 480,
+			width: 180,
+			height: 200,
+			viewport: { width: 390, height: 500, offsetLeft: 0, offsetTop: 0 },
+		}),
+		{ left: 202, top: 292 },
+		"shrunk soft-keyboard height pulls menu upward",
+	);
+	assert.deepEqual(
+		clampMenuPosition({
+			x: 4,
+			y: 10,
+			width: 180,
+			height: 200,
+			viewport: { width: 390, height: 500, offsetLeft: 10, offsetTop: 40 },
+		}),
+		{ left: 18, top: 48 },
+		"offsetTop/offsetLeft shift minimum bounds",
+	);
+	assert.deepEqual(
+		clampMenuPosition({
+			x: 20,
+			y: 400,
+			width: 180,
+			height: 600,
+			viewport: { width: 390, height: 500, offsetLeft: 0, offsetTop: 20 },
+		}),
+		{ left: 20, top: 28 },
+		"menu taller than viewport pins to top edge + gap",
+	);
+	assert.deepEqual(
+		clampMenuPosition({
+			x: 20,
+			y: 300,
+			width: 180,
+			height: 150,
+			above: true,
+			viewport: { width: 390, height: 500, offsetLeft: 0, offsetTop: 0 },
+		}),
+		{ left: 20, top: 150 },
+		"above places bottom edge at y",
 	);
 });

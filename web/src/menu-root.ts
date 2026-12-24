@@ -1,5 +1,5 @@
-// Where a floating panel (a menu, a reaction picker) is portalled (web/src/BotMenu.tsx, web/src/MessageMenu.tsx): into the
-// open `<dialog>`, or on the page when no dialog is open.
+// Floating panel helpers (web/src/BotMenu.tsx, web/src/MessageMenu.tsx): portal target (`menuRoot`) and viewport clamping
+// (`menuViewport`, `clampMenuPosition`).
 //
 // Why: a modal `<dialog>` lives in the browser's top layer, which is painted above every ordinary element whatever its
 // z-index, and the page under it is inert. A panel drawn on <body> while a dialog is open would therefore appear BEHIND the
@@ -17,4 +17,55 @@ type Page = {
 export function menuRoot(page: Page): Element {
 	const open = page.querySelectorAll("dialog[open]");
 	return open[open.length - 1] ?? page.body;
+}
+
+/** Viewport rectangle used to keep floating menus inside the visible area. */
+export type MenuViewport = {
+	width: number;
+	height: number;
+	offsetLeft?: number;
+	offsetTop?: number;
+};
+
+/** Viewport bounds for floating menus: uses `visualViewport` when not pinch-zoomed so soft keyboards never hide menus. */
+export function menuViewport(win: {
+	innerWidth: number;
+	innerHeight: number;
+	visualViewport?: {
+		width: number;
+		height: number;
+		offsetLeft: number;
+		offsetTop: number;
+		scale: number;
+	} | null;
+}): MenuViewport {
+	const vv = win.visualViewport;
+	if (vv && vv.scale <= 1.01) {
+		return {
+			width: vv.width,
+			height: vv.height,
+			offsetLeft: Math.max(0, vv.offsetLeft),
+			offsetTop: Math.max(0, vv.offsetTop),
+		};
+	}
+	return { width: win.innerWidth, height: win.innerHeight, offsetLeft: 0, offsetTop: 0 };
+}
+
+/** Clamp a floating menu's `{ left, top }` inside `viewport` with `gap` margin on every edge. */
+export function clampMenuPosition(input: {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	viewport: MenuViewport;
+	above?: boolean;
+	gap?: number;
+}): { left: number; top: number } {
+	const gap = input.gap ?? 8;
+	const ox = Math.max(0, input.viewport.offsetLeft ?? 0);
+	const oy = Math.max(0, input.viewport.offsetTop ?? 0);
+	const left = Math.max(ox + gap, Math.min(input.x, ox + input.viewport.width - input.width - gap));
+	const wanted = input.above ? input.y - input.height : input.y;
+	const top = Math.max(oy + gap, Math.min(wanted, oy + input.viewport.height - input.height - gap));
+	return { left, top };
 }

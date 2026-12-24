@@ -8,7 +8,7 @@
 import { Fragment, type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons.tsx";
-import { menuRoot } from "./menu-root.ts";
+import { clampMenuPosition, menuRoot, menuViewport } from "./menu-root.ts";
 import { type MenuAction, type MenuItem, scrollClosesMenu } from "./sidebar.ts";
 
 const GAP = 8;
@@ -40,9 +40,15 @@ export function BotMenu(props: {
 		const element = menu.current;
 		if (!element) return;
 		const box = element.getBoundingClientRect();
-		const left = Math.max(GAP, Math.min(x, window.innerWidth - box.width - GAP));
-		const wanted = above ? y - box.height : y;
-		const top = Math.max(GAP, Math.min(wanted, window.innerHeight - box.height - GAP));
+		const { left, top } = clampMenuPosition({
+			x,
+			y,
+			width: box.width,
+			height: box.height,
+			viewport: menuViewport(window),
+			above,
+			gap: GAP,
+		});
 		element.style.setProperty("--menu-x", `${left}px`);
 		element.style.setProperty("--menu-y", `${top}px`);
 	}, [x, y, above]);
