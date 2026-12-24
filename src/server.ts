@@ -259,6 +259,7 @@ export async function main({
 			allowRemote: config.allowRemote,
 			allowedHosts: config.allowedHosts,
 			trustProxy: config.trustProxy,
+			trustCfConnectingIp: config.trustCfConnectingIp,
 			...(config.externalUrl === undefined ? {} : { externalUrl: config.externalUrl }),
 			uiDir,
 			// The address published links are built on (D1); it is also what starts the public listener below.

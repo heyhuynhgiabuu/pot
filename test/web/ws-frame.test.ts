@@ -115,3 +115,40 @@ test("WsConnection rejects unmasked client frames (1002) and oversized frames (1
 	});
 	assert.deepEqual(lateClose, { code: 1009, reason: "message too large" });
 });
+
+test("WsConnection sends periodic Ping frames and clears its heartbeat timer on close", () => {
+	const socket = new PassThrough();
+	const outgoing: Buffer[] = [];
+	socket.write = ((chunk: unknown) => {
+		outgoing.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+		return true;
+	}) as typeof socket.write;
+
+	let tick: (() => void) | undefined;
+	let cleared = false;
+	let observedMs: number | undefined;
+	const conn = new WsConnection(socket, undefined, {
+		heartbeatMs: 30_000,
+		setInterval: ((fn: () => void, ms?: number) => {
+			tick = fn;
+			observedMs = ms;
+			return 42 as unknown as ReturnType<typeof setInterval>;
+		}) as typeof setInterval,
+		clearInterval: ((id: ReturnType<typeof setInterval>) => {
+			if ((id as unknown as number) === 42) cleared = true;
+		}) as typeof clearInterval,
+	});
+
+	assert.equal(observedMs, 30_000);
+	assert.ok(tick);
+	tick();
+	assert.equal(outgoing.length, 1);
+	assert.equal(outgoing[0]?.[0], 0x89);
+	assert.equal(outgoing[0]?.[1], 0);
+
+	conn.close(1000, "done");
+	assert.equal(cleared, true);
+	outgoing.length = 0;
+	tick();
+	assert.equal(outgoing.length, 0);
+});

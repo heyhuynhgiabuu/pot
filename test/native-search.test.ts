@@ -215,6 +215,7 @@ test("web-answers section: every bot, even one set to no websites, is told to an
 			"Give the link",
 			"[Source](url)",
 			"compact markdown table",
+			"use web_search instead of inventing API URLs for web_fetch",
 		])
 			assert.ok(WEB_ANSWERS_TEXT.includes(rule), rule);
 	} finally {

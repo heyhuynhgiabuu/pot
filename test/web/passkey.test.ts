@@ -1086,7 +1086,7 @@ test("SIGNIN_FILES serves /signin.js and /signin.css without cookie, refuses POS
 	}
 });
 
-test("challenge expiry, caps (32/64 -> 429), session binding, logout clear, userHandle mismatch, ED=0 trailing, even RSA, and DELETE", async () => {
+test("challenge expiry, caps (reg 32 -> 429, auth evicts per-client/global instead of 429), session binding, logout clear, userHandle mismatch, ED=0 trailing, even RSA, and DELETE", async () => {
 	const dir = tempDir();
 	let now = 1_700_000_000_000;
 	const bot = await openFauxBot(dir, { now: () => now });
@@ -1100,6 +1100,7 @@ test("challenge expiry, caps (32/64 -> 429), session binding, logout clear, user
 		auth,
 		host: "127.0.0.1",
 		port: 0,
+		trustProxy: true,
 		authRate: { burst: 200, perMinute: 200, globalBurst: 200, globalPerMinute: 200 },
 	});
 	try {
@@ -1326,27 +1327,200 @@ test("challenge expiry, caps (32/64 -> 429), session binding, logout clear, user
 		});
 		assert.equal(wrongHandle.status, 401);
 
-		// Register challenge cap (32 -> 429) and auth challenge cap (64 -> 429).
+		// Register challenge cap stays 32 -> 429 (authenticated sessions).
 		for (let i = 0; i < 32; i++) assert.equal((await beginReg(cookieA)).status, 200);
 		const regCap = await beginReg(cookieA);
 		assert.equal(regCap.status, 429);
 		assert.ok(Number(regCap.headers["retry-after"]) >= 1);
 
-		for (let i = 0; i < 64; i++) {
+		// Unauthenticated auth challenges cap per client (evicting oldest) and never lock out another client.
+		const ownerOptRes = await rawRequest(`${web.url}/api/auth/passkey/options`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				"Content-Type": "application/json",
+				"X-Forwarded-For": "198.51.100.10",
+			},
+			body: "{}",
+		});
+		assert.equal(ownerOptRes.status, 200);
+		const ownerOpt = JSON.parse(ownerOptRes.text) as {
+			ceremonyId: string;
+			publicKey: { challenge: string };
+		};
+
+		const spamCeremonies: { ceremonyId: string; challenge: string }[] = [];
+		for (let i = 0; i < 70; i++) {
 			const res = await rawRequest(`${web.url}/api/auth/passkey/options`, {
 				method: "POST",
-				headers: { Host: localHost, Origin: localOrigin, "Content-Type": "application/json" },
+				headers: {
+					Host: localHost,
+					Origin: localOrigin,
+					"Content-Type": "application/json",
+					"X-Forwarded-For": "203.0.113.77",
+				},
 				body: "{}",
 			});
 			assert.equal(res.status, 200);
+			const parsed = JSON.parse(res.text) as {
+				ceremonyId: string;
+				publicKey: { challenge: string };
+			};
+			spamCeremonies.push({ ceremonyId: parsed.ceremonyId, challenge: parsed.publicKey.challenge });
 		}
-		const authCap = await rawRequest(`${web.url}/api/auth/passkey/options`, {
+		// Spamming client's earliest challenge was evicted; its newest and the owner's challenge still verify cleanly.
+		const evictedSpam = spamCeremonies[0] as { ceremonyId: string; challenge: string };
+		const staleSpamVerify = await rawRequest(`${web.url}/api/auth/passkey/verify`, {
 			method: "POST",
-			headers: { Host: localHost, Origin: localOrigin, "Content-Type": "application/json" },
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				"Content-Type": "application/json",
+				"X-Forwarded-For": "203.0.113.77",
+			},
+			body: JSON.stringify({
+				ceremonyId: evictedSpam.ceremonyId,
+				id: credB64,
+				rawId: credB64,
+				type: "public-key",
+				response: buildAssertion({
+					privateKey: ec.privateKey,
+					alg: "ES256",
+					rpId: "localhost",
+					challenge: evictedSpam.challenge,
+					origin: localOrigin,
+				}),
+			}),
+		});
+		assert.equal(staleSpamVerify.status, 401);
+
+		const ownerVerify = await rawRequest(`${web.url}/api/auth/passkey/verify`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				"Content-Type": "application/json",
+				"X-Forwarded-For": "198.51.100.10",
+			},
+			body: JSON.stringify({
+				ceremonyId: ownerOpt.ceremonyId,
+				id: credB64,
+				rawId: credB64,
+				type: "public-key",
+				response: buildAssertion({
+					privateKey: ec.privateKey,
+					alg: "ES256",
+					rpId: "localhost",
+					challenge: ownerOpt.publicKey.challenge,
+					origin: localOrigin,
+				}),
+			}),
+		});
+		assert.equal(ownerVerify.status, 200, ownerVerify.text);
+
+		// Filling 64 slots across 1 multi-slot client (4) + 60 single-slot clients evicts the multi-slot client's oldest.
+		const heavyClient: { ceremonyId: string; challenge: string }[] = [];
+		for (let i = 0; i < 4; i++) {
+			const res = await rawRequest(`${web.url}/api/auth/passkey/options`, {
+				method: "POST",
+				headers: {
+					Host: localHost,
+					Origin: localOrigin,
+					"Content-Type": "application/json",
+					"X-Forwarded-For": "198.51.100.50",
+				},
+				body: "{}",
+			});
+			assert.equal(res.status, 200);
+			const parsed = JSON.parse(res.text) as {
+				ceremonyId: string;
+				publicKey: { challenge: string };
+			};
+			heavyClient.push({ ceremonyId: parsed.ceremonyId, challenge: parsed.publicKey.challenge });
+		}
+		let singleSlot: { ceremonyId: string; challenge: string } | undefined;
+		for (let i = 0; i < 60; i++) {
+			const res = await rawRequest(`${web.url}/api/auth/passkey/options`, {
+				method: "POST",
+				headers: {
+					Host: localHost,
+					Origin: localOrigin,
+					"Content-Type": "application/json",
+					"X-Forwarded-For": `198.51.100.${100 + i}`,
+				},
+				body: "{}",
+			});
+			assert.equal(res.status, 200);
+			if (i === 0) {
+				const parsed = JSON.parse(res.text) as {
+					ceremonyId: string;
+					publicKey: { challenge: string };
+				};
+				singleSlot = { ceremonyId: parsed.ceremonyId, challenge: parsed.publicKey.challenge };
+			}
+		}
+		const afterGlobalFull = await rawRequest(`${web.url}/api/auth/passkey/options`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				"Content-Type": "application/json",
+				"X-Forwarded-For": "198.51.100.250",
+			},
 			body: "{}",
 		});
-		assert.equal(authCap.status, 429);
-		assert.ok(Number(authCap.headers["retry-after"]) >= 1);
+		assert.equal(afterGlobalFull.status, 200);
+
+		const evictedHeavy = heavyClient[0] as { ceremonyId: string; challenge: string };
+		const heavyVerify = await rawRequest(`${web.url}/api/auth/passkey/verify`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				"Content-Type": "application/json",
+				"X-Forwarded-For": "198.51.100.50",
+			},
+			body: JSON.stringify({
+				ceremonyId: evictedHeavy.ceremonyId,
+				id: credB64,
+				rawId: credB64,
+				type: "public-key",
+				response: buildAssertion({
+					privateKey: ec.privateKey,
+					alg: "ES256",
+					rpId: "localhost",
+					challenge: evictedHeavy.challenge,
+					origin: localOrigin,
+				}),
+			}),
+		});
+		assert.equal(heavyVerify.status, 401);
+
+		const keptSingle = singleSlot as { ceremonyId: string; challenge: string };
+		const singleVerify = await rawRequest(`${web.url}/api/auth/passkey/verify`, {
+			method: "POST",
+			headers: {
+				Host: localHost,
+				Origin: localOrigin,
+				"Content-Type": "application/json",
+				"X-Forwarded-For": "198.51.100.100",
+			},
+			body: JSON.stringify({
+				ceremonyId: keptSingle.ceremonyId,
+				id: credB64,
+				rawId: credB64,
+				type: "public-key",
+				response: buildAssertion({
+					privateKey: ec.privateKey,
+					alg: "ES256",
+					rpId: "localhost",
+					challenge: keptSingle.challenge,
+					origin: localOrigin,
+				}),
+			}),
+		});
+		assert.equal(singleVerify.status, 200, singleVerify.text);
 
 		// DELETE /api/passkeys/:id returns 200, second delete 404, list is empty.
 		const del1 = await rawRequest(`${web.url}/api/passkeys/${savedId}`, {

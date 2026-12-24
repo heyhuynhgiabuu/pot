@@ -285,6 +285,8 @@ export type WebServerOptions = {
 	externalUrl?: string;
 	/** Trust rightmost `X-Forwarded-For` hop from a loopback reverse proxy when rate-limiting auth endpoints. */
 	trustProxy?: boolean;
+	/** Trust a valid `CF-Connecting-IP` header from a loopback proxy (`cloudflared`) when rate-limiting auth endpoints. */
+	trustCfConnectingIp?: boolean;
 	/** Optional auth rate-limit overrides for deterministic tests. */
 	authRate?: {
 		burst?: number;
@@ -1803,9 +1805,12 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		if (pathname === "/api/auth/passkey/options" || pathname === "/api/auth/passkey/verify") {
 			// Before the `/api/` auth gate (and outside `routes[]`): these are the unauthenticated passkey sign-in endpoints.
 			if (method !== "POST") throw new HttpError(405, "method not allowed", { Allow: "POST" });
-			const retryAfter = authLimiter.take(
-				clientIp(req, { trustProxy: options.trustProxy === true, requireLoopbackPeer: true }),
-			);
+			const clientKey = clientIp(req, {
+				trustProxy: options.trustProxy === true,
+				trustCfConnectingIp: options.trustCfConnectingIp === true,
+				requireLoopbackPeer: true,
+			});
+			const retryAfter = authLimiter.take(clientKey);
 			if (retryAfter !== undefined) {
 				throw new HttpError(429, "too many sign-in attempts; wait a minute and try again", {
 					"Retry-After": String(retryAfter),
@@ -1816,7 +1821,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			if (pathname === "/api/auth/passkey/options") {
 				const body = await readJsonObject(req, 4096);
 				onlyFields(body, []);
-				sendJson(res, 200, passkeys.beginAuthentication(req));
+				sendJson(res, 200, passkeys.beginAuthentication(req, clientKey));
 				return;
 			}
 			const body = await readJsonObject(req, 16 * 1024);
@@ -1834,7 +1839,11 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 				throw new HttpError(405, "method not allowed", { Allow: "GET, POST" });
 			}
 			const retryAfter = authLimiter.take(
-				clientIp(req, { trustProxy: options.trustProxy === true, requireLoopbackPeer: true }),
+				clientIp(req, {
+					trustProxy: options.trustProxy === true,
+					trustCfConnectingIp: options.trustCfConnectingIp === true,
+					requireLoopbackPeer: true,
+				}),
 			);
 			if (retryAfter !== undefined) {
 				res.writeHead(429, {
