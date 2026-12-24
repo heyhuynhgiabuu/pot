@@ -203,6 +203,7 @@ test("missed routine activity uses notice time, with legacy and malformed timest
 				busy: false,
 				failed: false,
 				lastActivityAt: typeof noticedAt === "number" ? noticedAt : 100,
+				lastActivityEntryId: 77,
 				preview: 'Routine "Daily check" missed a run',
 			},
 		);
@@ -231,6 +232,8 @@ test("bots: list, create, duplicate, validation, unknown bot", async () => {
 			role: "You research things.",
 			busy: false,
 			failed: false,
+			lastActivityEntryId: 0,
+			seenEntryId: null,
 			preview: "",
 			hosts: [],
 			hostsSource: "global",
@@ -899,7 +902,13 @@ test("previewText: one plain line — markdown, links, fences and line breaks re
 
 test("summarizeActivity: failed = the newest run ended without an answer for a real reason; a Stop, a reset or a running bot is not failed", () => {
 	const none = summarizeActivity(undefined, [], 42);
-	assert.deepEqual(none, { busy: false, failed: false, lastActivityAt: 42, preview: "" });
+	assert.deepEqual(none, {
+		busy: false,
+		failed: false,
+		lastActivityAt: 42,
+		lastActivityEntryId: 0,
+		preview: "",
+	});
 	const live = (extra: Record<string, unknown>) => extra as never;
 	const failure = (reason: string) => live({ runFailure: { taskId: 1, inputs: [], reason } });
 	for (const reason of [
@@ -952,17 +961,20 @@ test("summarizeActivity: newest time and newest answer with text, errors skipped
 	];
 	const result = summarizeActivity(undefined, entries, 7);
 	assert.equal(result.lastActivityAt, 400);
+	assert.equal(result.lastActivityEntryId, 4);
 	assert.equal(result.preview, "First answer", "an error answer is not a preview");
 	// Only the newest ACTIVITY_WINDOW entries count: an answer further back is not read.
 	const filler = Array.from({ length: ACTIVITY_WINDOW }, (_, i) => user(100 - i, "u", 900 - i));
 	const old = summarizeActivity(undefined, [...filler, assistant(1, "too old", 50)], 7);
 	assert.equal(old.preview, "");
 	assert.equal(old.lastActivityAt, 900);
+	assert.equal(old.lastActivityEntryId, 100);
 	// "Start over": nothing before the newest reset reaches the sidebar row.
 	const reset = { ...base, id: 5 as EntryId, kind: "pi.reset", data: {} } as unknown as EntryRecord;
 	const afterReset = summarizeActivity(undefined, [reset, ...entries], 7);
 	assert.equal(afterReset.preview, "");
 	assert.equal(afterReset.lastActivityAt, 7);
+	assert.equal(afterReset.lastActivityEntryId, 0);
 });
 
 test("POST /api/bots: a chosen avatar is validated (400) and comes back on the created bot and in the list; none = no field", async () => {

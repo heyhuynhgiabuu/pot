@@ -1231,11 +1231,18 @@ export function summarizeActivity(
 	live: LiveState | undefined,
 	newestFirst: readonly EntryRecord[],
 	fallbackAt: number,
-): { busy: boolean; failed: boolean; lastActivityAt: number; preview: string } {
+): {
+	busy: boolean;
+	failed: boolean;
+	lastActivityAt: number;
+	lastActivityEntryId: number;
+	preview: string;
+} {
 	const busy = live?.run !== undefined;
 	const reason = live?.runFailure?.reason;
 	const failed = !busy && reason !== undefined && reason !== "aborted" && reason !== "reset";
 	let lastActivityAt: number | undefined;
+	let lastActivityEntryId = 0;
 	let preview = "";
 	const recent = newestFirst.slice(0, ACTIVITY_WINDOW);
 	const chronological = recent.map((entry) => entryDto(entry)).reverse();
@@ -1249,11 +1256,13 @@ export function summarizeActivity(
 		if (dto.kind === "reset") break; // "Start over": nothing before it belongs in the sidebar row
 		if (quiet.has(dto.id)) continue; // a scheduled run that found nothing new leaves no trace here either
 		if (legacy.has(dto.id)) continue; // an old group-chat turn is not this chat's activity
-		if (lastActivityAt === undefined && "at" in dto && dto.at !== undefined)
+		if (lastActivityAt === undefined && "at" in dto && dto.at !== undefined) {
 			lastActivityAt =
 				dto.kind === "routine-missed"
 					? (numberField(dataOf(entry), "noticedAt") ?? dto.at)
 					: dto.at;
+			lastActivityEntryId = dto.id;
+		}
 		if (!preview && dto.kind === "assistant" && !dto.error) preview = previewText(dto.text);
 		if (!preview && dto.kind === "job-result") preview = previewText(dto.summary);
 		if (!preview && dto.kind === "routine-suggestion") preview = "Suggested routine change";
@@ -1261,7 +1270,13 @@ export function summarizeActivity(
 			preview = previewText(`Routine ${JSON.stringify(dto.name)} missed a run`);
 		if (lastActivityAt !== undefined && preview) break;
 	}
-	return { busy, failed, lastActivityAt: lastActivityAt ?? fallbackAt, preview };
+	return {
+		busy,
+		failed,
+		lastActivityAt: lastActivityAt ?? fallbackAt,
+		lastActivityEntryId,
+		preview,
+	};
 }
 
 /**

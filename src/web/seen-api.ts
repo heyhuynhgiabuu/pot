@@ -14,6 +14,21 @@ import { resolveRoom } from "./rooms-api.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
+async function resolveTarget(
+	bot: BotHarness,
+	rooms: Rooms | undefined,
+	target: unknown,
+): Promise<{ key: string; conversation: Conversation }> {
+	if (typeof target !== "string" || target === "" || target.length > 64)
+		throw new HttpError(400, '"target" must be a bot address or "room:<id>"');
+	if (target.startsWith("room:")) {
+		const resolved = await resolveRoom(bot, rooms, target.slice("room:".length));
+		return { key: roomTarget(resolved.room.id), conversation: resolved.conversation };
+	}
+	return { key: target, conversation: (await resolveBot(bot, target)).conversation };
+}
+
+/** Advance the owner's monotonic seen marker for `target` and clear any unread override at or below `entryId`. */
 export async function seenApi(
 	bot: BotHarness,
 	rooms: Rooms | undefined,
@@ -23,22 +38,37 @@ export async function seenApi(
 		if (field !== "target" && field !== "entryId")
 			throw new HttpError(400, `unknown field ${JSON.stringify(field)}`);
 	const { target, entryId } = body;
-	if (typeof target !== "string" || target === "" || target.length > 64)
-		throw new HttpError(400, '"target" must be a bot address or "room:<id>"');
 	if (typeof entryId !== "number" || !Number.isSafeInteger(entryId) || entryId < 1)
 		throw new HttpError(400, '"entryId" must be a positive whole number');
-	let conversation: Conversation;
-	let key = target;
-	if (target.startsWith("room:")) {
-		const resolved = await resolveRoom(bot, rooms, target.slice("room:".length));
-		conversation = resolved.conversation;
-		key = roomTarget(resolved.room.id);
-	} else {
-		conversation = (await resolveBot(bot, target)).conversation;
-	}
+	const { key, conversation } = await resolveTarget(bot, rooms, target);
 	const newest = (await conversation.entries({ order: "descending" }, 1, undefined, ctx)).items[0];
 	if (!newest || entryId > (newest.id as number))
 		throw new HttpError(400, '"entryId" is newer than anything in this chat');
 	bot.notifications.seen.advance(key, entryId);
 	return { status: 200, json: { target: key, entryId: bot.notifications.seen.get(key) } };
+}
+
+/** Set or clear the persisted cross-device "Mark as unread" override without rolling back `seen_markers`. */
+export async function unreadApi(
+	bot: BotHarness,
+	rooms: Rooms | undefined,
+	body: Record<string, unknown>,
+): Promise<ApiResult> {
+	for (const field of Object.keys(body))
+		if (field !== "target" && field !== "unread")
+			throw new HttpError(400, `unknown field ${JSON.stringify(field)}`);
+	const { target, unread } = body;
+	if (typeof unread !== "boolean") throw new HttpError(400, '"unread" must be a boolean');
+	const { key, conversation } = await resolveTarget(bot, rooms, target);
+	if (unread) {
+		const newest = (await conversation.entries({ order: "descending" }, 1, undefined, ctx))
+			.items[0];
+		bot.notifications.seen.markUnread(key, (newest?.id as number | undefined) ?? 0);
+	} else {
+		bot.notifications.seen.clearUnread(key);
+	}
+	return {
+		status: 200,
+		json: { target: key, markedUnread: bot.notifications.seen.isMarkedUnread(key) },
+	};
 }

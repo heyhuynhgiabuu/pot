@@ -196,7 +196,7 @@ import {
 import { withRoutineDetails } from "./routine-entries.ts";
 import { searchApi } from "./search-api.ts";
 import { createSecureAccessApi } from "./secure-access-api.ts";
-import { seenApi } from "./seen-api.ts";
+import { seenApi, unreadApi } from "./seen-api.ts";
 import { shareApi } from "./share-api.ts";
 import {
 	deleteShareApi,
@@ -1286,6 +1286,13 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			pattern: /^\/api\/seen$/,
 			body: true,
 			handler: ({ body }) => seenApi(bot, rooms, body),
+		},
+		{
+			// Cross-device "Mark as unread" override (does not roll back seen_markers or re-trigger pushes/Desk).
+			method: "POST",
+			pattern: /^\/api\/unread$/,
+			body: true,
+			handler: ({ body }) => unreadApi(bot, rooms, body),
 		},
 		{ method: "GET", pattern: /^\/api\/push\/key$/, handler: () => pushKeyApi(bot) },
 		{

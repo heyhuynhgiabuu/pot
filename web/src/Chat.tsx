@@ -43,9 +43,7 @@ import {
 } from "./lightbox-state.ts";
 import { NavToggle } from "./NavToggle.tsx";
 import type { Loaded } from "./Panels.tsx";
-import { ShareCard } from "./ShareCard.tsx";
 import { ShareMenu } from "./ShareMenu.tsx";
-import { SpendLimitCard, WeeklyLimitCard } from "./SpendLimitCard.tsx";
 import type { AttachmentDto, QueuedMessageDto } from "./state.ts";
 import type { ReplyTarget } from "./Timeline.tsx";
 import { TurnView } from "./Timeline.tsx";
@@ -66,6 +64,15 @@ const [RoutineMissed, resetRoutineMissed] = lazyScreen(() =>
 );
 const [RoutineSuggestionCard, resetRoutineSuggestionCard] = lazyScreen(() =>
 	import("./RoutineSuggestionCard.tsx").then((mod) => mod.RoutineSuggestionCard),
+);
+const [SpendLimitCard, resetSpendLimitCard] = lazyScreen(() =>
+	import("./SpendLimitCard.tsx").then((mod) => mod.SpendLimitCard),
+);
+const [WeeklyLimitCard, resetWeeklyLimitCard] = lazyScreen(() =>
+	import("./SpendLimitCard.tsx").then((mod) => mod.WeeklyLimitCard),
+);
+const [ShareCard, resetShareCard] = lazyScreen(() =>
+	import("./ShareCard.tsx").then((mod) => mod.ShareCard),
 );
 
 type QueuedBoundaryProps = {
@@ -503,7 +510,14 @@ export function Chat(props: {
 	const [draggingFiles, setDraggingFiles] = useState(false);
 	const [jobCardTick, setJobCardTick] = useState(0);
 	const [failedJobEntries, setFailedJobEntries] = useState<ReadonlySet<number>>(() => new Set());
-	const [retryGens, setRetryGens] = useState({ job: 0, suggestion: 0, missed: 0 });
+	const [retryGens, setRetryGens] = useState({
+		job: 0,
+		suggestion: 0,
+		missed: 0,
+		spendLimit: 0,
+		weeklyLimit: 0,
+		share: 0,
+	});
 	const bumpJobCardTick = useCallback(() => setJobCardTick((n) => n + 1), []);
 	const markJobCardFailed = useCallback((entry: number) => {
 		setFailedJobEntries((prev) => {
@@ -530,6 +544,18 @@ export function Chat(props: {
 	);
 	const onMissedRetry = useCallback(
 		() => setRetryGens((g) => ({ ...g, missed: g.missed + 1 })),
+		[],
+	);
+	const onSpendLimitRetry = useCallback(
+		() => setRetryGens((g) => ({ ...g, spendLimit: g.spendLimit + 1 })),
+		[],
+	);
+	const onWeeklyLimitRetry = useCallback(
+		() => setRetryGens((g) => ({ ...g, weeklyLimit: g.weeklyLimit + 1 })),
+		[],
+	);
+	const onShareCardRetry = useCallback(
+		() => setRetryGens((g) => ({ ...g, share: g.share + 1 })),
 		[],
 	);
 	const dragDepth = useRef(0);
@@ -995,15 +1021,34 @@ export function Chat(props: {
 									</Suspense>
 								</TimelineCardBoundary>
 							) : item.type === "spend-limit" ? (
-								<SpendLimitCard key={item.key} limitUsd={item.limitUsd} resetsOn={item.resetsOn} />
-							) : item.type === "weekly-limit" ? (
-								<WeeklyLimitCard
+								<TimelineCardBoundary
 									key={item.key}
-									bot={item.bot}
-									botName={item.botName}
-									limitUsd={item.limitUsd}
-									resetsOn={item.resetsOn}
-								/>
+									resetKey={slug}
+									retryGen={retryGens.spendLimit}
+									onReset={resetSpendLimitCard}
+									onRetry={onSpendLimitRetry}
+								>
+									<Suspense fallback={null}>
+										<SpendLimitCard limitUsd={item.limitUsd} resetsOn={item.resetsOn} />
+									</Suspense>
+								</TimelineCardBoundary>
+							) : item.type === "weekly-limit" ? (
+								<TimelineCardBoundary
+									key={item.key}
+									resetKey={slug}
+									retryGen={retryGens.weeklyLimit}
+									onReset={resetWeeklyLimitCard}
+									onRetry={onWeeklyLimitRetry}
+								>
+									<Suspense fallback={null}>
+										<WeeklyLimitCard
+											bot={item.bot}
+											botName={item.botName}
+											limitUsd={item.limitUsd}
+											resetsOn={item.resetsOn}
+										/>
+									</Suspense>
+								</TimelineCardBoundary>
 							) : item.type === "approval" ? (
 								<ApprovalCard
 									key={item.key}
@@ -1050,21 +1095,30 @@ export function Chat(props: {
 									onToggle={() => toggleSteps(item)}
 									onEditHosts={onOpenSites}
 									shareCard={(callId) => (
-										<ShareCard
+										<TimelineCardBoundary
 											key={callId}
-											slug={slug}
-											callId={callId}
-											refreshKey={shareKey}
-											bot={{
-												name: botName,
-												avatar: storedAvatar(bot.avatar) ?? avatars.get(slug),
-											}}
-											host={{
-												onNotice: (message) => setShareNotice({ message }),
-												onUnauthorized,
-												onChanged: () => setShareKey((count) => count + 1),
-											}}
-										/>
+											resetKey={slug}
+											retryGen={retryGens.share}
+											onReset={resetShareCard}
+											onRetry={onShareCardRetry}
+										>
+											<Suspense fallback={null}>
+												<ShareCard
+													slug={slug}
+													callId={callId}
+													refreshKey={shareKey}
+													bot={{
+														name: botName,
+														avatar: storedAvatar(bot.avatar) ?? avatars.get(slug),
+													}}
+													host={{
+														onNotice: (message) => setShareNotice({ message }),
+														onUnauthorized,
+														onChanged: () => setShareKey((count) => count + 1),
+													}}
+												/>
+											</Suspense>
+										</TimelineCardBoundary>
 									)}
 									question={{
 										// The first user message after this answer answers its card for good.

@@ -1,5 +1,13 @@
 // Polled bot list state, active bot selection, import payload handoff, and avatar/move merges.
-import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type Dispatch,
+	type SetStateAction,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { api, type BotInfo, UnauthorizedError } from "./api.ts";
 import { displayName } from "./avatar.ts";
 import { createAvatarChanges } from "./avatar-changes.ts";
@@ -8,6 +16,8 @@ import { browserImportStorage, type ImportStorage, peekImport } from "./import-l
 
 export interface BotListState {
 	bots: BotInfo[] | undefined;
+	botsPollId: number;
+	latestBotsPollId: () => number;
 	setBots: Dispatch<SetStateAction<BotInfo[] | undefined>>;
 	selected: string | undefined;
 	setSelected: Dispatch<SetStateAction<string | undefined>>;
@@ -30,6 +40,10 @@ export function useBotList(options: {
 }): BotListState {
 	const { signedOut, expired, onProblem, onAnnounce } = options;
 	const [bots, setBots] = useState<BotInfo[] | undefined>();
+	const [botsPollId, setBotsPollId] = useState(0);
+	const pollSeq = useRef(0);
+	const appliedPoll = useRef(0);
+	const latestBotsPollId = useCallback(() => pollSeq.current, []);
 	const [selected, setSelected] = useState<string | undefined>();
 	const [now, setNow] = useState(() => Date.now());
 	const [error, setError] = useState<string | undefined>();
@@ -89,15 +103,18 @@ export function useBotList(options: {
 		let live = true;
 		const refresh = async (): Promise<void> => {
 			if (document.hidden) return;
+			const pollId = ++pollSeq.current;
 			try {
 				// A bot whose avatar is being saved (or was, while this request ran) keeps the avatar on screen.
 				const since = avatarChanges.clock();
 				const epoch = botMoves.epoch();
 				const fetched = await api.bots();
 				// A move that settled while this request ran makes it stale (the next poll is fresh); one still in flight keeps its order.
-				if (!live || epoch !== botMoves.epoch()) return;
+				if (!live || epoch !== botMoves.epoch() || pollId < appliedPoll.current) return;
+				appliedPoll.current = pollId;
 				const list = avatarChanges.merge(botMoves.keep(fetched), since);
 				setBots(list);
+				setBotsPollId(pollId);
 				setNow(Date.now());
 				setError(undefined);
 				// The list answering IS the session (D5, slice S5): a payload the import page left in this tab opens the
@@ -134,6 +151,8 @@ export function useBotList(options: {
 
 	return {
 		bots,
+		botsPollId,
+		latestBotsPollId,
 		setBots,
 		selected,
 		setSelected,

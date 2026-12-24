@@ -157,6 +157,9 @@ export async function resolveBot(
  *   - `busy`: a run is active.
  *   - `failed`: the newest run ended without an answer (not a Stop, not a reset) and no run is active now.
  *   - `lastActivityAt`: epoch ms of the newest user/ask/assistant message (the bot's creation time when it has none).
+ *   - `lastActivityEntryId`: entry id corresponding to `lastActivityAt` (`0` when none).
+ *   - `seenEntryId`: server-persisted seen marker (`null` when never opened on any device yet).
+ *   - `markedUnread`: present (`true`) only when explicitly marked unread across devices.
  *   - `pinned` / `pinnedAt` (epoch ms, null when not pinned) and `hidden`: the user's sidebar choices (M2.6).
  *   - `notify`: the bot's notification switch (M7b1), present (true) only when the user turned it on, so the list keeps its shape.
  *   - `position`: its index in the sidebar's effective order (`effectiveOrder`: the stored manual order, then the rest by pins
@@ -193,6 +196,9 @@ export async function botDto(bot: BotHarness, record: BotRecord, order?: readonl
 		busy: activity.busy,
 		failed: activity.failed,
 		lastActivityAt: activity.lastActivityAt,
+		lastActivityEntryId: activity.lastActivityEntryId,
+		seenEntryId: bot.notifications.seen.get(record.slug) ?? null,
+		...(bot.notifications.seen.isMarkedUnread(record.slug) ? { markedUnread: true as const } : {}),
 		preview: activity.preview,
 		hosts,
 		hostsSource: source,

@@ -538,3 +538,185 @@ test("deleting a bot forgets its seen marker, so a bot made later with the slug 
 		assert.equal(h.bot.notifications.seen.get("scout"), undefined);
 	});
 });
+
+test("POST /api/unread validates, syncs bot/room seen state across devices and restarts, and leaves Desk/seen_markers monotonic", async () => {
+	const dataDir = tempDir();
+	try {
+		let firstEntry = 0;
+		let secondEntry = 0;
+		await withServer(
+			async (h) => {
+				await h.post("/api/bots", { slug: "scout", name: "Scout", role: "You watch." });
+				const botRow = async (slug = "scout") =>
+					(await h.get("/api/bots")).json.bots.find((b: { slug: string }) => b.slug === slug) as {
+						slug: string;
+						lastActivityEntryId: number;
+						seenEntryId: number | null;
+						markedUnread?: boolean;
+					};
+
+				for (const bad of [
+					{},
+					{ target: "scout" },
+					{ target: "scout", unread: "yes" },
+					{ target: "scout", unread: 1 },
+					{ target: "scout", unread: true, extra: true },
+					{ target: "x".repeat(200), unread: true },
+				])
+					assert.equal((await h.post("/api/unread", bad)).status, 400, JSON.stringify(bad));
+				assert.equal((await h.post("/api/unread", { target: "nobody", unread: true })).status, 404);
+				assert.equal(
+					(await h.post("/api/unread", { target: "room:r1", unread: true })).status,
+					503,
+				);
+				assert.equal(
+					(
+						await h.request("POST", "/api/unread", {
+							cookie: false,
+							body: { target: "scout", unread: true },
+						})
+					).status,
+					401,
+				);
+				assert.equal(
+					(
+						await h.request("POST", "/api/unread", {
+							proper: false,
+							body: { target: "scout", unread: true },
+						})
+					).status >= 400,
+					true,
+				);
+
+				// Empty never-opened bot: mark unread, clear via unread:false, and delete cleans override.
+				assert.equal((await botRow()).lastActivityEntryId, 0);
+				assert.equal((await botRow()).seenEntryId, null);
+				assert.equal((await botRow()).markedUnread, undefined);
+				assert.deepEqual((await h.post("/api/unread", { target: "scout", unread: true })).json, {
+					target: "scout",
+					markedUnread: true,
+				});
+				assert.equal((await botRow()).markedUnread, true);
+				assert.deepEqual((await h.post("/api/unread", { target: "scout", unread: false })).json, {
+					target: "scout",
+					markedUnread: false,
+				});
+				assert.equal((await botRow()).markedUnread, undefined);
+
+				await h.post("/api/bots", { slug: "temp", name: "Temp", role: "Temp." });
+				assert.equal((await h.post("/api/unread", { target: "temp", unread: true })).status, 200);
+				assert.equal((await h.request("DELETE", "/api/bots/temp", { body: {} })).status, 200);
+				await h.post("/api/bots", { slug: "temp", name: "Temp", role: "Temp." });
+				assert.equal((await botRow("temp")).markedUnread, undefined);
+
+				// Device A reads first reply; Device B reads second reply; Device A marks unread (monotonic seen_markers).
+				await h.post("/api/bots/scout/messages", { text: "one", requestId: "u1" });
+				await until(async () => (await h.get("/api/bots/scout/messages")).json.busy === false);
+				firstEntry = await newestId(h, "scout");
+				assert.equal((await botRow()).lastActivityEntryId, firstEntry);
+				assert.equal((await botRow()).seenEntryId, null);
+				await h.post("/api/seen", { target: "scout", entryId: firstEntry });
+				assert.equal((await botRow()).seenEntryId, firstEntry);
+
+				await h.post("/api/bots/scout/messages", { text: "two", requestId: "u2" });
+				await until(async () => (await h.get("/api/bots/scout/messages")).json.busy === false);
+				secondEntry = await newestId(h, "scout");
+				assert.ok(secondEntry > firstEntry);
+				assert.equal((await botRow()).lastActivityEntryId, secondEntry);
+				await h.post("/api/seen", { target: "scout", entryId: secondEntry });
+				assert.equal((await botRow()).seenEntryId, secondEntry);
+
+				const deskBefore = (await h.get("/api/desk")).json;
+				assert.equal((await h.post("/api/unread", { target: "scout", unread: true })).status, 200);
+				assert.equal((await botRow()).markedUnread, true);
+				assert.equal((await botRow()).seenEntryId, secondEntry, "seen_markers stays monotonic");
+				assert.deepEqual((await h.get("/api/desk")).json, deskBefore);
+			},
+			{ dataDir },
+		);
+
+		// Restart over the same SQLite file: markedUnread and seenEntryId survive.
+		await withServer(
+			async (h) => {
+				const botRow = async () =>
+					(await h.get("/api/bots")).json.bots.find(
+						(b: { slug: string }) => b.slug === "scout",
+					) as {
+						seenEntryId: number | null;
+						markedUnread?: boolean;
+					};
+				assert.equal((await botRow()).markedUnread, true);
+				assert.equal((await botRow()).seenEntryId, secondEntry);
+				// Older entry does not clear override; matching entry clears it.
+				await h.post("/api/seen", { target: "scout", entryId: firstEntry });
+				assert.equal((await botRow()).markedUnread, true);
+				await h.post("/api/seen", { target: "scout", entryId: secondEntry });
+				assert.equal((await botRow()).markedUnread, undefined);
+				assert.equal((await botRow()).seenEntryId, secondEntry);
+			},
+			{ dataDir },
+		);
+	} finally {
+		rmSync(dataDir, { recursive: true, force: true });
+	}
+});
+
+test("GET /api/rooms exposes seenEntryId/lastActivityEntryId/markedUnread and POST /api/unread supports rooms", async () => {
+	const dataDir = tempDir();
+	const bot = await openRoomsBot(dataDir);
+	const web = await startWebServer({
+		bot,
+		rooms: bot.rooms,
+		auth: new Auth(loadOwnerKey(bot.stateDir), new SessionStore(bot.stateDir)),
+		host: "127.0.0.1",
+		port: 0,
+		heartbeatMs: 60_000,
+		log: () => {},
+	});
+	try {
+		const cookie = await signIn(web);
+		const call = (method: string, p: string, body?: unknown) =>
+			httpRequest(
+				`${web.url}${p}`,
+				method,
+				{ Cookie: cookie, Origin: web.url, "Content-Type": "application/json" },
+				method === "GET" ? undefined : JSON.stringify(body ?? {}),
+			);
+		await createBot(bot.harness, { slug: "scout", role: "Scout.", dataDir });
+		await createBot(bot.harness, { slug: "kairos", role: "Kairos.", dataDir });
+		const room = (await call("POST", "/api/rooms", { members: ["scout", "kairos"] })).json.room;
+		assert.equal(room.lastActivityEntryId, 0);
+		assert.equal(room.seenEntryId, null);
+		assert.equal(room.markedUnread, undefined);
+
+		await call("POST", `/api/rooms/${room.id}/messages`, {
+			text: "@scout hi",
+			requestId: "ru-1",
+		});
+		await until(
+			async () => (await call("GET", `/api/rooms/${room.id}/messages`)).json.busy === false,
+		);
+		const entries = (await call("GET", `/api/rooms/${room.id}/messages`)).json.entries as {
+			id: number;
+		}[];
+		const lastId = entries[entries.length - 1]?.id as number;
+		const listed = async () => (await call("GET", "/api/rooms")).json.rooms[0];
+		assert.equal((await listed()).lastActivityEntryId, lastId);
+		assert.equal((await listed()).seenEntryId, null);
+
+		await call("POST", "/api/seen", { target: `room:${room.id}`, entryId: lastId });
+		assert.equal((await listed()).seenEntryId, lastId);
+		assert.equal(
+			(await call("POST", "/api/unread", { target: `room:${room.id}`, unread: true })).status,
+			200,
+		);
+		assert.equal((await listed()).markedUnread, true);
+		assert.equal((await listed()).seenEntryId, lastId);
+		await call("POST", "/api/seen", { target: `room:${room.id}`, entryId: lastId });
+		assert.equal((await listed()).markedUnread, undefined);
+	} finally {
+		await web.close().catch(() => {});
+		await bot.close().catch(() => {});
+		rmSync(dataDir, { recursive: true, force: true });
+	}
+});

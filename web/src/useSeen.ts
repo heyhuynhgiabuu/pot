@@ -1,7 +1,13 @@
 // Report the open chat as seen while the page is visible (M7b1): POST /api/seen with the newest loaded entry id.
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api.ts";
-import { type SeenReport, type SeenState, seenToReport, settleSeenReport } from "./seen-report.ts";
+import {
+	type SeenReport,
+	type SeenState,
+	seenToReport,
+	settleSeenReport,
+	shouldClearEmptyUnread,
+} from "./seen-report.ts";
 import { dismissNotifications } from "./sw-bridge.ts";
 
 function pageVisible(): boolean {
@@ -20,15 +26,21 @@ function pageFocused(): boolean {
 export function useSeen(
 	target: string | undefined,
 	newest: number,
-	onAcknowledged?: () => void,
+	onAcknowledged?: (target: string, entryId: number) => void,
+	emptyUnread?: { loaded: boolean; markedUnread: boolean; onCleared?: (target: string) => void },
 ): void {
 	const [visible, setVisible] = useState(pageVisible);
 	const [focused, setFocused] = useState(pageFocused);
 	const focusedRef = useRef(focused);
 	focusedRef.current = focused;
 	const reported = useRef<SeenReport>({ target, id: 0 });
+	const clearedTarget = useRef<string | undefined>(undefined);
 	const acknowledged = useRef(onAcknowledged);
 	acknowledged.current = onAcknowledged;
+	const emptyRef = useRef(emptyUnread);
+	emptyRef.current = emptyUnread;
+	const loaded = emptyUnread?.loaded ?? false;
+	const markedUnread = emptyUnread?.markedUnread ?? false;
 	useEffect(() => {
 		const sync = (): void => {
 			setVisible(pageVisible());
@@ -73,7 +85,7 @@ export function useSeen(
 			reported.current = next.reported;
 			if (next.acknowledge) {
 				dismissNotifications(target);
-				acknowledged.current?.();
+				acknowledged.current?.(target, id);
 			}
 		};
 		api.seen(target, id).then(
@@ -81,4 +93,27 @@ export function useSeen(
 			() => settle(false),
 		);
 	}, [target, newest, visible, focused]);
+	useEffect(() => {
+		if (clearedTarget.current !== target || !markedUnread) clearedTarget.current = undefined;
+		if (
+			!shouldClearEmptyUnread({
+				target,
+				loaded,
+				newest,
+				markedUnread,
+				visible,
+				focused,
+				cleared: clearedTarget.current === target,
+			}) ||
+			target === undefined
+		)
+			return;
+		clearedTarget.current = target;
+		api.setUnread(target, false).then(
+			() => emptyRef.current?.onCleared?.(target),
+			() => {
+				if (clearedTarget.current === target) clearedTarget.current = undefined;
+			},
+		);
+	}, [target, loaded, newest, markedUnread, visible, focused]);
 }

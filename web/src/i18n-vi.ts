@@ -269,6 +269,7 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Couldn't pin {name}.": "Không ghim được {name}.",
 	"Couldn't unpin {name}.": "Không bỏ ghim được {name}.",
 	"Couldn't hide {name}.": "Không ẩn được {name}.",
+	"Couldn't mark {name} as unread.": "Không đánh dấu chưa đọc được {name}.",
 	"Couldn't show {name}.": "Không hiện lại được {name}.",
 	"Search (⌘K)": "Tìm kiếm (⌘K)",
 	"More bots": "Trợ lý khác",

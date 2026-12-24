@@ -9,6 +9,7 @@ import type { BotInfo } from "../../web/src/api.ts";
 import { infoPaneShortcut } from "../../web/src/info-pane.ts";
 import { paletteBots, paletteShortcut } from "../../web/src/palette.ts";
 import { railShortcut } from "../../web/src/rail.ts";
+import { shouldClearEmptyUnread } from "../../web/src/seen-report.ts";
 import { settingsShortcut } from "../../web/src/settings.ts";
 import {
 	browserPaneShortcut,
@@ -21,6 +22,7 @@ import {
 } from "../../web/src/shortcuts.ts";
 import { isUnread, markSeen, menuItems, type Seen } from "../../web/src/sidebar.ts";
 import { canMarkUnread, markUnread } from "../../web/src/unread.ts";
+import { applySeenOverlay, EMPTY_OPTIMISTIC, pruneOptimistic } from "../../web/src/useSeenSync.ts";
 
 const BOT: BotInfo = {
 	slug: "x",
@@ -240,6 +242,78 @@ test("Mark as unread: the sidebar's indicator shows, and opening the chat clears
 			false,
 		),
 		true,
+	);
+});
+
+test("shouldClearEmptyUnread requires loaded, empty, markedUnread, visible, focused, and not yet cleared", () => {
+	const base = {
+		target: "scout",
+		loaded: true,
+		newest: 0,
+		markedUnread: true,
+		visible: true,
+		focused: true,
+		cleared: false,
+	};
+	assert.equal(shouldClearEmptyUnread(base), true);
+	assert.equal(shouldClearEmptyUnread({ ...base, loaded: false }), false);
+	assert.equal(shouldClearEmptyUnread({ ...base, newest: 3 }), false);
+	assert.equal(shouldClearEmptyUnread({ ...base, markedUnread: false }), false);
+	assert.equal(shouldClearEmptyUnread({ ...base, visible: false }), false);
+	assert.equal(shouldClearEmptyUnread({ ...base, focused: false }), false);
+	assert.equal(shouldClearEmptyUnread({ ...base, cleared: true }), false);
+	assert.equal(shouldClearEmptyUnread({ ...base, target: undefined }), false);
+});
+
+test("applySeenOverlay and pruneOptimistic guard optimistic unread against stale in-flight polls", () => {
+	const list = [bot({ slug: "ada", lastActivityAt: 1000, seenEntryId: 5 })];
+	assert.equal(
+		applySeenOverlay(list, (b) => b.slug, EMPTY_OPTIMISTIC),
+		list,
+	);
+
+	const pending = {
+		ada: { seen: 6, unread: true, pending: true, afterPollId: 10, opId: 1 },
+	};
+	const overlaid = applySeenOverlay(list, (b) => b.slug, pending);
+	assert.equal(overlaid?.[0]?.seenEntryId, 6);
+	assert.equal(overlaid?.[0]?.markedUnread, true);
+	assert.equal(
+		pruneOptimistic(pending, "bot", [{ key: "ada", seenEntryId: 5 }], 11),
+		pending,
+		"pending entry survives newer poll until POST settles",
+	);
+
+	const settled = {
+		ada: { seen: 6, unread: true, pending: false, afterPollId: 10, opId: 1 },
+	};
+	assert.equal(
+		pruneOptimistic(settled, "bot", [{ key: "ada", seenEntryId: 5 }], 10),
+		settled,
+		"poll started before settle cannot clobber optimistic unread",
+	);
+	const unreadPrunedKeepSeen = pruneOptimistic(
+		settled,
+		"bot",
+		[{ key: "ada", seenEntryId: 5 }],
+		11,
+	);
+	assert.deepEqual(
+		{ ...unreadPrunedKeepSeen.ada },
+		{ seen: 6 },
+		"seen survives when unread is pruned independently",
+	);
+	const afterNewPoll = pruneOptimistic(settled, "bot", [{ key: "ada", seenEntryId: 6 }], 11);
+	assert.equal(afterNewPoll.ada, undefined, "server caught up and newer poll clears entry");
+
+	const afterDelete = pruneOptimistic(pending, "bot", [], 10);
+	assert.equal(afterDelete.ada, undefined, "deleted bot drops all optimistic entries");
+
+	const ctor = [bot({ slug: "constructor", lastActivityAt: 1000, seenEntryId: 2 })];
+	assert.equal(
+		applySeenOverlay(ctor, (b) => b.slug, {}),
+		ctor,
+		"prototype keys on plain records must not affect overlay",
 	);
 });
 

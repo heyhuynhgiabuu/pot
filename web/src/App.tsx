@@ -265,7 +265,8 @@ export function Workspace(props: {
 	onEntryLoadFailed?: () => void;
 	onEntryTooFar?: () => void;
 	onEntrySettled?: (nonce: number) => void;
-	onSeenAcknowledged?: () => void;
+	onSeenAcknowledged?: (target: string, entryId: number) => void;
+	onUnreadCleared?: (target: string) => void;
 	/** The Needs you inbox's jump to an approval card (issue 29): `conversation:id` of the card to scroll to and focus. */
 	openCard?: { conversation: number; id: string; nonce: number };
 	onOpenEntry: (id: number) => void;
@@ -316,7 +317,11 @@ export function Workspace(props: {
 		if (item.type === "job" && item.jobId) jobCards.set(item.jobId, item.entry);
 	const busy = handle.chat.live.busy;
 	const loaded = handle.chat.loaded;
-	useSeen(bot.slug, handle.chat.cursor, props.onSeenAcknowledged);
+	useSeen(bot.slug, handle.chat.cursor, props.onSeenAcknowledged, {
+		loaded,
+		markedUnread: bot.markedUnread === true,
+		onCleared: props.onUnreadCleared,
+	});
 	useEffect(() => {
 		if (loaded) onBusy(bot.slug, busy);
 	}, [bot.slug, busy, loaded, onBusy]);
@@ -643,6 +648,8 @@ function RoomWorkspace(props: {
 	onHiddenDone?: () => void;
 	onHiddenError?: () => void;
 	onClearHiddenStatus?: () => void;
+	onSeenAcknowledged?: (target: string, entryId: number) => void;
+	onUnreadCleared?: (target: string) => void;
 }) {
 	const {
 		room,
@@ -656,8 +663,12 @@ function RoomWorkspace(props: {
 		onInfo,
 	} = props;
 	const handle = useRoom(room.id, onUnauthorized, onActivity);
-	useSeen(roomSeenTarget(room.id), handle.log.cursor);
 	const roomLoaded = handle.log.loaded;
+	useSeen(roomSeenTarget(room.id), handle.log.cursor, props.onSeenAcknowledged, {
+		loaded: roomLoaded,
+		markedUnread: room.markedUnread === true,
+		onCleared: props.onUnreadCleared,
+	});
 	const roomCursor = handle.log.cursor;
 	const roomEntries = handle.log.entries;
 	const roomLastUserId = roomEntries.findLast((entry) => entry.kind === "user")?.id;
@@ -897,6 +908,8 @@ export function App() {
 
 	const {
 		bots,
+		botsPollId,
+		latestBotsPollId,
 		setBots,
 		selected,
 		setSelected,
@@ -1042,6 +1055,8 @@ export function App() {
 
 	const {
 		rooms,
+		roomsPollId,
+		latestRoomsPollId,
 		setRooms,
 		openRoom,
 		setOpenRoom,
@@ -1062,12 +1077,24 @@ export function App() {
 		if (roomsMayHaveNewCards(previous, rooms)) onApprovalsChanged();
 	}, [rooms, onApprovalsChanged]);
 
-	const { seen, markBotUnread } = useSeenSync({
+	const {
+		seen,
+		bots: syncedBots,
+		rooms: syncedRooms,
+		markBotUnread,
+		acknowledgeSeen,
+	} = useSeenSync({
 		bots,
+		botsPollId,
+		latestBotsPollId,
 		selected,
 		rooms,
+		roomsPollId,
+		latestRoomsPollId,
 		openRoom,
 		page: place.page,
+		onProblem: setNotice,
+		onUnauthorized: expired,
 	});
 
 	const [browserOpen, setBrowserOpen] = useState(false);
@@ -1285,10 +1312,10 @@ export function App() {
 				? Boolean(liveBusy[bot.slug])
 				: bot.busy
 			: bot.busy;
-	const current = bots?.find((bot) => bot.slug === selected);
+	const current = syncedBots?.find((bot) => bot.slug === selected);
 	digitKeys.current.order = shortcutBots(bots ?? [], busyOf, waiting);
 	const currentRoom =
-		openRoom === undefined ? undefined : rooms?.find((room) => room.id === openRoom);
+		openRoom === undefined ? undefined : syncedRooms?.find((room) => room.id === openRoom);
 	// The bot whose chat is ON SCREEN (slice 5b's "the bot that was open"): the sidebar's and Settings' Connect apps open
 	// with its per-tool switches. It is not simply `current`: a group chat, the New group chat form or the inbox replaces the
 	// chat while `selected` is kept for the way back, and the previous bot's switches must not show over them.
@@ -1431,9 +1458,9 @@ export function App() {
 								running={activeJobs.data}
 								onOpenRunning={(task) => openInboxJob(task.bot, task.entry)}
 								onRunningChanged={activeJobs.reload}
-								bots={bots}
+								bots={syncedBots}
 								selected={openRoom === undefined && place.page !== "inbox" ? selected : undefined}
-								rooms={rooms}
+								rooms={syncedRooms}
 								selectedRoom={openRoom}
 								onSelectRoom={showRoom}
 								onRoomMembers={(id) => {
@@ -1595,6 +1622,8 @@ export function App() {
 										onHiddenDone={markHiddenDone}
 										onHiddenError={markHiddenError}
 										onClearHiddenStatus={clearHiddenStatus}
+										onSeenAcknowledged={acknowledgeSeen}
+										onUnreadCleared={acknowledgeSeen}
 									/>
 								) : current ? (
 									<Workspace
@@ -1606,7 +1635,11 @@ export function App() {
 										onEntryLoadFailed={notifyEntryLoadFailed}
 										onEntryTooFar={notifyEntryTooFar}
 										onEntrySettled={settleEntry}
-										onSeenAcknowledged={desk.reload}
+										onSeenAcknowledged={(target, id) => {
+											acknowledgeSeen(target, id);
+											desk.reload();
+										}}
+										onUnreadCleared={acknowledgeSeen}
 										openCard={
 											openCard?.slug === current.slug && openCard.room === undefined
 												? openCard

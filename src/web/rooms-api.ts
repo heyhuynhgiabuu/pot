@@ -70,9 +70,10 @@ export async function resolveRoom(
 }
 
 /**
- * One room in the list: `{ id, title, members: [{slug,name}], readOnly, busy, lastActivityAt, preview, createdAt }`.
- * `title` is the user's title, else the member names joined. `busy` = a chain is running or waiting. `lastActivityAt` and
- * `preview` come from the newest `ACTIVITY_WINDOW` log entries (a bounded read); a bot's preview starts with its name.
+ * One room in the list: `{ id, title, members: [{slug,name}], readOnly, busy, lastActivityAt, lastActivityEntryId,
+ * seenEntryId, markedUnread?, preview, createdAt }`. `title` is the user's title, else the member names joined.
+ * `busy` = a chain is running or waiting. `lastActivityAt` / `lastActivityEntryId` and `preview` come from the newest
+ * `ACTIVITY_WINDOW` log entries (a bounded read); a bot's preview starts with its name.
  */
 async function roomDto(
 	bot: BotHarness,
@@ -86,6 +87,7 @@ async function roomDto(
 		? (await conversation.entries({ order: "descending" }, ACTIVITY_WINDOW, undefined, ctx)).items
 		: [];
 	let lastActivityAt = room.createdAt;
+	let lastActivityEntryId = 0;
 	let preview = "";
 	let seen = false;
 	// `recent` is newest first, so the first entry that carries a time is the newest. A card raised counts (its
@@ -94,6 +96,7 @@ async function roomDto(
 		const at = roomEntryAt(entry, names);
 		if (!seen && at !== undefined) {
 			lastActivityAt = at;
+			lastActivityEntryId = entry.id as number;
 			seen = true;
 		}
 	}
@@ -102,6 +105,7 @@ async function roomDto(
 			preview = previewText(dto.kind === "bot" ? `${dto.from.name}: ${dto.text}` : dto.text);
 		if (preview !== "") break;
 	}
+	const target = roomTarget(room.id);
 	return {
 		id: room.id,
 		title: roomTitle(
@@ -112,6 +116,9 @@ async function roomDto(
 		readOnly: isReadOnly(room),
 		busy: await rooms.busy(room),
 		lastActivityAt,
+		lastActivityEntryId,
+		seenEntryId: bot.notifications.seen.get(target) ?? null,
+		...(bot.notifications.seen.isMarkedUnread(target) ? { markedUnread: true as const } : {}),
 		preview,
 		createdAt: room.createdAt,
 	};
