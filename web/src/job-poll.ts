@@ -39,7 +39,11 @@ export type JobPollMode<T> =
 	| { kind: "jobs"; active: (data: T | undefined) => boolean }
 	| { kind: "receipt"; active: boolean }
 	| { kind: "every"; ms: number }
-	| { kind: "dynamic"; ms: (data: T | undefined) => number; retryMs: number };
+	| {
+			kind: "dynamic";
+			ms: (data: T | undefined, polling: boolean) => number | undefined;
+			retryMs: number;
+	  };
 
 type JobWatch<T> = {
 	read: () => Promise<T>;
@@ -59,10 +63,27 @@ export function watchJobs<T>(watch: JobWatch<T>, mode: JobPollMode<T>) {
 	let snapshot: JobSnapshot<T> = { loading: true };
 	let previous = "";
 	let receiptActive = mode.kind === "receipt" ? mode.active : undefined;
+	let polling = true;
 
 	const clearTimer = () => {
 		stopTimer?.();
 		stopTimer = undefined;
+	};
+	const nextDelay = (): number | undefined => {
+		if (receiptActive === false) return undefined;
+		if (mode.kind === "dynamic") {
+			return snapshot.error === undefined ? mode.ms(snapshot.data, polling) : mode.retryMs;
+		}
+		const idle = mode.kind === "jobs" && !mode.active(snapshot.data);
+		const delay = mode.kind === "every" ? mode.ms : idle ? IDLE_MS : ACTIVE_MS;
+		if (!polling && snapshot.error === undefined) return undefined;
+		return delay;
+	};
+	const schedule = () => {
+		clearTimer();
+		if (stopped || inFlight || !watch.visible()) return;
+		const delay = nextDelay();
+		if (delay !== undefined) stopTimer = watch.after(reload, delay);
 	};
 	const publish = (next: JobSnapshot<T>) => {
 		const serialized = JSON.stringify(next);
@@ -103,22 +124,14 @@ export function watchJobs<T>(watch: JobWatch<T>, mode: JobPollMode<T>) {
 			inFlight = false;
 			if (!stopped && watch.visible()) {
 				if (pending) reload();
-				else if (receiptActive !== false) {
-					const idle = mode.kind === "jobs" && !mode.active(snapshot.data);
-					let delay = idle ? IDLE_MS : ACTIVE_MS;
-					if (mode.kind === "every") delay = mode.ms;
-					if (mode.kind === "dynamic") {
-						delay = snapshot.error === undefined ? mode.ms(snapshot.data) : mode.retryMs;
-					}
-					stopTimer = watch.after(reload, delay);
-				}
+				else schedule();
 			}
 		}
 	};
 	const reload = () => void load();
 	const unlisten = watch.onVisibility(() => {
 		if (!watch.visible()) clearTimer();
-		else if (pending || receiptActive !== false) reload();
+		else if (pending || (polling && receiptActive !== false)) reload();
 	});
 	reload();
 	return {
@@ -128,6 +141,11 @@ export function watchJobs<T>(watch: JobWatch<T>, mode: JobPollMode<T>) {
 			if (receiptActive === undefined || receiptActive === active) return;
 			receiptActive = active;
 			reload();
+		},
+		setPolling(enabled: boolean) {
+			if (polling === enabled) return;
+			polling = enabled;
+			if (!snapshot.loading) schedule();
 		},
 	};
 }

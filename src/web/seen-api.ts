@@ -33,6 +33,7 @@ export async function seenApi(
 	bot: BotHarness,
 	rooms: Rooms | undefined,
 	body: Record<string, unknown>,
+	onUnreadCleared?: (target: string) => void,
 ): Promise<ApiResult> {
 	for (const field of Object.keys(body))
 		if (field !== "target" && field !== "entryId")
@@ -44,7 +45,12 @@ export async function seenApi(
 	const newest = (await conversation.entries({ order: "descending" }, 1, undefined, ctx)).items[0];
 	if (!newest || entryId > (newest.id as number))
 		throw new HttpError(400, '"entryId" is newer than anything in this chat');
-	bot.notifications.seen.advance(key, entryId);
+	// `seen.subscribe` only fires when `seen_markers` advances; emit separately if only an unread override cleared.
+	const wasUnread = bot.notifications.seen.isMarkedUnread(key);
+	const moved = bot.notifications.seen.advance(key, entryId);
+	if (!moved && wasUnread && !bot.notifications.seen.isMarkedUnread(key)) {
+		onUnreadCleared?.(key);
+	}
 	return { status: 200, json: { target: key, entryId: bot.notifications.seen.get(key) } };
 }
 
@@ -53,6 +59,7 @@ export async function unreadApi(
 	bot: BotHarness,
 	rooms: Rooms | undefined,
 	body: Record<string, unknown>,
+	onUnreadChanged?: (target: string) => void,
 ): Promise<ApiResult> {
 	for (const field of Object.keys(body))
 		if (field !== "target" && field !== "unread")
@@ -60,6 +67,7 @@ export async function unreadApi(
 	const { target, unread } = body;
 	if (typeof unread !== "boolean") throw new HttpError(400, '"unread" must be a boolean');
 	const { key, conversation } = await resolveTarget(bot, rooms, target);
+	const wasUnread = bot.notifications.seen.isMarkedUnread(key);
 	if (unread) {
 		const newest = (await conversation.entries({ order: "descending" }, 1, undefined, ctx))
 			.items[0];
@@ -67,8 +75,10 @@ export async function unreadApi(
 	} else {
 		bot.notifications.seen.clearUnread(key);
 	}
+	const nowUnread = bot.notifications.seen.isMarkedUnread(key);
+	if (wasUnread !== nowUnread) onUnreadChanged?.(key);
 	return {
 		status: 200,
-		json: { target: key, markedUnread: bot.notifications.seen.isMarkedUnread(key) },
+		json: { target: key, markedUnread: nowUnread },
 	};
 }

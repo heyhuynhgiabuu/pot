@@ -310,3 +310,30 @@ test("Desk polling reloads on 30 s cadence and when active-job count falls", asy
 	assert.match(polling, /\{\s*kind:\s*"every",\s*ms:\s*APPROVALS_POLL_MS\s*\}/);
 	assert.match(polling, /if \(activeJobsFell\(previous, activeJobsData\)\) desk\.reload\(\);/);
 });
+
+test("setPolling(false) suppresses steady-state timers while preserving error retryMs", async () => {
+	const r = rig({ kind: "every", ms: APPROVALS_POLL_MS }, true);
+	await r.answer([1]);
+	assert.equal(r.delay(), 30_000);
+	r.setPolling(false);
+	assert.equal(r.delay(), undefined, "steady-state timer cancelled when sync stream is live");
+
+	// Triggering a manual reload that fails must still schedule retryMs.
+	r.reload();
+	await r.fail(new Error("offline"));
+	assert.equal(r.delay(), 30_000, "retry timer stays active after fetch failure");
+
+	// Re-enabling polling schedules fallback timer again after recovery.
+	r.reload();
+	await r.answer([2]);
+	assert.equal(r.delay(), undefined);
+
+	// Wake from hidden with polling disabled does not issue a duplicate reload (sync onReset owns wake).
+	const beforeWake = r.requests.length;
+	r.show(false);
+	r.show(true);
+	assert.equal(r.requests.length, beforeWake);
+
+	r.setPolling(true);
+	assert.equal(r.delay(), 30_000);
+});

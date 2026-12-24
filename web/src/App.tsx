@@ -64,6 +64,7 @@ import { useRoomList } from "./useRoomList.ts";
 import { useSeen } from "./useSeen.ts";
 import { useSeenSync } from "./useSeenSync.ts";
 import { useSidebarLayout } from "./useSidebarLayout.ts";
+import { type SyncBus, useSyncStream } from "./useSyncStream.ts";
 import { useVisualViewport } from "./useVisualViewport.ts";
 import { useWide } from "./useWide.ts";
 
@@ -298,9 +299,10 @@ export function Workspace(props: {
 	onHiddenDone?: () => void;
 	onHiddenError?: () => void;
 	onClearHiddenStatus?: () => void;
+	sync?: SyncBus;
 }) {
-	const { bot, onOpenSites, onOpenNav, onBusy, onUnauthorized, infoOpen, onInfo } = props;
-	const jobs = useJobs(bot.slug, onUnauthorized);
+	const { bot, onOpenSites, onOpenNav, onBusy, onUnauthorized, infoOpen, onInfo, sync } = props;
+	const jobs = useJobs(bot.slug, onUnauthorized, sync);
 	const jobsChanged = () => {
 		jobs.reload();
 		props.onJobCountChanged();
@@ -395,9 +397,20 @@ export function Workspace(props: {
 		sawHandoffAt.current = null;
 	}
 
+	const browserPollRef = useRef<() => void>(() => {});
+	const syncLive = sync?.live === true;
+	const syncSubscribe = sync?.subscribe;
+
 	useEffect(() => {
 		let cancelled = false;
+		let inFlight = false;
+		let rerun = false;
 		const poll = async () => {
+			if (inFlight) {
+				rerun = true;
+				return;
+			}
+			inFlight = true;
 			try {
 				const res = await fetch(`/api/bots/${encodeURIComponent(bot.slug)}/browser`, {
 					credentials: "same-origin",
@@ -420,27 +433,31 @@ export function Workspace(props: {
 				}
 			} catch {
 				// Ignore transient network errors while polling browser status.
+			} finally {
+				inFlight = false;
+				if (!cancelled && rerun) {
+					rerun = false;
+					void poll();
+				}
 			}
 		};
+		browserPollRef.current = () => void poll();
 		void poll();
-		if (!busy && !browserStatus?.active && !browserStatus?.handoff)
-			return () => {
-				cancelled = true;
-			};
-		const timer = setInterval(() => void poll(), 4000);
 		return () => {
 			cancelled = true;
-			clearInterval(timer);
 		};
-	}, [
-		bot.slug,
-		busy,
-		browserStatus?.active,
-		browserStatus?.handoff,
-		onInfo,
-		onUnauthorized,
-		setBrowserOpen,
-	]);
+	}, [bot.slug, onInfo, onUnauthorized, setBrowserOpen]);
+
+	useEffect(() => {
+		if (!syncSubscribe) return;
+		return syncSubscribe("browser", () => browserPollRef.current());
+	}, [syncSubscribe]);
+
+	useEffect(() => {
+		if (syncLive || (!busy && !browserStatus?.active && !browserStatus?.handoff)) return;
+		const timer = setInterval(() => browserPollRef.current(), 4000);
+		return () => clearInterval(timer);
+	}, [syncLive, busy, browserStatus?.active, browserStatus?.handoff]);
 
 	useEffect(() => {
 		if (infoOpen && browserOpen) setBrowserOpen(false);
@@ -896,8 +913,9 @@ export function App() {
 	const [sitesAsk, setSitesAsk] = useState(0);
 	const { shell, width, rail, narrow, compact, changeRail, changeWidth } = useSidebarLayout();
 	const expired = useCallback(() => setSignedOut((previous) => previous ?? "expired"), []);
+	const sync = useSyncStream(signedOut, expired);
 	const { connectedApps, onConnectedChange } = useConnectedApps(signedOut, expired);
-	const activeJobs = useJobCount(!signedOut, expired);
+	const activeJobs = useJobCount(!signedOut, expired, sync);
 	const { infoOpen, changeInfo } = useInfoPane();
 	const wide = useWide();
 
@@ -926,6 +944,7 @@ export function App() {
 		expired,
 		onProblem: setNotice,
 		onAnnounce: setMoved,
+		sync,
 	});
 
 	const {
@@ -942,6 +961,7 @@ export function App() {
 		expired,
 		activeJobsData: activeCount(activeJobs.data),
 		page: place.page,
+		sync,
 	});
 	const notifyEntryNotFound = useCallback(() => {
 		setWarnNotice(DESK_NOT_FOUND_MESSAGE);
@@ -1066,7 +1086,7 @@ export function App() {
 		refreshRooms,
 		afterRoomUpdated,
 		afterRoomDeleted,
-	} = useRoomList(signedOut, expired);
+	} = useRoomList(signedOut, expired, sync);
 
 	// The room list is polled for every group chat, open or not; the room stream reaches only the open one, and a turn
 	// that raised a card may end without a message ("pass").
@@ -1630,6 +1650,7 @@ export function App() {
 										key={current.slug}
 										bot={current}
 										bots={bots}
+										sync={sync}
 										openEntry={openEntry?.slug === current.slug ? openEntry : undefined}
 										onEntryNotFound={notifyEntryNotFound}
 										onEntryLoadFailed={notifyEntryLoadFailed}

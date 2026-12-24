@@ -325,6 +325,8 @@ export type Connectors = {
 	catalog(server: string, account?: string): Promise<readonly ConnectorToolInfo[]>;
 	/** What bot `slug`'s connectors can do right now: `needs-credential` when the vault has no secret for its account. */
 	status(slug: string): readonly ConnectorStatus[];
+	/** Subscribe to connector status changes for any bot; returns an unsubscribe function. */
+	subscribeStatus(listener: (slug: string) => void): () => void;
 	/**
 	 * The vault holds a new (or no) secret for `server`'s `account`: rebuild every bot's connector that uses it. A new secret
 	 * needs no restart (each request reads the vault), but a missing one left the server without a client at all, so the
@@ -918,6 +920,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 	 * must replace the old status rather than leave a stale "ready" beside the new "needs-credential".
 	 */
 	const statuses = new Map<string, ConnectorStatus>();
+	const statusListeners = new Set<(slug: string) => void>();
 	const retryDelaysMs = (options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS).slice(
 		0,
 		MAX_RETRY_ATTEMPTS,
@@ -1092,6 +1095,16 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 	/** The status key of one bot's connector: the bot and the server (one entry each, see `statuses`). */
 	const statusKey = (slug: string, server: string) => `${slug}@${server}`;
 
+	const notifyStatus = (slug: string): void => {
+		for (const listener of [...statusListeners]) {
+			try {
+				listener(slug);
+			} catch {
+				// Ignore subscriber errors.
+			}
+		}
+	};
+
 	/** Remember what a build ended as, so `status()` can answer without connecting anything. */
 	function remember(
 		slug: string,
@@ -1101,13 +1114,25 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 		detail?: string,
 		activationUrl?: string,
 	): void {
-		statuses.set(statusKey(slug, server), {
+		const key = statusKey(slug, server);
+		const prev = statuses.get(key);
+		const next: ConnectorStatus = {
 			server,
 			account,
 			state,
 			...(detail === undefined ? {} : { detail }),
 			...(activationUrl === undefined ? {} : { activationUrl }),
-		});
+		};
+		statuses.set(key, next);
+		if (
+			!prev ||
+			prev.account !== next.account ||
+			prev.state !== next.state ||
+			prev.detail !== next.detail ||
+			prev.activationUrl !== next.activationUrl
+		) {
+			notifyStatus(slug);
+		}
 	}
 
 	/**
@@ -1526,7 +1551,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				const state = await stillAssigned();
 				if (state === "removed") {
 					await dropExtension(connectorExtensionName(connector.server, slug));
-					statuses.delete(sKey);
+					if (statuses.delete(sKey)) notifyStatus(slug);
 					return;
 				}
 				if (state !== "ok") return;
@@ -1541,7 +1566,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				const assigned = await stillAssigned();
 				if (assigned === "removed") {
 					await dropExtension(connectorExtensionName(connector.server, slug));
-					statuses.delete(sKey);
+					if (statuses.delete(sKey)) notifyStatus(slug);
 					return;
 				}
 				if (assigned !== "ok") return;
@@ -2110,7 +2135,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			await dropExtension(connectorExtensionName(server, slug));
 			// The status goes with the extension (review MINOR): a connector the owner removed must not keep reporting
 			// "needs credential" in a settings screen that reads statuses by bot.
-			statuses.delete(statusKey(slug, server));
+			if (statuses.delete(statusKey(slug, server))) notifyStatus(slug);
 		},
 		async reloadAppPacks() {
 			return exclusive(async () => {
@@ -2163,6 +2188,12 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 		status(slug) {
 			return statusOf(slug);
 		},
+		subscribeStatus(listener) {
+			statusListeners.add(listener);
+			return () => {
+				statusListeners.delete(listener);
+			};
+		},
 		async refresh(server, account) {
 			// A credential change (a secret stored, rotated or removed): every bot's connector on that (server, account) is
 			// rebuilt from scratch — its extension dropped, its client closed, then built again. A NEW secret alone would
@@ -2206,7 +2237,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 					if (!current || !named) {
 						cancelRetry(slug, connector.server);
 						await dropExtension(connectorExtensionName(connector.server, slug));
-						statuses.delete(statusKey(slug, connector.server));
+						if (statuses.delete(statusKey(slug, connector.server))) notifyStatus(slug);
 						return;
 					}
 					await dropExtension(connectorExtensionName(connector.server, slug));
@@ -2288,6 +2319,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			dropped.clear();
 			invalidated.clear();
 			statuses.clear();
+			statusListeners.clear();
 			// Close in-flight handshakes first so background restores unblock immediately before draining.
 			for (const client of inFlight) await client.close().catch(() => {});
 			for (const connection of clients) await connection.client.close().catch(() => {});
@@ -2395,7 +2427,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				const named = (current?.connectors ?? []).find((candidate) => candidate.server === server);
 				if (!current || !named) {
 					await dropExtension(connectorExtensionName(server, slug));
-					statuses.delete(key);
+					if (statuses.delete(key)) notifyStatus(slug);
 					return;
 				}
 				await installOrReport(slug, named, { retryAttempt: attempt + 1, generation: gen, epoch });

@@ -1309,6 +1309,7 @@ export const VI_MESSAGES: Record<string, string> = {
 		"Các trợ lý đang xử lý — tin nhắn của bạn sẽ đến lượt ngay",
 	"Message to the group": "Tin nhắn gửi nhóm",
 	Share: "Chia sẻ",
+	Image: "Hình ảnh",
 	"Share this bot": "Chia sẻ trợ lý này",
 	"Create a copy": "Tạo bản sao",
 	"Share a template link": "Chia sẻ liên kết mẫu",

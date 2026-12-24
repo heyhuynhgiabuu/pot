@@ -601,8 +601,12 @@ test("Share is in a bot's chat header and in neither a group chat nor the New gr
 	// And in the source: RoomChat and NewRoom never mount it, Chat always does.
 	assert.doesNotMatch(source("RoomChat.tsx"), /ShareMenu|share-menu/);
 	assert.doesNotMatch(source("NewRoom.tsx"), /ShareMenu|share-menu/);
-	assert.match(source("Chat.tsx"), /import \{ ShareMenu \} from "\.\/ShareMenu\.tsx"/);
-	assert.match(source("Chat.tsx"), /<ShareMenu\s+slug=\{slug\}/);
+	assert.match(source("Chat.tsx"), /import \{ ShareTrigger \} from "\.\/ShareTrigger\.tsx"/);
+	assert.match(source("Chat.tsx"), /<ShareTrigger\s+slug=\{slug\}/);
+	assert.match(
+		source("ShareTrigger.tsx"),
+		/import\("\.\/ShareMenu\.tsx"\)\.then\(\(m\) => m\.ShareMenu\)/,
+	);
 });
 
 // ───────────────────────────── the menu's own rules ─────────────────────────────

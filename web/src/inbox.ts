@@ -322,6 +322,8 @@ export function snoozeOptions(now: number, timeZone?: string): SnoozeOption[] {
 	];
 }
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 /** The inbox poll's next delay (issue 31 Minor): the usual cadence, or sooner when a snooze is about to end — the row
  * must come back when its time does, not up to one poll late. */
 export function snoozeWakeDelay(
@@ -335,6 +337,28 @@ export function snoozeWakeDelay(
 	}
 	if (next === Number.POSITIVE_INFINITY) return pollMs;
 	return Math.min(pollMs, Math.max(1_000, next - now + 250));
+}
+
+/** Next one-shot wake delay for snooze and approval expiries (`undefined` = no timer needed while sync stream is live). */
+export function inboxWakeDelay(
+	data: NeedsYouList | undefined,
+	now: number,
+	maxPollMs?: number,
+): number | undefined {
+	let next = Number.POSITIVE_INFINITY;
+	const consider = (at: number | null | undefined): void => {
+		if (typeof at === "number" && Number.isFinite(at) && at > 0) next = Math.min(next, at);
+	};
+	for (const entry of data?.snoozed ?? []) {
+		consider(entry.until);
+		if (entry.item.kind === "approval") consider(entry.item.approval.expiresAt);
+	}
+	for (const item of data?.items ?? []) {
+		if (item.kind === "approval") consider(item.approval.expiresAt);
+	}
+	if (next === Number.POSITIVE_INFINITY) return maxPollMs;
+	const delay = Math.min(MAX_TIMEOUT_MS, Math.max(1_000, next - now + 250));
+	return maxPollMs === undefined ? delay : Math.min(maxPollMs, delay);
 }
 
 /** When a snoozed item comes back, in plain words for its row. `null` is a snooze with no end, saved while the menu still had
