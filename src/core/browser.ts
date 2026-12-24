@@ -96,6 +96,8 @@ export type Browser = {
 	setControl(botKey: string, enabled: boolean): Promise<BrowserStatusView>;
 	/** Subscribe to status changes (open/close, navigation, control toggle, handoff). */
 	subscribeStatus(botKey: string, listener: () => void): () => void;
+	/** Subscribe to coarse status transitions across any bot (excludes frameSeq/viewport noise). */
+	subscribeAnyStatus(listener: (botKey: string) => void): () => void;
 	/** Subscribe to live screencast frames; starts CDP screencast on first subscriber. */
 	subscribeFrames(botKey: string, listener: (frame: BrowserFrameEvent) => void): () => void;
 	/** Latest in-memory JPEG frame for `botKey` (optionally matching `seq`). */
@@ -266,19 +268,41 @@ export function createBrowser(options: BrowserOptions): Browser {
 		});
 	const lastSnapshots = new Map<string, { gen: number; refs: ReadonlyMap<string, AxRefEntry> }>();
 	const statusListeners = new Map<string, Set<() => void>>();
+	const anyStatusListeners = new Set<(botKey: string) => void>();
+	const lastStatusKeys = new Map<string, string>();
+	const statusCheckGen = new Map<string, number>();
 	const handoffWaiters = new Map<string, (decision: "continue" | "cancel") => void>();
 	const activeHandoffs = new Map<string, BrowserHandoffRecord>();
 
 	const emitStatus = (botKey: string): void => {
 		const listeners = statusListeners.get(botKey);
-		if (!listeners) return;
-		for (const listener of listeners) {
-			try {
-				listener();
-			} catch {
-				// Ignore subscriber errors.
+		if (listeners) {
+			for (const listener of listeners) {
+				try {
+					listener();
+				} catch {
+					// Ignore subscriber errors.
+				}
 			}
 		}
+		if (anyStatusListeners.size === 0) return;
+		const gen = (statusCheckGen.get(botKey) ?? 0) + 1;
+		statusCheckGen.set(botKey, gen);
+		void getStatus(botKey)
+			.then((st) => {
+				if (statusCheckGen.get(botKey) !== gen) return;
+				const key = `${st.active ? 1 : 0}|${st.url}|${st.control ? 1 : 0}|${st.fillingLogin ? 1 : 0}|${st.handoff?.at ?? ""}`;
+				if (lastStatusKeys.get(botKey) === key) return;
+				lastStatusKeys.set(botKey, key);
+				for (const listener of [...anyStatusListeners]) {
+					try {
+						listener(botKey);
+					} catch {
+						// Ignore subscriber errors.
+					}
+				}
+			})
+			.catch(() => {});
 	};
 
 	const readHandoff = async (botKey: string): Promise<BrowserHandoffRecord | null> => {
@@ -1390,6 +1414,12 @@ export function createBrowser(options: BrowserOptions): Browser {
 				if (set && set.size === 0) statusListeners.delete(botKey);
 			};
 		},
+		subscribeAnyStatus(listener) {
+			anyStatusListeners.add(listener);
+			return () => {
+				anyStatusListeners.delete(listener);
+			};
+		},
 		subscribeFrames(botKey, listener) {
 			return engine.subscribeFrames(botKey, listener);
 		},
@@ -1475,6 +1505,9 @@ export function createBrowser(options: BrowserOptions): Browser {
 			}
 			activeHandoffs.clear();
 			statusListeners.clear();
+			anyStatusListeners.clear();
+			lastStatusKeys.clear();
+			statusCheckGen.clear();
 			await engine.close();
 		},
 	};

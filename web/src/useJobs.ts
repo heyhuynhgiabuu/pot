@@ -1,27 +1,39 @@
 // Jobs S5: refresh visible job data without resetting the UI on background reads.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunReceipt } from "../../src/core/run-receipt.ts";
+import type { SyncTopic } from "../../src/shared/sync.ts";
 import { api, type JobInfo, type RunningNow } from "./api.ts";
 import { activeJob, type JobPollMode, type JobSnapshot, watchJobs } from "./job-poll.ts";
 import type { Loaded } from "./Panels.tsx";
+import type { SyncBus } from "./useSyncStream.ts";
 
 /** Refresh the bot's jobs promptly while work is active and more slowly while idle. */
-export function useJobs(slug: string, onUnauthorized: () => void): Loaded<JobInfo[]> {
+export function useJobs(
+	slug: string,
+	onUnauthorized: () => void,
+	sync?: SyncBus,
+): Loaded<JobInfo[]> {
 	return useJobResource(
 		slug,
 		() => api.jobs(slug),
 		{ kind: "jobs", active: (jobs) => jobs?.some((job) => activeJob(job.status)) ?? false },
 		onUnauthorized,
+		sync ? { bus: sync, topic: "jobs" } : undefined,
 	);
 }
 
 /** The global count and the running list also poll during idle time to discover activity in unopened chats. */
-export function useJobCount(active: boolean, onUnauthorized: () => void): Loaded<RunningNow> {
+export function useJobCount(
+	active: boolean,
+	onUnauthorized: () => void,
+	sync?: SyncBus,
+): Loaded<RunningNow> {
 	return useJobResource(
 		active ? "count" : undefined,
 		api.runningNow,
 		{ kind: "jobs", active: (now) => Boolean(now?.active) },
 		onUnauthorized,
+		sync ? { bus: sync, topic: "jobs" } : undefined,
 	);
 }
 
@@ -46,6 +58,7 @@ export function useJobResource<T>(
 	read: () => Promise<T>,
 	mode: JobPollMode<T>,
 	onUnauthorized: () => void,
+	sync?: { bus: SyncBus; topic: SyncTopic },
 ): Loaded<T> {
 	const [state, setState] = useState<{ key: string; snapshot: JobSnapshot<T> }>();
 	const inputs = useRef({ read, mode, onUnauthorized });
@@ -53,6 +66,11 @@ export function useJobResource<T>(
 	const poll = useRef<ReturnType<typeof watchJobs<T>>>(undefined);
 	const reload = useCallback(() => poll.current?.reload(), []);
 	const receiptActive = mode.kind === "receipt" ? mode.active : undefined;
+	const syncLive = sync?.bus.live === true;
+	const syncLiveRef = useRef(syncLive);
+	syncLiveRef.current = syncLive;
+	const syncSubscribe = sync?.bus.subscribe;
+	const syncTopic = sync?.topic;
 
 	useEffect(() => {
 		if (key === undefined) {
@@ -76,12 +94,22 @@ export function useJobResource<T>(
 			},
 			inputs.current.mode,
 		);
+		watcher.setPolling(!syncLiveRef.current);
 		poll.current = watcher;
 		return () => {
 			watcher.stop();
 			poll.current = undefined;
 		};
 	}, [key]);
+
+	useEffect(() => {
+		poll.current?.setPolling(!syncLive);
+	}, [syncLive]);
+
+	useEffect(() => {
+		if (key === undefined || !syncSubscribe || !syncTopic) return;
+		return syncSubscribe(syncTopic, reload);
+	}, [key, syncSubscribe, syncTopic, reload]);
 
 	useEffect(() => {
 		if (receiptActive !== undefined) poll.current?.setReceiptActive(receiptActive);

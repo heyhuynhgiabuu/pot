@@ -240,6 +240,7 @@ import {
 	signOutApi,
 	startLoginApi,
 } from "./subscriptions-api.ts";
+import { createSyncHub, serveSyncStream } from "./sync-stream.ts";
 import { importTemplateApi } from "./template-api.ts";
 import { setTraceConfigApi, traceConfigApi, traceDetailApi, tracesApi } from "./trace-api.ts";
 import { uploadApi } from "./uploads-api.ts";
@@ -300,6 +301,8 @@ export type WebServerOptions = {
 	heartbeatMs?: number;
 	/** Cap of concurrent SSE streams; default 64. */
 	maxStreams?: number;
+	/** Coalescing window (ms) for `/api/sync/stream` invalidations; default 150. */
+	syncDebounceMs?: number;
 	/** Stream window size (default 50..500 entries); only tests shrink it. */
 	streamWindow?: StreamWindow;
 	/** Where the built UI lives (default `dist/ui`, from `npm run build:ui`); tests may point elsewhere. */
@@ -464,6 +467,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		log,
 	});
 	const offRevokeAll = auth.onRevokeAll(() => passkeys.clearChallenges());
+	const syncHub = createSyncHub({ bot, debounceMs: options.syncDebounceMs });
 
 	/** The exact names we answer to (no wildcard); the Tailscale name is asked for, never stored, so it follows the last read
 	 * (`has` is false in every held state but `on`). */
@@ -1281,18 +1285,36 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			handler: ({ body }) => setPrimaryApi(bot, body),
 		},
 		{
+			// Ephemeral control-plane invalidations (Continuity Stage 2): emits { bootId, seq, topics } only, never payloads.
+			method: "GET",
+			pattern: /^\/api\/sync\/stream$/,
+			handler: async ({ req, res, url }) => {
+				if (registry.full) throw new HttpError(503, "too many open streams");
+				serveSyncStream({
+					req,
+					res,
+					url,
+					hub: syncHub,
+					registry,
+					heartbeatMs,
+					signedIn: () => auth.verifySession(cookieValue(req.headers.cookie, SESSION_COOKIE)),
+				});
+				return undefined;
+			},
+		},
+		{
 			// The owner has seen a chat up to an entry (M7b1): the server's unread marker, for every device.
 			method: "POST",
 			pattern: /^\/api\/seen$/,
 			body: true,
-			handler: ({ body }) => seenApi(bot, rooms, body),
+			handler: ({ body }) => seenApi(bot, rooms, body, (target) => syncHub.emitUnread(target)),
 		},
 		{
 			// Cross-device "Mark as unread" override (does not roll back seen_markers or re-trigger pushes/Desk).
 			method: "POST",
 			pattern: /^\/api\/unread$/,
 			body: true,
-			handler: ({ body }) => unreadApi(bot, rooms, body),
+			handler: ({ body }) => unreadApi(bot, rooms, body, (target) => syncHub.emitUnread(target)),
 		},
 		{ method: "GET", pattern: /^\/api\/push\/key$/, handler: () => pushKeyApi(bot) },
 		{
@@ -1907,6 +1929,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 
 		const skipSessionRefresh =
 			pathname === "/api/sessions/revoke-all" ||
+			pathname === "/api/sync/stream" ||
 			(method === "DELETE" && /^\/api\/sessions\/[0-9a-f]{64}$/.test(pathname)) ||
 			/^\/api\/(?:bots\/[^/]+\/(?:stream|browser\/stream|jobs\/[^/]+\/stream)|rooms\/[^/]+\/stream)$/.test(
 				pathname,
@@ -1989,6 +2012,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		close: () => {
 			closing ??= (async () => {
 				offRevokeAll();
+				syncHub.close();
 				passkeys.clearChallenges();
 				const closed = new Promise<void>((resolve) => server.close(() => resolve()));
 				for (const bridge of activeLiveVoice) bridge.close("shutdown");

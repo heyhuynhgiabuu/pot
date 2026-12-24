@@ -10,6 +10,7 @@ import {
 } from "react";
 import { api, UnauthorizedError } from "./api.ts";
 import type { RoomInfo } from "./rooms.ts";
+import type { SyncBus } from "./useSyncStream.ts";
 
 export interface RoomListState {
 	rooms: RoomInfo[] | undefined;
@@ -26,10 +27,11 @@ export interface RoomListState {
 	afterRoomDeleted: (id: string) => void;
 }
 
-/** Poll group chats every 4s while visible, preserving recently created/updated rooms and clearing deleted ones. */
+/** Sync group chats via `/api/sync/stream` (with 4s polling fallback when offline), preserving fresh local edits. */
 export function useRoomList(
 	signedOut: "expired" | "logout" | undefined,
 	expired: () => void,
+	sync?: SyncBus,
 ): RoomListState {
 	/** G1: the group chats (polled with the bots), the open one (instead of a bot's chat) and the dialogs about them. */
 	const [rooms, setRooms] = useState<RoomInfo[] | undefined>();
@@ -42,13 +44,23 @@ export function useRoomList(
 	const freshRooms = useRef(new Map<string, { room: RoomInfo; at: number }>());
 	const refreshRooms = useRef<() => void>(() => {});
 
-	// The group chats, polled every 4s like the bots (that is where "who is working" comes from). A group chat just made
-	// or updated here may be missing or stale in a poll that started before it: keep the newer local snapshot for a moment.
+	const syncLive = sync?.live === true;
+	const syncSubscribe = sync?.subscribe;
+
+	// The group chats refresh on `/api/sync/stream` invalidations (or every 4s while offline). A group chat just made
+	// or updated here may be missing or stale in a fetch that started before it: keep the newer local snapshot for a moment.
 	useEffect(() => {
 		if (signedOut) return;
 		let live = true;
+		let inFlight = false;
+		let rerun = false;
 		const refresh = async (): Promise<void> => {
 			if (document.hidden) return;
+			if (inFlight) {
+				rerun = true;
+				return;
+			}
+			inFlight = true;
 			const pollId = ++pollSeq.current;
 			const started = Date.now();
 			try {
@@ -76,21 +88,39 @@ export function useRoomList(
 			} catch (cause) {
 				if (!live) return;
 				if (cause instanceof UnauthorizedError) expired();
+			} finally {
+				inFlight = false;
+				if (live && rerun) {
+					rerun = false;
+					void refresh();
+				}
 			}
-		};
-		const onVisible = (): void => {
-			if (!document.hidden) void refresh();
 		};
 		refreshRooms.current = () => void refresh();
 		void refresh();
+		return () => {
+			live = false;
+		};
+	}, [signedOut, expired]);
+
+	useEffect(() => {
+		if (signedOut || !syncSubscribe) return;
+		return syncSubscribe("rooms", () => refreshRooms.current());
+	}, [signedOut, syncSubscribe]);
+
+	useEffect(() => {
+		if (signedOut || syncLive) return;
+		const refresh = () => refreshRooms.current();
+		const onVisible = (): void => {
+			if (!document.hidden) void refresh();
+		};
 		const timer = setInterval(() => void refresh(), 4000);
 		document.addEventListener("visibilitychange", onVisible);
 		return () => {
-			live = false;
 			clearInterval(timer);
 			document.removeEventListener("visibilitychange", onVisible);
 		};
-	}, [signedOut, expired]);
+	}, [signedOut, syncLive]);
 
 	const afterRoomUpdated = useCallback((updated: RoomInfo): void => {
 		freshRooms.current.set(updated.id, { room: updated, at: Date.now() });

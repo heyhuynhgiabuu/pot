@@ -13,6 +13,7 @@ import { displayName } from "./avatar.ts";
 import { createAvatarChanges } from "./avatar-changes.ts";
 import { type BotMoves, createBotMoves } from "./bot-moves.ts";
 import { browserImportStorage, type ImportStorage, peekImport } from "./import-link.ts";
+import type { SyncBus } from "./useSyncStream.ts";
 
 export interface BotListState {
 	bots: BotInfo[] | undefined;
@@ -31,14 +32,15 @@ export interface BotListState {
 	botMoves: BotMoves;
 }
 
-/** Poll the bot list every 4s while visible, keeping selected bot, avatars, moves, and import handoff in sync. */
+/** Sync the bot list via `/api/sync/stream` (with 4s polling fallback when offline), keeping avatars, moves, and import handoff intact. */
 export function useBotList(options: {
 	signedOut: "expired" | "logout" | undefined;
 	expired: () => void;
 	onProblem: (message: string) => void;
 	onAnnounce: (text: string) => void;
+	sync?: SyncBus;
 }): BotListState {
-	const { signedOut, expired, onProblem, onAnnounce } = options;
+	const { signedOut, expired, onProblem, onAnnounce, sync } = options;
 	const [bots, setBots] = useState<BotInfo[] | undefined>();
 	const [botsPollId, setBotsPollId] = useState(0);
 	const pollSeq = useRef(0);
@@ -98,11 +100,22 @@ export function useBotList(options: {
 		[avatarChanges, expired],
 	);
 
+	const refreshRef = useRef<() => void>(() => {});
+	const syncLive = sync?.live === true;
+	const syncSubscribe = sync?.subscribe;
+
 	useEffect(() => {
 		if (signedOut) return;
 		let live = true;
+		let inFlight = false;
+		let rerun = false;
 		const refresh = async (): Promise<void> => {
 			if (document.hidden) return;
+			if (inFlight) {
+				rerun = true;
+				return;
+			}
+			inFlight = true;
 			const pollId = ++pollSeq.current;
 			try {
 				// A bot whose avatar is being saved (or was, while this request ran) keeps the avatar on screen.
@@ -134,20 +147,40 @@ export function useBotList(options: {
 				if (!live) return;
 				if (cause instanceof UnauthorizedError) expired();
 				else setError(cause instanceof Error ? cause.message : String(cause));
+			} finally {
+				inFlight = false;
+				if (live && rerun) {
+					rerun = false;
+					void refresh();
+				}
 			}
 		};
-		const onVisible = (): void => {
-			if (!document.hidden) void refresh();
-		};
+		refreshRef.current = () => void refresh();
 		void refresh();
-		const timer = setInterval(() => void refresh(), 4000);
-		document.addEventListener("visibilitychange", onVisible);
+		const nowTimer = setInterval(() => setNow(Date.now()), 60_000);
 		return () => {
 			live = false;
+			clearInterval(nowTimer);
+		};
+	}, [signedOut, expired, avatarChanges, botMoves, importStorage]);
+
+	useEffect(() => {
+		if (signedOut || !syncSubscribe) return;
+		return syncSubscribe("bots", () => refreshRef.current());
+	}, [signedOut, syncSubscribe]);
+
+	useEffect(() => {
+		if (signedOut || syncLive) return;
+		const onVisible = (): void => {
+			if (!document.hidden) refreshRef.current();
+		};
+		const timer = setInterval(() => refreshRef.current(), 4000);
+		document.addEventListener("visibilitychange", onVisible);
+		return () => {
 			clearInterval(timer);
 			document.removeEventListener("visibilitychange", onVisible);
 		};
-	}, [signedOut, expired, avatarChanges, botMoves, importStorage]);
+	}, [signedOut, syncLive]);
 
 	return {
 		bots,

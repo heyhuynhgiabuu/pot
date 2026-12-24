@@ -16,12 +16,13 @@ import {
 	UnauthorizedError,
 } from "./api.ts";
 import { APPROVALS_POLL_MS, waitingBots } from "./approvals.ts";
-import { liveInboxKeys, snoozeWakeDelay } from "./inbox.ts";
+import { inboxWakeDelay, liveInboxKeys } from "./inbox.ts";
 import { activeJobsFell } from "./job-poll.ts";
 import type { Loaded } from "./Panels.tsx";
 import type { Place } from "./settings.ts";
 import { type InboxDecisions, useInboxDecisions } from "./useInboxDecisions.ts";
 import { useJobResource } from "./useJobs.ts";
+import type { SyncBus } from "./useSyncStream.ts";
 
 export interface InboxPollingState {
 	ownerZone: string | undefined;
@@ -40,8 +41,9 @@ export function useInboxPolling(options: {
 	expired: () => void;
 	activeJobsData: number | undefined;
 	page: Place["page"];
+	sync?: SyncBus;
 }): InboxPollingState {
-	const { signedOut, expired, activeJobsData, page } = options;
+	const { signedOut, expired, activeJobsData, page, sync } = options;
 
 	// The "Needs you" inbox (issue 29): ONE read of every pending ask of every bot — approval cards and needs-you jobs.
 	// The chat asks again through `onApprovalsChanged` (SSE approval/job events of the open bot), a change of the global
@@ -71,10 +73,12 @@ export function useInboxPolling(options: {
 		api.needsYou,
 		{
 			kind: "dynamic",
-			ms: (data) => snoozeWakeDelay(data?.snoozed ?? [], Date.now(), APPROVALS_POLL_MS),
+			ms: (data, polling) =>
+				inboxWakeDelay(data, Date.now(), polling ? APPROVALS_POLL_MS : undefined),
 			retryMs: APPROVALS_POLL_MS,
 		},
 		expired,
+		sync ? { bus: sync, topic: "inbox" } : undefined,
 	);
 
 	const desk = useJobResource<DeskList>(
@@ -82,6 +86,7 @@ export function useInboxPolling(options: {
 		api.desk,
 		{ kind: "every", ms: APPROVALS_POLL_MS },
 		expired,
+		sync ? { bus: sync, topic: "desk" } : undefined,
 	);
 
 	// Every undecided card, snoozed ones included: the chat's strips and jump targets must still find them. The

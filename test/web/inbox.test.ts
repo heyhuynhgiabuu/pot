@@ -11,6 +11,7 @@ import {
 	canDecide,
 	createUndoQueue,
 	decisionWords,
+	inboxWakeDelay,
 	itemKey,
 	itemMeta,
 	itemPlain,
@@ -376,4 +377,59 @@ test("snoozeWakeDelay: the poll comes back at the earliest snooze end, capped by
 		"until-unsnoozed never wakes",
 	);
 	assert.equal(snoozeWakeDelay([], now, 30_000), 30_000);
+});
+
+test("inboxWakeDelay: tracks snooze and positive approval expiresAt, ignores 0/null, clamps >24.8d, and returns undefined when idle", () => {
+	const now = 1_000_000;
+	const makeApproval = (expiresAt: number | null) => ({
+		kind: "approval" as const,
+		at: now,
+		approval: {
+			id: "a1",
+			bot: "pi",
+			conversation: 1,
+			origin: "chat" as const,
+			kind: "web" as const,
+			method: "GET",
+			host: "example.test",
+			pathPreview: "/",
+			status: "pending" as const,
+			decidedBy: "",
+			decidedAt: null,
+			createdAt: now,
+			expiresAt,
+		},
+	});
+	assert.equal(inboxWakeDelay(undefined, now), undefined);
+	assert.equal(inboxWakeDelay({ items: [], snoozed: [], resolved: [] }, now), undefined);
+	assert.equal(inboxWakeDelay({ items: [], snoozed: [], resolved: [] }, now, 30_000), 30_000);
+	assert.equal(
+		inboxWakeDelay(
+			{ items: [makeApproval(null), makeApproval(0)], snoozed: [], resolved: [] },
+			now,
+		),
+		undefined,
+		"null and zero expiresAt never schedule timers",
+	);
+	assert.equal(
+		inboxWakeDelay({ items: [makeApproval(now + 12_000)], snoozed: [], resolved: [] }, now),
+		12_250,
+	);
+	assert.equal(
+		inboxWakeDelay(
+			{
+				items: [makeApproval(now + 40_000)],
+				snoozed: [{ item: makeApproval(now + 8_000), until: now + 50_000 }],
+				resolved: [],
+			},
+			now,
+		),
+		8_250,
+		"picks soonest expiry across active items and snoozed approvals",
+	);
+	assert.equal(
+		inboxWakeDelay({ items: [makeApproval(now + 3_000_000_000)], snoozed: [], resolved: [] }, now),
+		2_147_483_647,
+		"clamps >24.8 days to max signed 32-bit setTimeout delay",
+	);
 });
