@@ -5,10 +5,11 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { TaskId } from "@earendil-works/pi-durable";
-import { LiveDoc } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, LiveDoc } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
 import { createBot } from "../../src/core/bots.ts";
 import { scriptedFauxResponses } from "../helpers/faux-bot.ts";
-import { until, withServer } from "./helpers.ts";
+import { type SseClient, until, withServer } from "./helpers.ts";
 
 test("Jobs API scopes reads and writes to the owner and URL bot, keeps owner follow-up, and settles Stop", async () => {
 	await withServer(
@@ -221,103 +222,150 @@ test("jobs with the same ID are scoped to the bot for transcript, receipt and St
 });
 
 test("Job stream SSE enforces auth/ownership/404, streams snapshot + update + Last-Event-ID, and honors stream cap", async () => {
+	let releaseGate: (() => void) | undefined;
+	const gate = new Promise<void>((resolve) => {
+		releaseGate = resolve;
+	});
+	const gateExtension = defineExtension({
+		name: "test-job-stream-gate",
+		tools: [
+			defineTool({
+				name: "hold_job",
+				description: "Block the test job until the test releases the gate.",
+				parameters: obj({}),
+				replay: "safe",
+				execute: async () => {
+					await gate;
+					return { output: [{ type: "text", text: "released" }] };
+				},
+			}),
+		],
+	});
 	await withServer(
 		async (h) => {
-			const ctx = BACKGROUND_CONTEXT;
-			await createBot(h.bot.harness, { slug: "scout", name: "Scout" });
-			const start = (title: string) =>
-				h.bot.harness.commit(
-					(tx) => h.bot.jobs.ops.start(tx, h.bot.root.id, { title, prompt: "Stream job." }, title),
-					ctx,
+			let stream: SseClient | undefined;
+			let resumed: SseClient | undefined;
+			try {
+				const ctx = BACKGROUND_CONTEXT;
+				await createBot(h.bot.harness, { slug: "scout", name: "Scout" });
+				const start = (title: string) =>
+					h.bot.harness.commit(
+						(tx) =>
+							h.bot.jobs.ops.start(tx, h.bot.root.id, { title, prompt: "Stream job." }, title),
+						ctx,
+					);
+				const id = await start("Streamed");
+				const streamPath = `/api/bots/pi/jobs/${id}/stream`;
+
+				assert.equal((await h.request("GET", streamPath, { cookie: false })).status, 401);
+				assert.equal((await h.get(`/api/bots/scout/jobs/${id}/stream`)).status, 404);
+
+				await until(
+					async () => ((await h.bot.jobs.ops.read(h.bot.root.id, id))?.conversation ?? 0) > 0,
 				);
-			const id = await start("Streamed");
-			const streamPath = `/api/bots/pi/jobs/${id}/stream`;
-
-			assert.equal((await h.request("GET", streamPath, { cookie: false })).status, 401);
-			assert.equal((await h.get(`/api/bots/scout/jobs/${id}/stream`)).status, 404);
-
-			await until(
-				async () => ((await h.bot.jobs.ops.read(h.bot.root.id, id))?.conversation ?? 0) > 0,
-			);
-			// Start a second job while `id` holds the bot slot so it stays queued with conversation === 0.
-			const queuedId = await start("Still queued");
-			const queuedJob = await h.bot.jobs.ops.read(h.bot.root.id, queuedId);
-			assert.equal(queuedJob?.conversation, 0);
-			assert.equal((await h.get(`/api/bots/pi/jobs/${queuedId}/stream`)).status, 404);
-			assert.equal(
-				(await h.post(`/api/bots/pi/jobs/${queuedId}/stop`)).json.job.status,
-				"cancelled",
-			);
-
-			// Verify skipSessionRefresh: job stream responses must not emit Set-Cookie.
-			const setCookie = await new Promise<unknown>((resolve, reject) => {
-				const req = http.get(
-					`${h.web.url}${streamPath}`,
-					{ headers: { Cookie: h.cookie } },
-					(res) => {
-						const header = res.headers["set-cookie"];
-						res.destroy();
-						req.destroy();
-						resolve(header);
-					},
+				// Start a second job while `id` holds the gate so it stays queued with conversation === 0.
+				const queuedId = await start("Still queued");
+				const queuedJob = await h.bot.jobs.ops.read(h.bot.root.id, queuedId);
+				assert.equal(queuedJob?.conversation, 0);
+				assert.equal((await h.get(`/api/bots/pi/jobs/${queuedId}/stream`)).status, 404);
+				assert.equal(
+					(await h.post(`/api/bots/pi/jobs/${queuedId}/stop`)).json.job.status,
+					"cancelled",
 				);
-				req.on("error", reject);
-			});
-			assert.equal(setCookie, undefined);
-			await until(() => h.web.stats().streams === 0, 3000, "header check stream closed");
 
-			const stream = await h.sse(streamPath);
-			assert.equal(stream.status, 200);
-			await stream.waitFor((events) => events.some((e) => e.event === "snapshot"));
-			// Second stream hits maxStreams: 1
-			assert.equal((await h.get(streamPath)).status, 503);
-			await stream.waitFor((events) =>
-				events
-					.flatMap((e) => e.data?.entries ?? [])
-					.some(
-						(entry: { kind: string; text?: string }) =>
-							entry.kind === "assistant" && entry.text === "Live job answer.",
-					),
-			);
-			const lastId = stream.events.at(-1)?.id;
-			assert.ok(lastId);
-			stream.close();
-			await until(() => h.web.stats().streams === 0, 3000, "job stream closed");
+				// Verify skipSessionRefresh: job stream responses must not emit Set-Cookie.
+				const setCookie = await new Promise<unknown>((resolve, reject) => {
+					const req = http.get(
+						`${h.web.url}${streamPath}`,
+						{ headers: { Cookie: h.cookie } },
+						(res) => {
+							const header = res.headers["set-cookie"];
+							res.destroy();
+							req.destroy();
+							resolve(header);
+						},
+					);
+					req.on("error", reject);
+				});
+				assert.equal(setCookie, undefined);
+				await until(() => h.web.stats().streams === 0, 3000, "header check stream closed");
 
-			const resumed = await h.sse(streamPath, { "Last-Event-ID": lastId });
-			await resumed.waitFor((events) => events.some((e) => e.event === "snapshot"));
-			assert.deepEqual(resumed.events[0]?.data.entries, []);
-			assert.equal(resumed.events[0]?.id, lastId);
-			resumed.close();
-			await until(() => h.web.stats().streams === 0, 3000, "resumed stream closed");
+				stream = await h.sse(streamPath);
+				assert.equal(stream.status, 200);
+				await stream.waitFor((events) => events.some((e) => e.event === "snapshot"));
+				// Second stream hits maxStreams: 1
+				assert.equal((await h.get(streamPath)).status, 503);
 
-			// PUT /api/bots/:slug/job-model enforces auth, 503 without subscriptions, and allows clearing
-			assert.equal(
-				(await h.request("PUT", "/api/bots/pi/job-model", { body: { model: null }, cookie: false }))
-					.status,
-				401,
-			);
-			assert.equal(
-				(
-					await h.request("PUT", "/api/bots/pi/job-model", {
-						body: { provider: "nope", modelId: "nope" },
-					})
-				).status,
-				503,
-			);
-			const clearRes = await h.request("PUT", "/api/bots/pi/job-model", {
-				body: { model: null },
-			});
-			assert.equal(clearRes.status, 200);
-			assert.equal(clearRes.json.bot.jobModel, undefined);
+				releaseGate?.();
+				await stream.waitFor((events) =>
+					events
+						.flatMap((e) => e.data?.entries ?? [])
+						.some(
+							(entry: { kind: string; text?: string }) =>
+								entry.kind === "assistant" && entry.text === "Live job answer.",
+						),
+				);
+				const lastId = stream.events.at(-1)?.id;
+				assert.ok(lastId);
+				stream.close();
+				stream = undefined;
+				await until(() => h.web.stats().streams === 0, 3000, "job stream closed");
+
+				resumed = await h.sse(streamPath, { "Last-Event-ID": lastId });
+				await resumed.waitFor((events) => events.some((e) => e.event === "snapshot"));
+				assert.deepEqual(resumed.events[0]?.data.entries, []);
+				assert.equal(resumed.events[0]?.id, lastId);
+				resumed.close();
+				resumed = undefined;
+				await until(() => h.web.stats().streams === 0, 3000, "resumed stream closed");
+
+				// PUT /api/bots/:slug/job-model enforces auth, 503 without subscriptions, and allows clearing
+				assert.equal(
+					(
+						await h.request("PUT", "/api/bots/pi/job-model", {
+							body: { model: null },
+							cookie: false,
+						})
+					).status,
+					401,
+				);
+				assert.equal(
+					(
+						await h.request("PUT", "/api/bots/pi/job-model", {
+							body: { provider: "nope", modelId: "nope" },
+						})
+					).status,
+					503,
+				);
+				const clearRes = await h.request("PUT", "/api/bots/pi/job-model", {
+					body: { model: null },
+				});
+				assert.equal(clearRes.status, 200);
+				assert.equal(clearRes.json.bot.jobModel, undefined);
+
+				await until(async () => {
+					const job = await h.bot.jobs.ops.read(h.bot.root.id, id);
+					if (job?.status !== "done") return false;
+					const wake = await h.bot.harness.commit(
+						(tx) => tx.submissionByRequest(h.bot.root.id, `job:${id}:wake`),
+						ctx,
+					);
+					return (
+						wake?.status === "done" &&
+						!(await h.bot.harness.snapshot(LiveDoc, h.bot.root.id, ctx))?.run
+					);
+				});
+			} finally {
+				releaseGate?.();
+				stream?.close();
+				resumed?.close();
+			}
 		},
 		{
 			maxStreams: 1,
-			slowToolMs: 500,
+			extensions: [gateExtension],
 			responses: [
-				fauxAssistantMessage([fauxToolCall("bash", { command: "printf hi" })], {
-					stopReason: "toolUse",
-				}),
+				fauxAssistantMessage([fauxToolCall("hold_job", {})], { stopReason: "toolUse" }),
 				fauxAssistantMessage("Live job answer."),
 				fauxAssistantMessage("Job reported."),
 				...scriptedFauxResponses(),

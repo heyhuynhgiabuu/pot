@@ -7,6 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
+import type { Extension } from "@earendil-works/pi-durable";
 import type { Notifier } from "../../src/core/notify-policy.ts";
 import type { WebServer } from "../../src/web/app.ts";
 import { startWebServer } from "../../src/web/app.ts";
@@ -68,10 +69,29 @@ export function httpRequest(
 	body?: string,
 ): Promise<Reply> {
 	return new Promise((resolve, reject) => {
+		let settled = false;
 		const req = http.request(url, { method, headers }, (res) => {
+			const status = res.statusCode ?? 0;
+			const contentType = String(res.headers["content-type"] ?? "")
+				.toLowerCase()
+				.trimStart();
+			if (
+				method.toUpperCase() !== "HEAD" &&
+				status >= 200 &&
+				status < 300 &&
+				contentType.startsWith("text/event-stream")
+			) {
+				settled = true;
+				res.destroy();
+				req.destroy();
+				reject(new Error("httpRequest received an open text/event-stream; use openSse"));
+				return;
+			}
 			const chunks: Buffer[] = [];
 			res.on("data", (chunk) => chunks.push(chunk));
 			res.on("end", () => {
+				if (settled) return;
+				settled = true;
 				const text = Buffer.concat(chunks).toString("utf8");
 				let json: unknown;
 				try {
@@ -79,10 +99,14 @@ export function httpRequest(
 				} catch {
 					json = undefined;
 				}
-				resolve({ status: res.statusCode ?? 0, headers: res.headers, text, json });
+				resolve({ status, headers: res.headers, text, json });
 			});
 		});
-		req.on("error", reject);
+		req.on("error", (error) => {
+			if (settled) return;
+			settled = true;
+			reject(error);
+		});
 		req.end(body);
 	});
 }
@@ -245,6 +269,8 @@ export async function withServer(
 				? C
 				: never
 			: never;
+		/** Extra pi-durable extensions installed alongside the slow test tool. */
+		extensions?: Extension[];
 	} = {},
 ): Promise<void> {
 	const dataDir = options.dataDir ?? tempDir();
@@ -257,6 +283,7 @@ export async function withServer(
 		...(options.push ? { push: options.push } : {}),
 		...(options.connectors ? { connectors: options.connectors } : {}),
 		...(options.allowHosts ? { allowHosts: options.allowHosts } : {}),
+		...(options.extensions ? { extensions: options.extensions } : {}),
 	});
 	const auth = new Auth(loadOwnerKey(bot.stateDir), new SessionStore(bot.stateDir));
 	const web = await startWebServer({
