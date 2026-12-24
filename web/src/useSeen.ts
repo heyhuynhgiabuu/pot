@@ -34,14 +34,11 @@ export function useSeen(
 	const focusedRef = useRef(focused);
 	focusedRef.current = focused;
 	const reported = useRef<SeenReport>({ target, id: 0 });
-	const clearedEmpty = useRef<{ target: string | undefined; done: boolean }>({
-		target,
-		done: false,
-	});
+	const clearedTarget = useRef<string | undefined>(undefined);
 	const acknowledged = useRef(onAcknowledged);
 	acknowledged.current = onAcknowledged;
-	const onCleared = useRef(emptyUnread?.onCleared);
-	onCleared.current = emptyUnread?.onCleared;
+	const emptyRef = useRef(emptyUnread);
+	emptyRef.current = emptyUnread;
 	const loaded = emptyUnread?.loaded ?? false;
 	const markedUnread = emptyUnread?.markedUnread ?? false;
 	useEffect(() => {
@@ -97,9 +94,7 @@ export function useSeen(
 		);
 	}, [target, newest, visible, focused]);
 	useEffect(() => {
-		if (clearedEmpty.current.target !== target || !markedUnread) {
-			clearedEmpty.current = { target, done: false };
-		}
+		if (clearedTarget.current !== target || !markedUnread) clearedTarget.current = undefined;
 		if (
 			!shouldClearEmptyUnread({
 				target,
@@ -108,16 +103,16 @@ export function useSeen(
 				markedUnread,
 				visible,
 				focused,
-				cleared: clearedEmpty.current.done,
+				cleared: clearedTarget.current === target,
 			}) ||
 			target === undefined
 		)
 			return;
-		clearedEmpty.current = { target, done: true };
+		clearedTarget.current = target;
 		api.setUnread(target, false).then(
-			() => onCleared.current?.(target),
+			() => emptyRef.current?.onCleared?.(target),
 			() => {
-				if (clearedEmpty.current.target === target) clearedEmpty.current.done = false;
+				if (clearedTarget.current === target) clearedTarget.current = undefined;
 			},
 		);
 	}, [target, loaded, newest, markedUnread, visible, focused]);

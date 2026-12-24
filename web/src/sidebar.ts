@@ -436,9 +436,7 @@ export function isUnread(
 ): boolean {
 	if (busy || bot.slug === selected) return false;
 	if (bot.markedUnread) return true;
-	if (bot.seenEntryId !== undefined && bot.seenEntryId !== null) {
-		return (bot.lastActivityEntryId ?? 0) > bot.seenEntryId;
-	}
+	if (bot.seenEntryId != null) return (bot.lastActivityEntryId ?? 0) > bot.seenEntryId;
 	const at = seen[bot.slug];
 	return at !== undefined && bot.lastActivityAt > at;
 }

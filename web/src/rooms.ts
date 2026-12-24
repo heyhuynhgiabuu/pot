@@ -211,9 +211,7 @@ export function isRoomUnread(
 ): boolean {
 	if (busy || room.id === selected) return false;
 	if (room.markedUnread) return true;
-	if (room.seenEntryId !== undefined && room.seenEntryId !== null) {
-		return (room.lastActivityEntryId ?? 0) > room.seenEntryId;
-	}
+	if (room.seenEntryId != null) return (room.lastActivityEntryId ?? 0) > room.seenEntryId;
 	const at = seen[roomKey(room.id)];
 	return at !== undefined && room.lastActivityAt > at;
 }

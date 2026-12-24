@@ -33,7 +33,6 @@ import { hasNavDot } from "./nav-dot.ts";
 import { noticeDismissal } from "./notice.ts";
 import { clearReturn, peekReturn, takeLaunchBot } from "./oauth-callback.ts";
 import type { OpenTarget } from "./open-target.ts";
-import { isPasskeyBrowserSupported, signInWithPasskey } from "./passkey-signin.ts";
 import { type RoomInfo, roleOf, roomFailures, roomsMayHaveNewCards } from "./rooms.ts";
 import { activeCount } from "./running.ts";
 import { Sidebar } from "./Sidebar.tsx";
@@ -134,14 +133,25 @@ export function SignedOut({
 	const [error, setError] = useState<string | undefined>();
 
 	useEffect(() => {
-		setCanPasskey(isPasskeyBrowserSupported());
+		setCanPasskey(
+			typeof window !== "undefined" &&
+				typeof navigator !== "undefined" &&
+				typeof window.PublicKeyCredential !== "undefined" &&
+				typeof navigator.credentials?.get === "function",
+		);
 	}, []);
 
 	const runPasskey = async (): Promise<void> => {
 		if (passkeyBusy || submitting) return;
 		setPasskeyBusy(true);
 		setError(undefined);
-		const result = await signInWithPasskey();
+		let result: Awaited<ReturnType<typeof import("./passkey-signin.ts").signInWithPasskey>>;
+		try {
+			const { signInWithPasskey } = await import("./passkey-signin.ts");
+			result = await signInWithPasskey();
+		} catch {
+			result = { ok: false, code: "failed" };
+		}
 		if (result.ok) {
 			window.location.replace("/");
 			return;
@@ -1083,7 +1093,6 @@ export function App() {
 		rooms: syncedRooms,
 		markBotUnread,
 		acknowledgeSeen,
-		acknowledgeUnreadCleared,
 	} = useSeenSync({
 		bots,
 		botsPollId,
@@ -1624,7 +1633,7 @@ export function App() {
 										onHiddenError={markHiddenError}
 										onClearHiddenStatus={clearHiddenStatus}
 										onSeenAcknowledged={acknowledgeSeen}
-										onUnreadCleared={acknowledgeUnreadCleared}
+										onUnreadCleared={acknowledgeSeen}
 									/>
 								) : current ? (
 									<Workspace
@@ -1640,7 +1649,7 @@ export function App() {
 											acknowledgeSeen(target, id);
 											desk.reload();
 										}}
-										onUnreadCleared={acknowledgeUnreadCleared}
+										onUnreadCleared={acknowledgeSeen}
 										openCard={
 											openCard?.slug === current.slug && openCard.room === undefined
 												? openCard

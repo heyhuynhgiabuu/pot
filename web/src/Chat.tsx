@@ -45,7 +45,6 @@ import { NavToggle } from "./NavToggle.tsx";
 import type { Loaded } from "./Panels.tsx";
 import { ShareCard } from "./ShareCard.tsx";
 import { ShareMenu } from "./ShareMenu.tsx";
-import { SpendLimitCard, WeeklyLimitCard } from "./SpendLimitCard.tsx";
 import type { AttachmentDto, QueuedMessageDto } from "./state.ts";
 import type { ReplyTarget } from "./Timeline.tsx";
 import { TurnView } from "./Timeline.tsx";
@@ -66,6 +65,12 @@ const [RoutineMissed, resetRoutineMissed] = lazyScreen(() =>
 );
 const [RoutineSuggestionCard, resetRoutineSuggestionCard] = lazyScreen(() =>
 	import("./RoutineSuggestionCard.tsx").then((mod) => mod.RoutineSuggestionCard),
+);
+const [SpendLimitCard] = lazyScreen(() =>
+	import("./SpendLimitCard.tsx").then((mod) => mod.SpendLimitCard),
+);
+const [WeeklyLimitCard] = lazyScreen(() =>
+	import("./SpendLimitCard.tsx").then((mod) => mod.WeeklyLimitCard),
 );
 
 type QueuedBoundaryProps = {
@@ -995,15 +1000,18 @@ export function Chat(props: {
 									</Suspense>
 								</TimelineCardBoundary>
 							) : item.type === "spend-limit" ? (
-								<SpendLimitCard key={item.key} limitUsd={item.limitUsd} resetsOn={item.resetsOn} />
+								<Suspense key={item.key} fallback={null}>
+									<SpendLimitCard limitUsd={item.limitUsd} resetsOn={item.resetsOn} />
+								</Suspense>
 							) : item.type === "weekly-limit" ? (
-								<WeeklyLimitCard
-									key={item.key}
-									bot={item.bot}
-									botName={item.botName}
-									limitUsd={item.limitUsd}
-									resetsOn={item.resetsOn}
-								/>
+								<Suspense key={item.key} fallback={null}>
+									<WeeklyLimitCard
+										bot={item.bot}
+										botName={item.botName}
+										limitUsd={item.limitUsd}
+										resetsOn={item.resetsOn}
+									/>
+								</Suspense>
 							) : item.type === "approval" ? (
 								<ApprovalCard
 									key={item.key}

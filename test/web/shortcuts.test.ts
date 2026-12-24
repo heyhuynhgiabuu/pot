@@ -273,8 +273,7 @@ test("applySeenOverlay and pruneOptimistic guard optimistic unread against stale
 	);
 
 	const pending = {
-		seen: { ada: 6 },
-		unread: { ada: { value: true, pending: true, afterPollId: 10, opId: 1 } },
+		ada: { seen: 6, unread: true, pending: true, afterPollId: 10, opId: 1 },
 	};
 	const overlaid = applySeenOverlay(list, (b) => b.slug, pending);
 	assert.equal(overlaid?.[0]?.seenEntryId, 6);
@@ -286,25 +285,33 @@ test("applySeenOverlay and pruneOptimistic guard optimistic unread against stale
 	);
 
 	const settled = {
-		seen: { ada: 6 },
-		unread: { ada: { value: true, pending: false, afterPollId: 10, opId: 1 } },
+		ada: { seen: 6, unread: true, pending: false, afterPollId: 10, opId: 1 },
 	};
 	assert.equal(
 		pruneOptimistic(settled, "bot", [{ key: "ada", seenEntryId: 5 }], 10),
 		settled,
 		"poll started before settle cannot clobber optimistic unread",
 	);
+	const unreadPrunedKeepSeen = pruneOptimistic(
+		settled,
+		"bot",
+		[{ key: "ada", seenEntryId: 5 }],
+		11,
+	);
+	assert.deepEqual(
+		{ ...unreadPrunedKeepSeen.ada },
+		{ seen: 6 },
+		"seen survives when unread is pruned independently",
+	);
 	const afterNewPoll = pruneOptimistic(settled, "bot", [{ key: "ada", seenEntryId: 6 }], 11);
-	assert.equal(afterNewPoll.seen.ada, undefined, "server caught up");
-	assert.equal(afterNewPoll.unread.ada, undefined, "strictly newer poll clears settled override");
+	assert.equal(afterNewPoll.ada, undefined, "server caught up and newer poll clears entry");
 
 	const afterDelete = pruneOptimistic(pending, "bot", [], 10);
-	assert.equal(afterDelete.seen.ada, undefined);
-	assert.equal(afterDelete.unread.ada, undefined, "deleted bot drops all optimistic entries");
+	assert.equal(afterDelete.ada, undefined, "deleted bot drops all optimistic entries");
 
 	const ctor = [bot({ slug: "constructor", lastActivityAt: 1000, seenEntryId: 2 })];
 	assert.equal(
-		applySeenOverlay(ctor, (b) => b.slug, { seen: {}, unread: {} }),
+		applySeenOverlay(ctor, (b) => b.slug, {}),
 		ctor,
 		"prototype keys on plain records must not affect overlay",
 	);

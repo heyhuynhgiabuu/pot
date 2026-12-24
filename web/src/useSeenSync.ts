@@ -7,41 +7,25 @@ import { markSeenRooms, type RoomInfo, roomKey } from "./rooms.ts";
 import type { Place } from "./settings.ts";
 import { loadSeen, markSeen, type Seen, saveSeen } from "./sidebar.ts";
 
-/** Pending or recently settled optimistic unread toggle guarded by the poll sequence at start/settle. */
-export type OptimisticUnreadEntry = {
-	value: boolean;
-	pending: boolean;
-	afterPollId: number;
-	opId: number;
+/** Optimistic seen/unread overlay for one target (bot slug or `room:<id>`). */
+export type OptimisticEntry = {
+	seen?: number;
+	unread?: boolean;
+	pending?: boolean;
+	afterPollId?: number;
+	opId?: number;
 };
 
 /** Client-side optimistic seen/unread overlays keyed by bot slug or `room:<id>`. */
-export type OptimisticSeenState = {
-	seen: Readonly<Record<string, number>>;
-	unread: Readonly<Record<string, OptimisticUnreadEntry>>;
-};
+export type OptimisticSeenState = Readonly<Record<string, OptimisticEntry>>;
 
 /** Empty optimistic overlay (stable singleton). */
-export const EMPTY_OPTIMISTIC: OptimisticSeenState = {
-	seen: Object.create(null) as Record<string, number>,
-	unread: Object.create(null) as Record<string, OptimisticUnreadEntry>,
-};
+export const EMPTY_OPTIMISTIC: OptimisticSeenState = Object.create(null) as OptimisticSeenState;
 
-function applyItemOverlay<T extends { seenEntryId?: number | null; markedUnread?: boolean }>(
-	item: T,
-	key: string,
-	optimistic: OptimisticSeenState,
-): T {
-	const optSeen = Object.hasOwn(optimistic.seen, key) ? optimistic.seen[key] : undefined;
-	const optUnread = Object.hasOwn(optimistic.unread, key) ? optimistic.unread[key] : undefined;
-	const nextSeen =
-		optSeen !== undefined ? Math.max(item.seenEntryId ?? 0, optSeen) : item.seenEntryId;
-	const nextUnread =
-		optUnread !== undefined ? (optUnread.value ? true : undefined) : item.markedUnread;
-	if (nextSeen === item.seenEntryId && nextUnread === item.markedUnread) return item;
-	const copy = { ...item, seenEntryId: nextSeen };
-	if (nextUnread) copy.markedUnread = true;
-	else delete copy.markedUnread;
+function withKey<V>(map: Readonly<Record<string, V>>, key: string, value?: V): Record<string, V> {
+	const copy = Object.assign(Object.create(null) as Record<string, V>, map);
+	if (value === undefined) delete copy[key];
+	else copy[key] = value;
 	return copy;
 }
 
@@ -55,11 +39,19 @@ export function applySeenOverlay<T extends { seenEntryId?: number | null; marked
 	let out: T[] | undefined;
 	for (let i = 0; i < items.length; i++) {
 		const item = items[i] as T;
-		const next = applyItemOverlay(item, keyOf(item), optimistic);
-		if (next !== item) {
-			out ??= items.slice();
-			out[i] = next;
-		}
+		const key = keyOf(item);
+		const opt = Object.hasOwn(optimistic, key) ? optimistic[key] : undefined;
+		if (!opt) continue;
+		const nextSeen =
+			opt.seen !== undefined ? Math.max(item.seenEntryId ?? 0, opt.seen) : item.seenEntryId;
+		const nextUnread =
+			opt.unread !== undefined ? (opt.unread ? true : undefined) : item.markedUnread;
+		if (nextSeen === item.seenEntryId && nextUnread === item.markedUnread) continue;
+		const copy = { ...item, seenEntryId: nextSeen };
+		if (nextUnread) copy.markedUnread = true;
+		else delete copy.markedUnread;
+		out ??= items.slice();
+		out[i] = copy;
 	}
 	return out ?? items;
 }
@@ -72,30 +64,34 @@ export function pruneOptimistic(
 	pollId: number,
 ): OptimisticSeenState {
 	const server = new Map(items.map((item) => [item.key, item.seenEntryId ?? null]));
-	const isMine = (key: string) =>
-		kind === "room" ? key.startsWith("room:") : !key.startsWith("room:");
-	let nextSeen: Record<string, number> | undefined;
-	for (const [key, opt] of Object.entries(state.seen)) {
-		if (!isMine(key)) continue;
+	let next: Record<string, OptimisticEntry> | undefined;
+	for (const [key, opt] of Object.entries(state)) {
+		if ((kind === "room") !== key.startsWith("room:")) continue;
+		if (!server.has(key)) {
+			next = withKey(next ?? state, key);
+			continue;
+		}
 		const s = server.get(key);
-		if (!server.has(key) || (s !== null && s !== undefined && s >= opt)) {
-			nextSeen ??= Object.assign(Object.create(null) as Record<string, number>, state.seen);
-			delete nextSeen[key];
+		const keepSeen = opt.seen !== undefined && (s === null || s === undefined || s < opt.seen);
+		const keepUnread =
+			opt.unread !== undefined && (opt.pending === true || pollId <= (opt.afterPollId ?? 0));
+		if (!keepSeen && !keepUnread) {
+			next = withKey(next ?? state, key);
+		} else if (keepSeen !== (opt.seen !== undefined) || keepUnread !== (opt.unread !== undefined)) {
+			next = withKey(next ?? state, key, {
+				...(keepSeen ? { seen: opt.seen } : {}),
+				...(keepUnread
+					? {
+							unread: opt.unread,
+							pending: opt.pending,
+							afterPollId: opt.afterPollId,
+							opId: opt.opId,
+						}
+					: {}),
+			});
 		}
 	}
-	let nextUnread: Record<string, OptimisticUnreadEntry> | undefined;
-	for (const [key, entry] of Object.entries(state.unread)) {
-		if (!isMine(key)) continue;
-		if (!server.has(key) || (!entry.pending && pollId > entry.afterPollId)) {
-			nextUnread ??= Object.assign(
-				Object.create(null) as Record<string, OptimisticUnreadEntry>,
-				state.unread,
-			);
-			delete nextUnread[key];
-		}
-	}
-	if (!nextSeen && !nextUnread) return state;
-	return { seen: nextSeen ?? state.seen, unread: nextUnread ?? state.unread };
+	return next ?? state;
 }
 
 /** Track server-authoritative unread state with localStorage fallback only for never-opened chats. */
@@ -116,37 +112,16 @@ export function useSeenSync(options: {
 	bots: BotInfo[] | undefined;
 	rooms: RoomInfo[] | undefined;
 	markBotUnread: (bot: BotInfo) => void;
-	acknowledgeSeen: (target: string, entryId: number) => void;
-	acknowledgeUnreadCleared: (target: string) => void;
+	acknowledgeSeen: (target: string, entryId?: number) => void;
 } {
-	const {
-		bots,
-		botsPollId = 0,
-		latestBotsPollId,
-		selected,
-		rooms,
-		roomsPollId = 0,
-		latestRoomsPollId,
-		openRoom,
-		page,
-	} = options;
+	const { bots, botsPollId = 0, selected, rooms, roomsPollId = 0, openRoom, page } = options;
 	const [seen, setSeen] = useState<Seen>(() => loadSeen());
 	const seenRef = useRef(seen);
 	const [optimistic, setOptimistic] = useState<OptimisticSeenState>(EMPTY_OPTIMISTIC);
 	const opSeq = useRef(0);
 	const latestOp = useRef(new Map<string, number>());
-	const callbacks = useRef({
-		latestBotsPollId,
-		latestRoomsPollId,
-		onProblem: options.onProblem,
-		onUnauthorized: options.onUnauthorized,
-	});
-	callbacks.current = {
-		latestBotsPollId,
-		latestRoomsPollId,
-		onProblem: options.onProblem,
-		onUnauthorized: options.onUnauthorized,
-	};
+	const opts = useRef(options);
+	opts.current = options;
 
 	// Fallback baseline for rooms with `seenEntryId === null` (never opened on any device yet).
 	useEffect(() => {
@@ -159,8 +134,7 @@ export function useSeenSync(options: {
 		}
 	}, [rooms, openRoom, page]);
 
-	// Fallback baseline for bots with `seenEntryId === null` (never opened on any device yet). Settings is a dialog over
-	// the chat, so the open bot still counts as seen; the inbox replaces the chat, so replies keep their unread dot.
+	// Fallback baseline for bots with `seenEntryId === null` (never opened on any device yet).
 	const lookingAt = selected;
 	useEffect(() => {
 		if (!bots || page === "inbox") return;
@@ -173,35 +147,35 @@ export function useSeenSync(options: {
 	}, [bots, lookingAt, page]);
 
 	useEffect(() => {
-		if (!bots) return;
-		setOptimistic((prev) =>
-			pruneOptimistic(
-				prev,
-				"bot",
-				bots.map((bot) => ({ key: bot.slug, seenEntryId: bot.seenEntryId })),
-				botsPollId,
-			),
-		);
+		if (bots)
+			setOptimistic((p) =>
+				pruneOptimistic(
+					p,
+					"bot",
+					bots.map((b) => ({ key: b.slug, seenEntryId: b.seenEntryId })),
+					botsPollId,
+				),
+			);
 	}, [bots, botsPollId]);
 
 	useEffect(() => {
-		if (!rooms) return;
-		setOptimistic((prev) =>
-			pruneOptimistic(
-				prev,
-				"room",
-				rooms.map((room) => ({ key: roomKey(room.id), seenEntryId: room.seenEntryId })),
-				roomsPollId,
-			),
-		);
+		if (rooms)
+			setOptimistic((p) =>
+				pruneOptimistic(
+					p,
+					"room",
+					rooms.map((r) => ({ key: roomKey(r.id), seenEntryId: r.seenEntryId })),
+					roomsPollId,
+				),
+			);
 	}, [rooms, roomsPollId]);
 
 	const syncedBots = useMemo(
-		() => applySeenOverlay(bots, (bot) => bot.slug, optimistic),
+		() => applySeenOverlay(bots, (b) => b.slug, optimistic),
 		[bots, optimistic],
 	);
 	const syncedRooms = useMemo(
-		() => applySeenOverlay(rooms, (room) => roomKey(room.id), optimistic),
+		() => applySeenOverlay(rooms, (r) => roomKey(r.id), optimistic),
 		[rooms, optimistic],
 	);
 
@@ -209,98 +183,58 @@ export function useSeenSync(options: {
 		const slug = bot.slug;
 		const opId = ++opSeq.current;
 		latestOp.current.set(slug, opId);
-		const startedPoll = callbacks.current.latestBotsPollId?.() ?? 0;
-		setOptimistic((prev) => ({
-			seen: prev.seen,
-			unread: Object.assign(
-				Object.create(null) as Record<string, OptimisticUnreadEntry>,
-				prev.unread,
-				{
-					[slug]: { value: true, pending: true, afterPollId: startedPoll, opId },
-				},
-			),
-		}));
-		api.setUnread(slug, true).then(
-			() => {
-				const settledPoll = callbacks.current.latestBotsPollId?.() ?? startedPoll;
-				setOptimistic((prev) => {
-					if (prev.unread[slug]?.opId !== opId) return prev;
-					return {
-						seen: prev.seen,
-						unread: Object.assign(
-							Object.create(null) as Record<string, OptimisticUnreadEntry>,
-							prev.unread,
-							{ [slug]: { value: true, pending: false, afterPollId: settledPoll, opId } },
-						),
-					};
+		const put = (pending: boolean) => {
+			const afterPollId = opts.current.latestBotsPollId?.() ?? 0;
+			setOptimistic((prev) => {
+				const cur = Object.hasOwn(prev, slug) ? prev[slug] : undefined;
+				if (!pending && cur?.opId !== opId) return prev;
+				return withKey(prev, slug, {
+					...(cur?.seen !== undefined ? { seen: cur.seen } : {}),
+					unread: true,
+					pending,
+					afterPollId,
+					opId,
 				});
-			},
+			});
+		};
+		put(true);
+		api.setUnread(slug, true).then(
+			() => put(false),
 			(cause: unknown) => {
 				if (cause instanceof UnauthorizedError) {
-					callbacks.current.onUnauthorized?.();
+					opts.current.onUnauthorized?.();
 					return;
 				}
 				if (latestOp.current.get(slug) !== opId) return;
 				setOptimistic((prev) => {
-					if (prev.unread[slug]?.opId !== opId) return prev;
-					const unread = Object.assign(
-						Object.create(null) as Record<string, OptimisticUnreadEntry>,
-						prev.unread,
-					);
-					delete unread[slug];
-					return { seen: prev.seen, unread };
+					const cur = Object.hasOwn(prev, slug) ? prev[slug] : undefined;
+					if (cur?.opId !== opId) return prev;
+					return withKey(prev, slug, cur.seen !== undefined ? { seen: cur.seen } : undefined);
 				});
-				callbacks.current.onProblem?.(
-					tr("Couldn't mark {name} as unread.", { name: displayName(bot) }),
-				);
+				opts.current.onProblem?.(tr("Couldn't mark {name} as unread.", { name: displayName(bot) }));
 			},
 		);
 	}, []);
 
-	const acknowledgeSeen = useCallback((target: string, entryId: number): void => {
+	const acknowledgeSeen = useCallback((target: string, entryId?: number): void => {
 		const opId = ++opSeq.current;
 		latestOp.current.set(target, opId);
-		const pollId = target.startsWith("room:")
-			? (callbacks.current.latestRoomsPollId?.() ?? 0)
-			: (callbacks.current.latestBotsPollId?.() ?? 0);
-		setOptimistic((prev) => ({
-			seen: Object.assign(Object.create(null) as Record<string, number>, prev.seen, {
-				[target]: Math.max(prev.seen[target] ?? 0, entryId),
-			}),
-			unread: Object.assign(
-				Object.create(null) as Record<string, OptimisticUnreadEntry>,
-				prev.unread,
-				{
-					[target]: { value: false, pending: false, afterPollId: pollId, opId },
-				},
-			),
-		}));
+		const afterPollId =
+			(target.startsWith("room:")
+				? opts.current.latestRoomsPollId?.()
+				: opts.current.latestBotsPollId?.()) ?? 0;
+		setOptimistic((prev) => {
+			const cur = Object.hasOwn(prev, target) ? prev[target] : undefined;
+			const seenVal = entryId !== undefined ? Math.max(cur?.seen ?? 0, entryId) : cur?.seen;
+			return withKey(prev, target, {
+				...(seenVal !== undefined ? { seen: seenVal } : {}),
+				unread: false,
+				pending: false,
+				afterPollId,
+				opId,
+			});
+		});
 	}, []);
 
-	const acknowledgeUnreadCleared = useCallback((target: string): void => {
-		const opId = ++opSeq.current;
-		latestOp.current.set(target, opId);
-		const pollId = target.startsWith("room:")
-			? (callbacks.current.latestRoomsPollId?.() ?? 0)
-			: (callbacks.current.latestBotsPollId?.() ?? 0);
-		setOptimistic((prev) => ({
-			seen: prev.seen,
-			unread: Object.assign(
-				Object.create(null) as Record<string, OptimisticUnreadEntry>,
-				prev.unread,
-				{
-					[target]: { value: false, pending: false, afterPollId: pollId, opId },
-				},
-			),
-		}));
-	}, []);
-
-	return {
-		seen,
-		bots: syncedBots,
-		rooms: syncedRooms,
-		markBotUnread,
-		acknowledgeSeen,
-		acknowledgeUnreadCleared,
-	};
+	return { seen, bots: syncedBots, rooms: syncedRooms, markBotUnread, acknowledgeSeen };
 }
