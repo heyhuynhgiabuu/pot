@@ -519,8 +519,22 @@ test("browser.subscribeAnyStatus: filters frameSeq noise and emits only coarse s
 		// Closing emits again.
 		await browser.closeBot("pi");
 		await until(() => hits.length === 3, 2_000, "close emits");
+		// Populate lastStatusKeys with active example.test before dropping the last subscriber.
+		await browser.navigateControl("pi", "goto", "https://example.test/");
+		await until(() => hits.length === 4, 2_000, "reopen before detach");
 	} finally {
 		unsub();
+	}
+
+	// Zero-listener gap: close while detached, then reopen same URL after re-subscribing -> must emit.
+	await browser.closeBot("pi");
+	const hits2: string[] = [];
+	const unsub2 = browser.subscribeAnyStatus((slug) => hits2.push(slug));
+	try {
+		await browser.navigateControl("pi", "goto", "https://example.test/");
+		await until(() => hits2.length === 1, 2_000, "reopen same URL after zero-listener gap emits");
+	} finally {
+		unsub2();
 		await browser.close();
 	}
 });

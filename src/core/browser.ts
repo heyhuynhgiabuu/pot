@@ -1418,6 +1418,10 @@ export function createBrowser(options: BrowserOptions): Browser {
 			anyStatusListeners.add(listener);
 			return () => {
 				anyStatusListeners.delete(listener);
+				if (anyStatusListeners.size === 0) {
+					lastStatusKeys.clear();
+					statusCheckGen.clear();
+				}
 			};
 		},
 		subscribeFrames(botKey, listener) {

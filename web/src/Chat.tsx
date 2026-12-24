@@ -1207,7 +1207,10 @@ export function Chat(props: {
 				{lightboxState !== undefined ? (
 					<LazyBoundary title="Image" active onReset={resetLightbox} onClose={closeLightbox}>
 						<Suspense fallback={null}>
-							<LightboxDialog state={lightboxState} />
+							<LightboxDialog
+								key={`${lightboxState.slug}\n${lightboxState.files.join("\n")}`}
+								state={lightboxState}
+							/>
 						</Suspense>
 					</LazyBoundary>
 				) : null}

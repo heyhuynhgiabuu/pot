@@ -954,7 +954,7 @@ test("wiring: the chat column mounts the one lightbox inside its own box (never 
 	const chat = source("Chat.tsx");
 	assert.match(chat, /import\("\.\/lightbox\.tsx"\)\.then\(\(mod\) => mod\.LightboxDialog\)/);
 	assert.equal(
-		[...chat.matchAll(/<LightboxDialog state=\{lightboxState\} \/>/g)].length,
+		[...chat.matchAll(/<LightboxDialog\b[\s\S]*?state=\{lightboxState\}[\s\S]*?\/>/g)].length,
 		1,
 		"one lazy lightbox, mounted by the chat when open",
 	);
@@ -965,9 +965,10 @@ test("wiring: the chat column mounts the one lightbox inside its own box (never 
 	);
 	assert.ok(wrap.length > 0, "a wrapper around the transcript");
 	assert.match(wrap, /<div\s+className="transcript"/, "the scroll area lives in it");
-	assert.ok(
-		wrap.includes("<LightboxDialog state={lightboxState} />"),
-		"and the overlay is its child",
+	assert.match(
+		wrap,
+		/<LightboxDialog\s+key=\{`\$\{lightboxState\.slug\}\\n\$\{lightboxState\.files\.join\("\\n"\)\}`\}\s+state=\{lightboxState\}\s*\/>/,
+		"and the overlay is its child, keyed by slug and file set",
 	);
 	// The wrapper is positioned and does not scroll: the overlay covers the visible box and does not scroll away.
 	assert.match(css, /\.transcript-wrap \{[^}]*position: relative;/);

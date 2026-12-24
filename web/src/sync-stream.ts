@@ -312,11 +312,14 @@ export function openSyncStream(handlers: SyncHandlers, deps?: SyncDeps): () => v
 		void locks
 			.request(LOCK_NAME, { signal: ac.signal }, async () => {
 				if (lockAbort === ac) lockAbort = undefined;
-				if (stopped || isHidden()) return;
+				if (ac.signal.aborted || stopped || isHidden()) return;
 				const token = Symbol();
 				activeLock = token;
 				isLeader = true;
-				const { promise, resolve } = Promise.withResolvers<void>();
+				let resolve: () => void = () => {};
+				const promise = new Promise<void>((res) => {
+					resolve = res;
+				});
 				releaseLock = resolve;
 				try {
 					connect();

@@ -131,7 +131,7 @@ export function watchJobs<T>(watch: JobWatch<T>, mode: JobPollMode<T>) {
 	const reload = () => void load();
 	const unlisten = watch.onVisibility(() => {
 		if (!watch.visible()) clearTimer();
-		else if (pending || receiptActive !== false) reload();
+		else if (pending || (polling && receiptActive !== false)) reload();
 	});
 	reload();
 	return {

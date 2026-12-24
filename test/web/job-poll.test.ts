@@ -327,6 +327,13 @@ test("setPolling(false) suppresses steady-state timers while preserving error re
 	r.reload();
 	await r.answer([2]);
 	assert.equal(r.delay(), undefined);
+
+	// Wake from hidden with polling disabled does not issue a duplicate reload (sync onReset owns wake).
+	const beforeWake = r.requests.length;
+	r.show(false);
+	r.show(true);
+	assert.equal(r.requests.length, beforeWake);
+
 	r.setPolling(true);
 	assert.equal(r.delay(), 30_000);
 });
