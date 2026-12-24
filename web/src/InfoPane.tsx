@@ -448,6 +448,11 @@ export function LibraryPanel(props: {
 			return;
 		}
 		target.opener.focus();
+		if (action === "delete") {
+			setDeleteError(undefined);
+			setConfirmDelete(target.file);
+			return;
+		}
 		if (action === "download") {
 			// A download is a navigation, not state: hand the browser the same-origin route with the clean name (the
 			// `download` attribute overrides the route's inline disposition).
@@ -619,6 +624,9 @@ export function LibraryPanel(props: {
 							: []),
 						{ ...pinItem(menu.pinned), icon: "pin" },
 						{ action: "download", label: tr("Download"), separated: true },
+						...(!menu.file.path.startsWith("runs/")
+							? [{ action: "delete" as const, label: tr("Delete"), danger: true, separated: true }]
+							: []),
 					]}
 					x={menu.x}
 					y={menu.y}

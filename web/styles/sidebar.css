@@ -759,6 +759,18 @@ button.ghost.connect-pill:hover:not(:disabled) {
 	background: var(--line);
 }
 
+@media (hover: none), (max-width: 767px) {
+	.menu {
+		max-width: calc(100vw - 16px);
+		max-height: calc(var(--vvh, 100dvh) - 16px);
+		overflow-y: auto;
+	}
+
+	.menu-item {
+		min-height: 44px;
+	}
+}
+
 /* Narrow screens: the sidebar is a drawer. */
 @media (max-width: 767px) {
 	.sidebar {

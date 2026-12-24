@@ -7,6 +7,7 @@ import {
 	type KeyboardEvent,
 	type MouseEvent,
 	type PointerEvent as ReactPointerEvent,
+	type TouchEvent as ReactTouchEvent,
 	type RefObject,
 	Suspense,
 	useEffect,
@@ -75,6 +76,7 @@ import {
 	SIDEBAR_WIDTH,
 	widthAfterKey,
 } from "./sidebar-width.ts";
+import { classifyHorizontalSwipe, isSwipeIgnoredElement } from "./touch-swipe.ts";
 import { canMarkUnread } from "./unread.ts";
 import { useHeldWhileHovered } from "./useHeldWhileHovered.ts";
 import { useLongPress } from "./useLongPress.ts";
@@ -604,6 +606,10 @@ export function Sidebar(props: {
 	onRoomChanged?: (room: RoomInfo) => void;
 	/** A group chat was deleted through its menu. */
 	onRoomDeleted?: (id: string) => void;
+	/** Mobile drawer state: enables swipe-left dismissal when true. */
+	drawerOpen?: boolean;
+	/** Closes the mobile drawer after a left swipe. */
+	onCloseDrawer?: () => void;
 }) {
 	const { bots, selected, busyOf, seen, now } = props;
 	const rail = props.rail === true;
@@ -969,6 +975,51 @@ export function Sidebar(props: {
 	const railTop = shape ? [...(shape.primary ? [shape.primary] : []), ...shape.pinned] : [];
 	const railRest = shape ? shape.list : [];
 	const searchButton = useRef<HTMLButtonElement>(null);
+	const drawerSwipe = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
+	useEffect(() => {
+		if (!props.drawerOpen || dnd.dragging) drawerSwipe.current = undefined;
+	}, [props.drawerOpen, dnd.dragging]);
+	const hasOpenOverlay = (): boolean =>
+		document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], dialog[open]') !==
+		null;
+	const onDrawerTouchStart = (event: ReactTouchEvent<HTMLElement>): void => {
+		if (!props.drawerOpen || !props.onCloseDrawer || dnd.dragging) {
+			drawerSwipe.current = undefined;
+			return;
+		}
+		if (event.touches.length !== 1) {
+			drawerSwipe.current = undefined;
+			return;
+		}
+		if (!(event.target instanceof Node) || !aside.current?.contains(event.target)) {
+			drawerSwipe.current = undefined;
+			return;
+		}
+		if (hasOpenOverlay()) {
+			drawerSwipe.current = undefined;
+			return;
+		}
+		if (isSwipeIgnoredElement(event.target, aside.current, undefined, { allowButtons: true })) {
+			drawerSwipe.current = undefined;
+			return;
+		}
+		const touch = event.touches[0];
+		if (touch) drawerSwipe.current = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+	};
+	const onDrawerTouchEnd = (event: ReactTouchEvent<HTMLElement>): void => {
+		const start = drawerSwipe.current;
+		if (!start) return;
+		const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.id);
+		if (!touch) return;
+		drawerSwipe.current = undefined;
+		if (!props.drawerOpen || !props.onCloseDrawer || dnd.dragging || hasOpenOverlay()) return;
+		if (classifyHorizontalSwipe(touch.clientX - start.x, touch.clientY - start.y) === "left") {
+			props.onCloseDrawer();
+		}
+	};
+	const onDrawerTouchCancel = (): void => {
+		drawerSwipe.current = undefined;
+	};
 
 	return (
 		<aside
@@ -977,6 +1028,9 @@ export function Sidebar(props: {
 				.join(" ")}
 			aria-label={tr("Bots")}
 			ref={aside}
+			onTouchStart={onDrawerTouchStart}
+			onTouchEnd={onDrawerTouchEnd}
+			onTouchCancel={onDrawerTouchCancel}
 		>
 			{/* Always mounted (a region that appears with its first words is not always heard): what Needs you announces. */}
 			<p className="sr-only" role="status" aria-live="polite">

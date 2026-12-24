@@ -574,3 +574,72 @@ dialog:modal {
 	gap: 12px;
 	padding: 12px 0 4px;
 }
+
+@media (max-width: 767px) {
+	.modal.library-doc-modal[open],
+	.modal.library-widget-modal[open],
+	.modal.library-media-modal[open] {
+		display: flex;
+		flex-direction: column;
+		width: 100%;
+		max-width: 100%;
+		height: var(--vvh, 100dvh);
+		max-height: var(--vvh, 100dvh);
+		margin: 0;
+		border-radius: 0;
+		border: 0;
+		animation: none;
+		padding: calc(12px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right))
+			calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
+	}
+
+	:root[data-kb-open="true"] .modal.library-doc-modal[open],
+	:root[data-kb-open="true"] .modal.library-widget-modal[open],
+	:root[data-kb-open="true"] .modal.library-media-modal[open] {
+		padding-bottom: 14px;
+	}
+
+	.library-doc-actions {
+		flex: 0 1 auto;
+		min-width: 0;
+		max-width: 100%;
+		flex-wrap: wrap;
+	}
+
+	.library-doc-actions button,
+	.library-doc-download {
+		min-height: 44px;
+	}
+
+	.library-doc-body {
+		flex: 1;
+		min-height: 0;
+	}
+
+	.library-doc-md,
+	.library-doc-editor,
+	.library-table-wrap,
+	.library-widget-frame,
+	.library-widget-source {
+		flex: 1;
+		min-height: 0;
+		max-height: none;
+		max-block-size: none;
+		height: auto;
+	}
+
+	.library-doc-editor,
+	.library-doc-comment-input,
+	.library-table-search {
+		font-size: 16px;
+	}
+
+	.library-media-stage {
+		flex: 1;
+		min-height: 0;
+	}
+
+	.library-media-video {
+		max-height: 100%;
+	}
+}

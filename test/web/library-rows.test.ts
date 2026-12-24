@@ -692,10 +692,10 @@ test("wiring: the '…' shows on hover and focus-within through CSS only, the me
 		pane,
 		/onClick=\{\(event\) => \{\s*event\.stopPropagation\(\);\s*hideCard\(\);\s*openMenu\(file, event\.currentTarget\);/,
 	);
-	// The menu primitive is the bot menu's (the lightest reuse: the same portal, with Attach to chat, Pin/Unpin, Download).
+	// The menu primitive is the bot menu's (the lightest reuse: the same portal, with Attach to chat, Pin/Unpin, Download, Delete).
 	assert.match(
 		pane,
-		/<BotMenuPortal\s+label=(?:"File actions"|\{tr\("File actions"\)\})\s+items=\{\[[\s\S]*?\{ action: "attach" as const, label: tr\("Attach to chat"\) \}[\s\S]*?\{ \.\.\.pinItem\(menu\.pinned\), icon: "pin" \},\s*\{ action: "download", label: (?:tr\()?"Download"\)?, separated: true \},\s*\]\}/,
+		/<BotMenuPortal\s+label=(?:"File actions"|\{tr\("File actions"\)\})\s+items=\{\[[\s\S]*?\{ action: "attach" as const, label: tr\("Attach to chat"\) \}[\s\S]*?\{ \.\.\.pinItem\(menu\.pinned\), icon: "pin" \},\s*\{ action: "download", label: (?:tr\()?"Download"\)?, separated: true \},\s*\.\.\.\(!menu\.file\.path\.startsWith\("runs\/"\)\s*\?\s*\[\{ action: "delete" as const, label: tr\("Delete"\), danger: true, separated: true \}\]\s*:\s*\[\]\),\s*\]\}/,
 	);
 	assert.match(source("useLibraryHover.ts"), /window\.setTimeout\([\s\S]{0,220}LIBRARY_HOVER_MS/);
 	// Gone on mouse leave (the row, and the whole panel) and on any scroll; a tab switch unmounts the panel.
