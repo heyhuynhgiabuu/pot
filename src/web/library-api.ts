@@ -15,7 +15,10 @@ import {
 	libraryEtag,
 	listLibrary,
 	openLibraryFile,
+	readWidgetSidecarFile,
+	WidgetDataConflictError,
 	writeLibraryMarkdownFile,
+	writeWidgetSidecarFile,
 } from "../core/library.ts";
 import { RUNS_MOUNT } from "../sandbox/run-folders.ts";
 import {
@@ -25,17 +28,64 @@ import {
 } from "../shared/media-limits.ts";
 import type { ApiResult } from "./api.ts";
 import { resolveBot } from "./api.ts";
-import { HttpError } from "./http.ts";
+import { HttpError, onlyFields, sendJson } from "./http.ts";
 
 /** Largest file served `inline`; a bigger one is an attachment (5 MiB). */
 export const LIBRARY_INLINE_MAX_BYTES = 5 * 1024 * 1024;
 /** Maximum JSON body size for `PUT /api/bots/:slug/library/file` (room for JSON-escaped 512 KiB Markdown). */
 export const LIBRARY_DOC_BODY_LIMIT = 3 * 1024 * 1024;
+/** Maximum JSON body size for `PUT /api/bots/:slug/library/widget/data` (compact 1 MiB sidecar plus envelope). */
+export const LIBRARY_WIDGET_DATA_BODY_LIMIT = Math.floor(1.25 * 1024 * 1024);
 /** Strict offline sandbox CSP for HTML widget previews framed by authenticated `GET /`. */
 export const WIDGET_CSP =
 	"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts; frame-ancestors 'self'";
 const WIDGET_PERMISSIONS_POLICY =
 	"camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-read=(), clipboard-write=()";
+// Self-contained window.pi bridge injected only when ?bridge=1 is requested.
+const WIDGET_BRIDGE_SCRIPT = `<script>(function(){"use strict";var w=window,p=w.parent,sendRaw=p&&p!==w&&typeof p.postMessage==="function"?p.postMessage.bind(p):null,pending=new Map(),seq=0;function post(msg){if(sendRaw)try{sendRaw(msg,"*");}catch(_){}}function call(payload){if(!sendRaw)return Promise.reject(new Error("bridge unavailable"));var id="w-"+(++seq);return new Promise(function(resolve,reject){var timer=payload.type==="pot:send"?null:setTimeout(function(){pending.delete(id);reject(new Error("timeout"));},30000);pending.set(id,{resolve:resolve,reject:reject,timer:timer});try{var m={id:id};for(var k in payload)if(Object.prototype.hasOwnProperty.call(payload,k))m[k]=payload[k];sendRaw(m,"*");}catch(err){if(timer!==null)clearTimeout(timer);pending.delete(id);reject(err);}});}w.addEventListener("message",function(e){if(e.source!==p)return;var d=e.data;if(!d||typeof d!=="object"||d.type!=="pot:reply")return;var item=pending.get(d.id);if(!item)return;pending.delete(d.id);if(item.timer!==null)clearTimeout(item.timer);if(d.ok)item.resolve(d.value);else item.reject(new Error(typeof d.error==="string"?d.error:"request failed"));});w.addEventListener("error",function(e){if(e.target&&e.target!==w)return;var msg=e.message||(e.error&&e.error.message)||"Script error";post({type:"pot:error",message:String(msg),source:typeof e.filename==="string"?e.filename:undefined,line:Number.isInteger(e.lineno)?e.lineno:undefined,col:Number.isInteger(e.colno)?e.colno:undefined});},true);w.addEventListener("unhandledrejection",function(e){var r=e.reason,msg=r instanceof Error?r.message:String(r);post({type:"pot:error",message:msg||"Unhandled rejection"});},true);Object.defineProperty(w,"pi",{value:Object.freeze({version:1,load:function(){return call({type:"pot:load"});},save:function(data){return call({type:"pot:save",data:data});},send:function(text){return call({type:"pot:send",text:text});}}),writable:false,configurable:false,enumerable:true});})();</script>`;
+
+/**
+ * Inject the self-contained `window.pi` bridge script immediately after optional UTF-8 BOM + leading whitespace/HTML
+ * comments + optional `<!doctype ...>` (or immediately after BOM when no doctype is present).
+ */
+export function injectWidgetBridgeHtml(rawBytes: Buffer): Buffer {
+	const html = rawBytes.toString("utf8");
+	const bomLen = html.startsWith("\uFEFF") ? 1 : 0;
+	let pos = bomLen;
+	while (pos < html.length) {
+		const ch = html.charCodeAt(pos);
+		if (ch === 32 || ch === 9 || ch === 10 || ch === 12 || ch === 13) {
+			pos++;
+			continue;
+		}
+		if (html.startsWith("<!--", pos)) {
+			const endComment = html.indexOf("-->", pos + 4);
+			if (endComment < 0) break;
+			pos = endComment + 3;
+			continue;
+		}
+		break;
+	}
+	let insertAt = bomLen;
+	if (html.slice(pos, pos + 9).toLowerCase() === "<!doctype") {
+		let quote: string | undefined;
+		for (let i = pos + 9; i < html.length; i++) {
+			const ch = html[i] as string;
+			if (quote) {
+				if (ch === quote) quote = undefined;
+			} else if (ch === '"' || ch === "'") {
+				quote = ch;
+			} else if (ch === ">") {
+				insertAt = i + 1;
+				break;
+			}
+		}
+	}
+	return Buffer.from(
+		`${html.slice(0, insertAt)}${WIDGET_BRIDGE_SCRIPT}${html.slice(insertAt)}`,
+		"utf8",
+	);
+}
 
 /**
  * `GET /api/bots/:slug/library` → `{ files: [{ path, size, mtime, pinned? }], truncated }`: the regular files of the
@@ -426,7 +476,9 @@ export async function libraryWidgetApi(
 		if (sniffed.kind !== "text") {
 			throw new HttpError(400, "only UTF-8 text HTML files can be previewed as widgets");
 		}
-		const etag = libraryEtag(handle.size, handle.mtimeMs);
+		const withBridge = url.searchParams.get("bridge") === "1";
+		const baseEtag = libraryEtag(handle.size, handle.mtimeMs);
+		const etag = withBridge ? `${baseEtag.slice(0, -1)}-b1"` : baseEtag;
 		const common = {
 			"Content-Security-Policy": WIDGET_CSP,
 			"X-Frame-Options": "SAMEORIGIN",
@@ -440,6 +492,19 @@ export async function libraryWidgetApi(
 		if (matches(req.headers["if-none-match"], etag)) {
 			res.writeHead(304, common);
 			res.end();
+			return undefined;
+		}
+		if (withBridge) {
+			const raw = await handle.readPrefix(handle.size);
+			if (res.destroyed || res.closed) return undefined;
+			const injected = injectWidgetBridgeHtml(raw);
+			res.writeHead(200, {
+				...common,
+				"Content-Type": "text/html; charset=utf-8",
+				"Content-Disposition": "inline",
+				"Content-Length": injected.length,
+			});
+			res.end(req.method === "HEAD" ? undefined : injected);
 			return undefined;
 		}
 		res.writeHead(200, {
@@ -511,6 +576,107 @@ export async function putLibraryFileApi(
 	}
 }
 
+/**
+ * `GET /api/bots/:slug/library/widget/data?path=<html relative path>` → 200 `{ exists, data, etag }` with a strong
+ * SHA-256 `ETag` when the `<dir>/<stem>.json` sidecar exists (`304` on matching `If-None-Match`).
+ */
+export async function getLibraryWidgetDataApi(
+	bot: BotHarness,
+	slug: string,
+	req: IncomingMessage,
+	res: ServerResponse,
+	url: URL,
+): Promise<undefined> {
+	const { record } = await resolveBot(bot, slug); // 404 first
+	if (req.headers["sec-fetch-site"] === "cross-site") {
+		throw new HttpError(403, "cross-site widget requests are not allowed");
+	}
+	try {
+		const result = await readWidgetSidecarFile(
+			bot.libraryRootsFor(record.slug),
+			url.searchParams.get("path") ?? "",
+		);
+		if (result.exists) {
+			if (matches(req.headers["if-none-match"], result.etag)) {
+				res.writeHead(304, { ETag: result.etag, "Cache-Control": "no-store" });
+				res.end();
+				return undefined;
+			}
+			sendJson(res, 200, result, { ETag: result.etag });
+			return undefined;
+		}
+		sendJson(res, 200, result);
+		return undefined;
+	} catch (error) {
+		throw libraryHttpError(error);
+	}
+}
+
+/**
+ * `PUT /api/bots/:slug/library/widget/data?path=<html relative path>` `{ data: <json> }` → 201 (create with
+ * `If-None-Match: *`) or 200 (update with strong `If-Match`). Returns structured 409 on conflict.
+ */
+export async function putLibraryWidgetDataApi(
+	bot: BotHarness,
+	slug: string,
+	req: IncomingMessage,
+	res: ServerResponse,
+	url: URL,
+	body: Record<string, unknown>,
+): Promise<undefined> {
+	const { record } = await resolveBot(bot, slug); // 404 first
+	if (req.headers["sec-fetch-site"] === "cross-site") {
+		throw new HttpError(403, "cross-site widget requests are not allowed");
+	}
+	onlyFields(body, ["data"]);
+	if (!Object.hasOwn(body, "data") || body.data === undefined) {
+		throw new HttpError(400, '"data" is required');
+	}
+	const rawIfMatch =
+		typeof req.headers["if-match"] === "string" ? req.headers["if-match"].trim() : "";
+	const rawIfNoneMatch =
+		typeof req.headers["if-none-match"] === "string" ? req.headers["if-none-match"].trim() : "";
+	if (rawIfMatch !== "" && rawIfNoneMatch !== "") {
+		throw new HttpError(400, "send either If-Match or If-None-Match, not both");
+	}
+	if (rawIfMatch === "" && rawIfNoneMatch === "") {
+		throw new HttpError(400, 'If-Match or If-None-Match: "*" header is required');
+	}
+	if (rawIfNoneMatch !== "" && rawIfNoneMatch !== "*") {
+		throw new HttpError(400, 'If-None-Match must be "*"');
+	}
+	if (rawIfMatch !== "") {
+		const parts = rawIfMatch.split(",").map((part) => part.trim());
+		if (parts.some((part) => part === "" || part === "*" || part.startsWith("W/"))) {
+			throw new HttpError(400, "If-Match must be a strong ETag");
+		}
+	}
+	try {
+		const saved = await writeWidgetSidecarFile(
+			bot.libraryRootsFor(record.slug),
+			url.searchParams.get("path") ?? "",
+			body.data,
+			{
+				...(rawIfMatch !== "" ? { ifMatch: rawIfMatch } : {}),
+				...(rawIfNoneMatch === "*" ? { ifNoneMatch: "*" } : {}),
+			},
+		);
+		sendJson(
+			res,
+			saved.created ? 201 : 200,
+			{ path: saved.path, data: saved.data, etag: saved.etag },
+			{ ETag: saved.etag },
+		);
+		return undefined;
+	} catch (error) {
+		if (error instanceof WidgetDataConflictError) {
+			sendJson(res, 409, { error: error.message, ...(error.current ?? {}) });
+			return undefined;
+		}
+		throw libraryHttpError(error);
+	}
+}
+
 function libraryHttpError(error: unknown): unknown {
 	if (!(error instanceof LibraryError)) return error;
 	const status =
@@ -520,6 +686,8 @@ function libraryHttpError(error: unknown): unknown {
 				? 409
 				: error.problem === "too-large"
 					? 413
-					: 404;
+					: error.problem === "invalid-json"
+						? 422
+						: 404;
 	return new HttpError(status, error.message);
 }

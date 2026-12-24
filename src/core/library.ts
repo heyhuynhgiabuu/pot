@@ -2,7 +2,8 @@
 // `<dataDir>/workspace/<slug>`, listed and read for the owner's browser. The bot writes there, so everything in it is
 // UNTRUSTED: names, symlinks, sizes and bytes. Nothing here follows a symlink out of the workspace or throws on an
 // entry it cannot read.
-import { constants, lstatSync, realpathSync, type Stats } from "node:fs";
+import { createHash } from "node:crypto";
+import { constants, lstatSync, realpathSync, type Stats, unlinkSync } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -13,7 +14,9 @@ import {
 	LIBRARY_DOC_MAX_BYTES,
 	LIBRARY_MAX_FILE_BYTES,
 	LIBRARY_MEDIA_MAX_BYTES,
+	LIBRARY_WIDGET_MAX_BYTES,
 } from "../shared/media-limits.ts";
+import { widgetSidecarRelativePath } from "../shared/widget-bridge.ts";
 import { sniffFile } from "./file-sniff.ts";
 
 export { LIBRARY_DOC_MAX_BYTES, LIBRARY_MAX_FILE_BYTES, LIBRARY_MEDIA_MAX_BYTES };
@@ -32,8 +35,13 @@ export type LibraryListing = { files: LibraryFile[]; truncated: boolean };
 /** Physical roots that compose one bot's workspace view. */
 export type LibraryRoots = { workspace: string; runs: string };
 
-/** `bad-path` (400), `not-found` (404), `conflict` (409: stale If-Match), `too-large` (413). */
-export type LibraryProblem = "bad-path" | "not-found" | "conflict" | "too-large";
+/** `bad-path` (400), `not-found` (404), `conflict` (409: stale If-Match / EEXIST), `too-large` (413), `invalid-json` (422). */
+export type LibraryProblem = "bad-path" | "not-found" | "conflict" | "too-large" | "invalid-json";
+
+/** Strong SHA-256 ETag for widget sidecar JSON bytes so rapid same-ms, same-length saves never collide. */
+export function widgetDataEtag(bytes: Buffer): string {
+	return `"sha256-${createHash("sha256").update(bytes).digest("hex")}"`;
+}
 
 /** Strong ETag derived from file size and whole-ms mtime, shared by GET and PUT. */
 export function libraryEtag(size: number, mtimeMs: number): string {
@@ -158,6 +166,76 @@ type OpenedVerifiedFd = {
 	opened: Stats;
 };
 
+type VerifiedParent = { dirPath: string; dev: number; ino: number };
+
+async function walkVerifiedParents(
+	realRoot: string,
+	segments: readonly string[],
+	notFound: () => LibraryError,
+): Promise<VerifiedParent[]> {
+	const parents: VerifiedParent[] = [];
+	let cursor = realRoot;
+	try {
+		for (let i = 0; i < segments.length - 1; i++) {
+			cursor = path.join(cursor, segments[i] as string);
+			const dirInfo = await lstat(cursor);
+			if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw notFound();
+			parents.push({ dirPath: cursor, dev: dirInfo.dev, ino: dirInfo.ino });
+		}
+	} catch (error) {
+		throw error instanceof LibraryError ? error : notFound();
+	}
+	return parents;
+}
+
+async function verifyOpenedFd(
+	realRoot: string,
+	target: string,
+	parents: readonly VerifiedParent[],
+	handle: Awaited<ReturnType<typeof open>>,
+	opened: Stats,
+	notFound: () => LibraryError,
+): Promise<void> {
+	if (!opened.isFile()) throw notFound();
+	if (process.platform === "linux") {
+		const fdReal = await realpath(`/proc/self/fd/${handle.fd}`);
+		if (!fdReal.startsWith(realRoot + path.sep)) throw notFound();
+		const postLeaf = await lstat(fdReal);
+		if (
+			!postLeaf.isFile() ||
+			postLeaf.isSymbolicLink() ||
+			postLeaf.dev !== opened.dev ||
+			postLeaf.ino !== opened.ino
+		) {
+			throw notFound();
+		}
+		return;
+	}
+	// macOS lacks /proc/self/fd; re-verify synchronously with zero await yields so no JS task can interleave.
+	for (const parent of parents) {
+		const dirInfo = lstatSync(parent.dirPath);
+		if (
+			!dirInfo.isDirectory() ||
+			dirInfo.isSymbolicLink() ||
+			dirInfo.dev !== parent.dev ||
+			dirInfo.ino !== parent.ino
+		) {
+			throw notFound();
+		}
+	}
+	const postReal = realpathSync(target);
+	if (!postReal.startsWith(realRoot + path.sep)) throw notFound();
+	const postLeaf = lstatSync(target);
+	if (
+		!postLeaf.isFile() ||
+		postLeaf.isSymbolicLink() ||
+		postLeaf.dev !== opened.dev ||
+		postLeaf.ino !== opened.ino
+	) {
+		throw notFound();
+	}
+}
+
 /**
  * Open a regular file under `realRoot` without trusting pre-open leaf `lstat`:
  * walks every parent segment with `lstat`, opens directly with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, then verifies the
@@ -171,18 +249,7 @@ export async function openVerifiedWorkspaceFd(
 	tooLargeMessage: string,
 	openFlags: number = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
 ): Promise<OpenedVerifiedFd> {
-	const parents: Array<{ dirPath: string; dev: number; ino: number }> = [];
-	let cursor = realRoot;
-	try {
-		for (let i = 0; i < segments.length - 1; i++) {
-			cursor = path.join(cursor, segments[i] as string);
-			const dirInfo = await lstat(cursor);
-			if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw notFound();
-			parents.push({ dirPath: cursor, dev: dirInfo.dev, ino: dirInfo.ino });
-		}
-	} catch (error) {
-		throw error instanceof LibraryError ? error : notFound();
-	}
+	const parents = await walkVerifiedParents(realRoot, segments, notFound);
 	const target = path.join(realRoot, ...segments);
 	if (!target.startsWith(realRoot + path.sep)) throw notFound();
 	let handle: Awaited<ReturnType<typeof open>>;
@@ -194,44 +261,7 @@ export async function openVerifiedWorkspaceFd(
 	}
 	try {
 		const opened = await handle.stat();
-		if (!opened.isFile()) throw notFound();
-		if (process.platform === "linux") {
-			const fdReal = await realpath(`/proc/self/fd/${handle.fd}`);
-			if (!fdReal.startsWith(realRoot + path.sep)) throw notFound();
-			const postLeaf = await lstat(fdReal);
-			if (
-				!postLeaf.isFile() ||
-				postLeaf.isSymbolicLink() ||
-				postLeaf.dev !== opened.dev ||
-				postLeaf.ino !== opened.ino
-			) {
-				throw notFound();
-			}
-		} else {
-			// macOS lacks /proc/self/fd; re-verify synchronously with zero await yields so no JS task can interleave.
-			for (const parent of parents) {
-				const dirInfo = lstatSync(parent.dirPath);
-				if (
-					!dirInfo.isDirectory() ||
-					dirInfo.isSymbolicLink() ||
-					dirInfo.dev !== parent.dev ||
-					dirInfo.ino !== parent.ino
-				) {
-					throw notFound();
-				}
-			}
-			const postReal = realpathSync(target);
-			if (!postReal.startsWith(realRoot + path.sep)) throw notFound();
-			const postLeaf = lstatSync(target);
-			if (
-				!postLeaf.isFile() ||
-				postLeaf.isSymbolicLink() ||
-				postLeaf.dev !== opened.dev ||
-				postLeaf.ino !== opened.ino
-			) {
-				throw notFound();
-			}
-		}
+		await verifyOpenedFd(realRoot, target, parents, handle, opened, notFound);
 		if (opened.size > maxBytes) throw new LibraryError("too-large", tooLargeMessage);
 		return { handle, opened };
 	} catch (error) {
@@ -643,6 +673,320 @@ export async function writeLibraryMarkdownFile(
 			size: after.size,
 			mtime: mtimeMs,
 			etag: libraryEtag(after.size, mtimeMs),
+		};
+	} finally {
+		await handle.close();
+	}
+}
+
+/** Result of reading a widget's `<dir>/<stem>.json` sidecar file. */
+export type WidgetDataReadResult =
+	{ exists: true; data: unknown; etag: string } | { exists: false; data: null; etag: null };
+
+/** Result of creating or updating a widget's `<dir>/<stem>.json` sidecar file. */
+export type WidgetDataWriteResult = {
+	path: string;
+	data: unknown;
+	etag: string;
+	created: boolean;
+};
+
+/** Raised when a widget sidecar write conflicts with the current file state (`If-None-Match: *` or stale `If-Match`). */
+export class WidgetDataConflictError extends Error {
+	readonly current: WidgetDataReadResult | undefined;
+	constructor(message: string, current?: WidgetDataReadResult) {
+		super(message);
+		this.name = "WidgetDataConflictError";
+		this.current = current;
+	}
+}
+
+const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
+const WIDGET_DATA_TOO_LARGE = "widget data file is too large (over 1 MiB)";
+
+function errnoCode(error: unknown): string | undefined {
+	return error && typeof error === "object" && "code" in error
+		? typeof (error as { code?: unknown }).code === "string"
+			? (error as { code: string }).code
+			: undefined
+		: undefined;
+}
+
+async function resolveWidgetSidecar(
+	roots: LibraryRoots,
+	htmlRelative: string,
+): Promise<{ realRoot: string; sidecarRel: string; sidecarSegments: string[] }> {
+	const htmlSegments = checkRelativePath(htmlRelative);
+	if (htmlSegments.some((segment) => segment === "")) {
+		throw new LibraryError("bad-path", "path contains an empty segment");
+	}
+	if (htmlSegments[0] === RUNS_MOUNT) {
+		throw new LibraryError("bad-path", "run files do not support widget data");
+	}
+	const sidecarRel = widgetSidecarRelativePath(htmlRelative);
+	if (!sidecarRel) {
+		throw new LibraryError("bad-path", "only .html and .htm widget files have sidecar data");
+	}
+	const notFound = () => new LibraryError("not-found", "no such file in the library");
+	const resolvedRoot = path.resolve(roots.workspace);
+	const lexical = path.resolve(resolvedRoot, ...htmlSegments);
+	if (!lexical.startsWith(resolvedRoot + path.sep)) {
+		throw new LibraryError("bad-path", "path leaves the workspace");
+	}
+	let realRoot: string;
+	try {
+		realRoot = await realpath(resolvedRoot);
+	} catch (error) {
+		throw error instanceof LibraryError ? error : notFound();
+	}
+	// Verify the HTML widget itself exists as a contained regular file before touching its sibling sidecar.
+	const { handle } = await openVerifiedWorkspaceFd(
+		realRoot,
+		htmlSegments,
+		LIBRARY_WIDGET_MAX_BYTES,
+		notFound,
+		"that HTML file is too big to preview here (over 1 MiB)",
+	);
+	await handle.close().catch(() => {});
+	return { realRoot, sidecarRel, sidecarSegments: sidecarRel.split("/") };
+}
+
+async function readFdBounded(
+	handle: Awaited<ReturnType<typeof open>>,
+	maxBytes: number,
+): Promise<Buffer> {
+	const buf = Buffer.allocUnsafe(maxBytes + 1);
+	let total = 0;
+	while (total <= maxBytes) {
+		const { bytesRead } = await handle.read(buf, total, buf.length - total, total);
+		if (bytesRead === 0) break;
+		total += bytesRead;
+	}
+	if (total > maxBytes) {
+		throw new LibraryError("too-large", WIDGET_DATA_TOO_LARGE);
+	}
+	return buf.subarray(0, total);
+}
+
+function parseWidgetJsonBytes(bytes: Buffer): unknown {
+	let text: string;
+	try {
+		text = utf8Fatal.decode(bytes);
+	} catch {
+		throw new LibraryError("invalid-json", "widget data file is not valid UTF-8");
+	}
+	try {
+		return JSON.parse(text);
+	} catch {
+		throw new LibraryError("invalid-json", "widget data file is not valid JSON");
+	}
+}
+
+async function readExistingSidecarIfValid(
+	realRoot: string,
+	sidecarSegments: readonly string[],
+	notFound: () => LibraryError,
+): Promise<WidgetDataReadResult | undefined> {
+	try {
+		const { handle } = await openVerifiedWorkspaceFd(
+			realRoot,
+			sidecarSegments,
+			LIBRARY_WIDGET_MAX_BYTES,
+			notFound,
+			WIDGET_DATA_TOO_LARGE,
+		);
+		try {
+			const bytes = await readFdBounded(handle, LIBRARY_WIDGET_MAX_BYTES);
+			return { exists: true, data: parseWidgetJsonBytes(bytes), etag: widgetDataEtag(bytes) };
+		} finally {
+			await handle.close().catch(() => {});
+		}
+	} catch {
+		return undefined;
+	}
+}
+
+function unlinkIfSameInode(target: string, opened: Stats): void {
+	try {
+		const info = lstatSync(target);
+		if (
+			!info.isSymbolicLink() &&
+			info.isFile() &&
+			info.dev === opened.dev &&
+			info.ino === opened.ino
+		) {
+			unlinkSync(target);
+		}
+	} catch {
+		// Best-effort cleanup only; preserve the original error.
+	}
+}
+
+/**
+ * Read the `<dir>/<stem>.json` sidecar for an existing `.html`/`.htm` widget inside `roots.workspace`.
+ * Returns `{ exists: false, data: null, etag: null }` when the sidecar does not exist; throws `LibraryError` on
+ * missing widget, symlinks, invalid UTF-8/JSON (`invalid-json`), or files over `LIBRARY_WIDGET_MAX_BYTES` (`too-large`).
+ */
+export async function readWidgetSidecarFile(
+	roots: LibraryRoots,
+	htmlRelative: string,
+): Promise<WidgetDataReadResult> {
+	const { realRoot, sidecarSegments } = await resolveWidgetSidecar(roots, htmlRelative);
+	const notFound = () => new LibraryError("not-found", "no such file in the library");
+	await walkVerifiedParents(realRoot, sidecarSegments, notFound);
+	const target = path.join(realRoot, ...sidecarSegments);
+	if (!target.startsWith(realRoot + path.sep)) throw notFound();
+	try {
+		const info = await lstat(target);
+		if (info.isSymbolicLink() || !info.isFile()) throw notFound();
+	} catch (error) {
+		if (errnoCode(error) === "ENOENT") return { exists: false, data: null, etag: null };
+		throw error instanceof LibraryError ? error : notFound();
+	}
+	const { handle } = await openVerifiedWorkspaceFd(
+		realRoot,
+		sidecarSegments,
+		LIBRARY_WIDGET_MAX_BYTES,
+		notFound,
+		WIDGET_DATA_TOO_LARGE,
+	);
+	try {
+		const bytes = await readFdBounded(handle, LIBRARY_WIDGET_MAX_BYTES);
+		return { exists: true, data: parseWidgetJsonBytes(bytes), etag: widgetDataEtag(bytes) };
+	} finally {
+		await handle.close().catch(() => {});
+	}
+}
+
+/**
+ * Create (`ifNoneMatch: "*"`) or update (`ifMatch: "<sha256-...>"`) the `<dir>/<stem>.json` sidecar of an existing
+ * `.html`/`.htm` widget inside `roots.workspace` with compact JSON, post-open FD verification, and `0644` mode.
+ */
+export async function writeWidgetSidecarFile(
+	roots: LibraryRoots,
+	htmlRelative: string,
+	data: unknown,
+	options: { ifMatch?: string; ifNoneMatch?: string },
+): Promise<WidgetDataWriteResult> {
+	const createMode = options.ifNoneMatch === "*";
+	if (createMode === (options.ifMatch !== undefined)) {
+		throw new LibraryError("bad-path", 'specify either If-Match or If-None-Match: "*"');
+	}
+	let serialized: string | undefined;
+	try {
+		serialized = JSON.stringify(data);
+	} catch {
+		throw new LibraryError("invalid-json", "widget data must be JSON-serializable");
+	}
+	if (typeof serialized !== "string") {
+		throw new LibraryError("invalid-json", "widget data must be JSON-serializable");
+	}
+	const buf = Buffer.from(`${serialized}\n`, "utf8");
+	if (buf.length > LIBRARY_WIDGET_MAX_BYTES) {
+		throw new LibraryError("too-large", WIDGET_DATA_TOO_LARGE);
+	}
+	const { realRoot, sidecarRel, sidecarSegments } = await resolveWidgetSidecar(roots, htmlRelative);
+	const notFound = () => new LibraryError("not-found", "no such file in the library");
+	const target = path.join(realRoot, ...sidecarSegments);
+	if (!target.startsWith(realRoot + path.sep)) throw notFound();
+
+	if (createMode) {
+		const parents = await walkVerifiedParents(realRoot, sidecarSegments, notFound);
+		let handle: Awaited<ReturnType<typeof open>>;
+		try {
+			// Mode 0644 matches src/core/uploads.ts so the bot's VM guest can read/edit the sidecar file.
+			handle = await open(
+				target,
+				constants.O_WRONLY |
+					constants.O_CREAT |
+					constants.O_EXCL |
+					constants.O_NOFOLLOW |
+					constants.O_NONBLOCK,
+				0o644,
+			);
+		} catch (error) {
+			if (errnoCode(error) === "EEXIST") {
+				const current = await readExistingSidecarIfValid(realRoot, sidecarSegments, notFound);
+				throw new WidgetDataConflictError("widget data file already exists", current);
+			}
+			throw notFound();
+		}
+		let opened: Stats | undefined;
+		try {
+			opened = await handle.stat();
+			await verifyOpenedFd(realRoot, target, parents, handle, opened, notFound);
+			let written = 0;
+			while (written < buf.length) {
+				const { bytesWritten } = await handle.write(buf, written, buf.length - written, written);
+				if (bytesWritten === 0) throw new Error("short write while creating widget data file");
+				written += bytesWritten;
+			}
+		} catch (error) {
+			await handle.close().catch(() => {});
+			if (opened) unlinkIfSameInode(target, opened);
+			throw error;
+		}
+		await handle.close();
+		return {
+			path: sidecarRel,
+			data: JSON.parse(serialized),
+			etag: widgetDataEtag(buf),
+			created: true,
+		};
+	}
+
+	await walkVerifiedParents(realRoot, sidecarSegments, notFound);
+	try {
+		const info = await lstat(target);
+		if (info.isSymbolicLink() || !info.isFile()) throw notFound();
+	} catch (error) {
+		if (errnoCode(error) === "ENOENT") {
+			throw new WidgetDataConflictError("widget data file does not exist", {
+				exists: false,
+				data: null,
+				etag: null,
+			});
+		}
+		throw error instanceof LibraryError ? error : notFound();
+	}
+	// O_RDWR is required so we verify existing bytes' SHA-256 ETag on the same descriptor before overwriting.
+	const { handle } = await openVerifiedWorkspaceFd(
+		realRoot,
+		sidecarSegments,
+		LIBRARY_WIDGET_MAX_BYTES,
+		notFound,
+		WIDGET_DATA_TOO_LARGE,
+		constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+	);
+	try {
+		const existingBytes = await readFdBounded(handle, LIBRARY_WIDGET_MAX_BYTES);
+		const currentEtag = widgetDataEtag(existingBytes);
+		if (!matchesIfMatch(options.ifMatch, currentEtag)) {
+			let current: WidgetDataReadResult | undefined;
+			try {
+				current = {
+					exists: true,
+					data: parseWidgetJsonBytes(existingBytes),
+					etag: currentEtag,
+				};
+			} catch {
+				current = undefined;
+			}
+			throw new WidgetDataConflictError("widget data file changed on disk", current);
+		}
+		let written = 0;
+		while (written < buf.length) {
+			const { bytesWritten } = await handle.write(buf, written, buf.length - written, written);
+			if (bytesWritten === 0) throw new Error("short write while saving widget data file");
+			written += bytesWritten;
+		}
+		// Truncate strictly after writing all bytes so a failed write never destroys the prior file contents.
+		await handle.truncate(buf.length);
+		return {
+			path: sidecarRel,
+			data: JSON.parse(serialized),
+			etag: widgetDataEtag(buf),
+			created: false,
 		};
 	} finally {
 		await handle.close();

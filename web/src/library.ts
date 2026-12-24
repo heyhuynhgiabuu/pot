@@ -48,8 +48,13 @@ export function libraryFileUrl(slug: string, path: string): string {
 }
 
 /** The dedicated sandboxed preview URL for `.html`/`.htm` Library files framed by the authenticated app shell. */
-export function libraryWidgetUrl(slug: string, path: string): string {
-	return `/api/bots/${encodeURIComponent(slug)}/library/widget?path=${encodeURIComponent(path)}`;
+export function libraryWidgetUrl(
+	slug: string,
+	path: string,
+	options?: { bridge?: boolean },
+): string {
+	const base = `/api/bots/${encodeURIComponent(slug)}/library/widget?path=${encodeURIComponent(path)}`;
+	return options?.bridge ? `${base}&bridge=1` : base;
 }
 
 export type FileKind = "image" | "video" | "audio" | "text" | "pdf" | "other";

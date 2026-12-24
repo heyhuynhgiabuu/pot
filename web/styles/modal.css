@@ -362,6 +362,62 @@ dialog:modal {
 	line-height: 16px;
 }
 
+.library-widget-banner {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: 10px;
+	border: 1px solid var(--line);
+	background: var(--sunken);
+}
+
+.library-widget-banner-error {
+	border-color: var(--bad-edge);
+	background: var(--bad-wash);
+}
+
+.library-widget-banner-title {
+	margin: 0;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--ink);
+}
+
+.library-widget-banner-error .library-widget-banner-title {
+	color: var(--bad);
+}
+
+.library-widget-banner-text {
+	margin: 0;
+	padding: 8px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--line);
+	background: var(--sheet);
+	color: var(--ink);
+	font-size: 13px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.library-widget-error-list {
+	margin: 0;
+	padding-left: 18px;
+	color: var(--ink);
+	font-family: var(--mono);
+	font-size: 12px;
+	line-height: 1.45;
+	overflow-wrap: anywhere;
+}
+
+.library-widget-banner-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
 .library-widget-source {
 	margin: 0;
 	max-height: 65vh;
@@ -607,7 +663,8 @@ dialog:modal {
 	}
 
 	.library-doc-actions button,
-	.library-doc-download {
+	.library-doc-download,
+	.library-widget-banner-actions button {
 		min-height: 44px;
 	}
 
