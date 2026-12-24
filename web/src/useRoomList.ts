@@ -35,6 +35,7 @@ export function useRoomList(
 	const [rooms, setRooms] = useState<RoomInfo[] | undefined>();
 	const [roomsPollId, setRoomsPollId] = useState(0);
 	const pollSeq = useRef(0);
+	const appliedPoll = useRef(0);
 	const latestRoomsPollId = useCallback(() => pollSeq.current, []);
 	const [openRoom, setOpenRoom] = useState<string | undefined>();
 	const [newRoom, setNewRoom] = useState(false);
@@ -52,7 +53,8 @@ export function useRoomList(
 			const started = Date.now();
 			try {
 				const list = await api.rooms();
-				if (!live) return;
+				if (!live || pollId < appliedPoll.current) return;
+				appliedPoll.current = pollId;
 				const known = new Set(list.map((room) => room.id));
 				const merged = list.map((room) => {
 					const fresh = freshRooms.current.get(room.id);

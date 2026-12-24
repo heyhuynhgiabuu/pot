@@ -32,8 +32,8 @@ function applyItemOverlay<T extends { seenEntryId?: number | null; markedUnread?
 	key: string,
 	optimistic: OptimisticSeenState,
 ): T {
-	const optSeen = optimistic.seen[key];
-	const optUnread = optimistic.unread[key];
+	const optSeen = Object.hasOwn(optimistic.seen, key) ? optimistic.seen[key] : undefined;
+	const optUnread = Object.hasOwn(optimistic.unread, key) ? optimistic.unread[key] : undefined;
 	const nextSeen =
 		optSeen !== undefined ? Math.max(item.seenEntryId ?? 0, optSeen) : item.seenEntryId;
 	const nextUnread =
@@ -134,6 +134,7 @@ export function useSeenSync(options: {
 	const seenRef = useRef(seen);
 	const [optimistic, setOptimistic] = useState<OptimisticSeenState>(EMPTY_OPTIMISTIC);
 	const opSeq = useRef(0);
+	const latestOp = useRef(new Map<string, number>());
 	const callbacks = useRef({
 		latestBotsPollId,
 		latestRoomsPollId,
@@ -207,6 +208,7 @@ export function useSeenSync(options: {
 	const markBotUnread = useCallback((bot: BotInfo): void => {
 		const slug = bot.slug;
 		const opId = ++opSeq.current;
+		latestOp.current.set(slug, opId);
 		const startedPoll = callbacks.current.latestBotsPollId?.() ?? 0;
 		setOptimistic((prev) => ({
 			seen: prev.seen,
@@ -238,6 +240,7 @@ export function useSeenSync(options: {
 					callbacks.current.onUnauthorized?.();
 					return;
 				}
+				if (latestOp.current.get(slug) !== opId) return;
 				setOptimistic((prev) => {
 					if (prev.unread[slug]?.opId !== opId) return prev;
 					const unread = Object.assign(
@@ -256,6 +259,7 @@ export function useSeenSync(options: {
 
 	const acknowledgeSeen = useCallback((target: string, entryId: number): void => {
 		const opId = ++opSeq.current;
+		latestOp.current.set(target, opId);
 		const pollId = target.startsWith("room:")
 			? (callbacks.current.latestRoomsPollId?.() ?? 0)
 			: (callbacks.current.latestBotsPollId?.() ?? 0);
@@ -275,6 +279,7 @@ export function useSeenSync(options: {
 
 	const acknowledgeUnreadCleared = useCallback((target: string): void => {
 		const opId = ++opSeq.current;
+		latestOp.current.set(target, opId);
 		const pollId = target.startsWith("room:")
 			? (callbacks.current.latestRoomsPollId?.() ?? 0)
 			: (callbacks.current.latestBotsPollId?.() ?? 0);

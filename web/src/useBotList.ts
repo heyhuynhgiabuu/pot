@@ -42,6 +42,7 @@ export function useBotList(options: {
 	const [bots, setBots] = useState<BotInfo[] | undefined>();
 	const [botsPollId, setBotsPollId] = useState(0);
 	const pollSeq = useRef(0);
+	const appliedPoll = useRef(0);
 	const latestBotsPollId = useCallback(() => pollSeq.current, []);
 	const [selected, setSelected] = useState<string | undefined>();
 	const [now, setNow] = useState(() => Date.now());
@@ -109,7 +110,8 @@ export function useBotList(options: {
 				const epoch = botMoves.epoch();
 				const fetched = await api.bots();
 				// A move that settled while this request ran makes it stale (the next poll is fresh); one still in flight keeps its order.
-				if (!live || epoch !== botMoves.epoch()) return;
+				if (!live || epoch !== botMoves.epoch() || pollId < appliedPoll.current) return;
+				appliedPoll.current = pollId;
 				const list = avatarChanges.merge(botMoves.keep(fetched), since);
 				setBots(list);
 				setBotsPollId(pollId);

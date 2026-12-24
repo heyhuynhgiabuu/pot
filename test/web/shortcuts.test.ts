@@ -301,6 +301,13 @@ test("applySeenOverlay and pruneOptimistic guard optimistic unread against stale
 	const afterDelete = pruneOptimistic(pending, "bot", [], 10);
 	assert.equal(afterDelete.seen.ada, undefined);
 	assert.equal(afterDelete.unread.ada, undefined, "deleted bot drops all optimistic entries");
+
+	const ctor = [bot({ slug: "constructor", lastActivityAt: 1000, seenEntryId: 2 })];
+	assert.equal(
+		applySeenOverlay(ctor, (b) => b.slug, { seen: {}, unread: {} }),
+		ctor,
+		"prototype keys on plain records must not affect overlay",
+	);
 });
 
 test("Mark as unread is in every bot's menu but the open chat's, after Settings…", () => {

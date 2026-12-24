@@ -70,9 +70,10 @@ export async function resolveRoom(
 }
 
 /**
- * One room in the list: `{ id, title, members: [{slug,name}], readOnly, busy, lastActivityAt, preview, createdAt }`.
- * `title` is the user's title, else the member names joined. `busy` = a chain is running or waiting. `lastActivityAt` and
- * `preview` come from the newest `ACTIVITY_WINDOW` log entries (a bounded read); a bot's preview starts with its name.
+ * One room in the list: `{ id, title, members: [{slug,name}], readOnly, busy, lastActivityAt, lastActivityEntryId,
+ * seenEntryId, markedUnread?, preview, createdAt }`. `title` is the user's title, else the member names joined.
+ * `busy` = a chain is running or waiting. `lastActivityAt` / `lastActivityEntryId` and `preview` come from the newest
+ * `ACTIVITY_WINDOW` log entries (a bounded read); a bot's preview starts with its name.
  */
 async function roomDto(
 	bot: BotHarness,
