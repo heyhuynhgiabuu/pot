@@ -8,6 +8,7 @@ import WebKit
 @MainActor
 public final class PotWindowController: NSWindowController, NSWindowDelegate {
 	public var onClose: ((PotWindowController) -> Void)?
+	public var onBecomeMain: ((PotWindowController) -> Void)?
 	public var onAppearanceChange: ((HostAppearance) -> Void)?
 	public var onBadgeChange: ((Int) -> Void)?
 	public var onOpenInNewWindow: ((URL) -> Void)?
@@ -170,6 +171,10 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 
 	public func openTarget(_ target: String) {
 		bridge.send(.open(target: target))
+	}
+
+	public func windowDidBecomeMain(_ notification: Notification) {
+		onBecomeMain?(self)
 	}
 
 	public func windowWillClose(_ notification: Notification) {
