@@ -414,10 +414,14 @@ export async function handleLiveVoiceUpgrade(options: {
 	}
 
 	if (socket.destroyed) return;
+	if (isStillAuthorized && !isStillAuthorized()) {
+		rejectWebSocketUpgrade(socket, 401, "sign in required");
+		return;
+	}
 	const ws = acceptWebSocket(req, socket, head);
 	if (!ws || ws.closed) return;
 
-	let bridge: LiveVoiceBridgeHandle;
+	let bridge: LiveVoiceBridgeHandle | undefined;
 	try {
 		bridge = await startLiveVoiceBridge({
 			bot,
@@ -426,7 +430,15 @@ export async function handleLiveVoiceUpgrade(options: {
 			lang: langParam,
 			client: {
 				sendJson: (msg) => ws.sendJson(msg),
-				onMessage: (cb) => ws.onMessage(cb),
+				onMessage: (cb) =>
+					ws.onMessage((data) => {
+						if (isStillAuthorized && !isStillAuthorized()) {
+							if (bridge) bridge.close("token expired");
+							else ws.close(1008, "token expired");
+							return;
+						}
+						cb(data);
+					}),
 				onClose: (cb) => ws.onClose(() => cb()),
 				close: (code, reason) => ws.close(code, reason),
 			},
@@ -436,16 +448,27 @@ export async function handleLiveVoiceUpgrade(options: {
 		ws.close(1011, "live voice unavailable");
 		return;
 	}
+	const activeBridge = bridge;
 	if (ws.closed) {
-		bridge.close("client disconnected");
+		activeBridge.close("client disconnected");
 		return;
 	}
 	if (isStillAuthorized && !isStillAuthorized()) {
-		bridge.close("revoked");
+		activeBridge.close("revoked");
 		return;
 	}
-	activeBridges.set(bridge, deviceTokenId);
+	const authTimer = isStillAuthorized
+		? setInterval(() => {
+				if (!isStillAuthorized()) {
+					clearInterval(authTimer);
+					activeBridge.close("token expired");
+				}
+			}, 15_000)
+		: undefined;
+	authTimer?.unref();
+	activeBridges.set(activeBridge, deviceTokenId);
 	ws.onClose(() => {
-		activeBridges.delete(bridge);
+		if (authTimer) clearInterval(authTimer);
+		activeBridges.delete(activeBridge);
 	});
 }

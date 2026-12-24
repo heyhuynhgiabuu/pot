@@ -21,6 +21,20 @@ import { SessionStore } from "../../src/web/session-store.ts";
 import { openRoomsBot } from "../helpers/rooms-bot.ts";
 import { httpRequest, openSse, signIn, tempDir } from "./helpers.ts";
 
+function encodeMaskedTextFrame(text: string): Buffer {
+	const payload = Buffer.from(text, "utf8");
+	const mask = Buffer.from([1, 2, 3, 4]);
+	const header = Buffer.allocUnsafe(6);
+	header[0] = 0x81;
+	header[1] = 0x80 | payload.length;
+	mask.copy(header, 2);
+	const masked = Buffer.allocUnsafe(payload.length);
+	for (let i = 0; i < payload.length; i++) {
+		masked[i] = (payload[i] as number) ^ (mask[i % 4] as number);
+	}
+	return Buffer.concat([header, masked]);
+}
+
 function rawUpgrade(
 	port: number,
 	reqPath: string,
@@ -30,6 +44,7 @@ function rawUpgrade(
 	headers: http.IncomingHttpHeaders;
 	body: string;
 	closed?: Promise<void>;
+	sendText?: (text: string) => void;
 }> {
 	return new Promise((resolve, reject) => {
 		const req = http.request({
@@ -66,7 +81,15 @@ function rawUpgrade(
 			});
 			socket.on("error", () => {});
 			socket.resume();
-			resolve({ status: 101, headers: res.headers, body: "", closed });
+			resolve({
+				status: 101,
+				headers: res.headers,
+				body: "",
+				closed,
+				sendText: (text: string) => {
+					socket.write(encodeMaskedTextFrame(text));
+				},
+			});
 		});
 		req.on("error", reject);
 		req.end();
@@ -407,6 +430,32 @@ test("HTTP/SSE/WS: Bearer isolation, exact scope allowlist, dedicated limiter, O
 			),
 		]);
 		assert.ok(upstreamClosed.length >= 1, "revoking device token must close live voice bridge");
+
+		// Expired voice:live token closes its open WS bridge as soon as a client frame arrives after expiresAt.
+		const shortVoice = deviceTokenStore.create({
+			label: "Short Voice",
+			scopes: ["voice:live"],
+			now: clock,
+			expiresAt: clock + 1_000,
+		});
+		const closedBeforeExpiry = upstreamClosed.length;
+		const expWs = await rawUpgrade(web.port, `/api/voice/live/ws?bot=${PRIMARY_SLUG}`, {
+			Authorization: `Bearer ${shortVoice.token}`,
+		});
+		assert.equal(expWs.status, 101);
+		assert.ok(expWs.sendText, "expected upgrade socket writer");
+		clock += 2_000;
+		expWs.sendText("{}");
+		await Promise.race([
+			expWs.closed,
+			new Promise((_, reject) =>
+				setTimeout(() => reject(new Error("live voice WS stayed open after token expiry")), 1000),
+			),
+		]);
+		assert.ok(
+			upstreamClosed.length > closedBeforeExpiry,
+			"expired device token must close live voice bridge on message",
+		);
 
 		// Invalid Bearer never falls back to valid Cookie and charges dedicated deviceAuthLimiter (not /signin authLimiter).
 		const bad1 = await httpRequest(`${web.url}/api/bots`, "GET", {
