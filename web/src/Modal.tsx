@@ -12,6 +12,7 @@ import {
 	type PointerEvent,
 	type ReactNode,
 	type RefObject,
+	type TouchEvent,
 	useEffect,
 	useLayoutEffect,
 	useRef,
@@ -45,6 +46,10 @@ export function Modal(props: {
 	dialogRef?: RefObject<HTMLDialogElement | null>;
 	/** Keys pressed inside the dialog (the palette's arrows and its own Esc). */
 	onKeyDown?: (event: KeyboardEvent<HTMLDialogElement>) => void;
+	/** Optional touch handlers for horizontal sheet swipes. */
+	onTouchStart?: (event: TouchEvent<HTMLDialogElement>) => void;
+	onTouchEnd?: (event: TouchEvent<HTMLDialogElement>) => void;
+	onTouchCancel?: () => void;
 	/** The element that gets the focus back; wins over whatever had the focus when this mounted (a hand-over from another dialog). */
 	opener?: HTMLElement;
 	/** Ref checked on unmount: when true, leaves focus management to the caller (e.g. jump-to-message). */
@@ -65,6 +70,9 @@ export function Modal(props: {
 		canClose = true,
 		dialogRef,
 		onKeyDown,
+		onTouchStart,
+		onTouchEnd,
+		onTouchCancel,
 		tabIndex,
 		opener: given,
 		skipRestoreFocus,
@@ -204,6 +212,9 @@ export function Modal(props: {
 			aria-describedby={describedBy}
 			tabIndex={tabIndex}
 			onKeyDown={onKeyDown}
+			onTouchStart={onTouchStart}
+			onTouchEnd={onTouchEnd}
+			onTouchCancel={onTouchCancel}
 			onPointerDown={onPointerDown}
 			onPointerUp={onPointerUp}
 		>

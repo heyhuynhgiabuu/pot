@@ -19,6 +19,7 @@ import type {
 	BrowserInspectResult,
 	BrowserStatusView,
 } from "../../src/shared/browser.ts";
+import { createTouchStageTracker, shouldFreezeBrowserViewport } from "./browser-touch.ts";
 import { tr, trPlural } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 
@@ -103,6 +104,10 @@ export function BrowserPane(props: {
 	const [urlDraft, setUrlDraft] = useState(initialStatus?.url ?? "");
 	const [editingUrl, setEditingUrl] = useState(false);
 	const [downloadsOpen, setDownloadsOpen] = useState(false);
+	const [moreOpen, setMoreOpen] = useState(false);
+	const [kbOpen, setKbOpen] = useState(false);
+	const [kbFocused, setKbFocused] = useState(false);
+	const [kbText, setKbText] = useState("");
 	const [commentMode, setCommentMode] = useState(false);
 	const [hoveredEl, setHoveredEl] = useState<BrowserInspectResult | null>(null);
 	const [pickedEl, setPickedEl] = useState<BrowserInspectResult | null>(null);
@@ -114,6 +119,13 @@ export function BrowserPane(props: {
 	const overlayRef = useRef<HTMLCanvasElement>(null);
 	const urlInputRef = useRef<HTMLInputElement>(null);
 	const commentInputRef = useRef<HTMLInputElement>(null);
+	const kbInputRef = useRef<HTMLInputElement>(null);
+	const moreWrapRef = useRef<HTMLDivElement>(null);
+	const moreBtnRef = useRef<HTMLButtonElement>(null);
+	const touchTrackerRef = useRef(createTouchStageTracker());
+	const viewportFrozenRef = useRef(false);
+	const syncViewportRef = useRef<((force: boolean) => void) | null>(null);
+	const sawKbHandoffAt = useRef<number | null>(null);
 	const lastMoveAt = useRef(0);
 	const lastInspectAt = useRef(0);
 	const lastSentViewport = useRef<{ width: number; height: number; dpr: number } | null>(null);
@@ -179,6 +191,24 @@ export function BrowserPane(props: {
 	const vpWidth = frame?.width ?? status?.width ?? 1280;
 	const vpHeight = frame?.height ?? status?.height ?? 800;
 
+	// Auto-open the mobile virtual keyboard bar once per login/2FA handoff on narrow/touch viewports.
+	useEffect(() => {
+		const handoff = status?.handoff;
+		if (!handoff) {
+			sawKbHandoffAt.current = null;
+			return;
+		}
+		if (sawKbHandoffAt.current === handoff.at) return;
+		if (handoff.reason !== "login" && handoff.reason !== "2fa") return;
+		const isMobileOrTouch =
+			typeof window !== "undefined" &&
+			typeof window.matchMedia === "function" &&
+			window.matchMedia("(max-width: 767px), (hover: none)").matches;
+		if (!isMobileOrTouch) return;
+		sawKbHandoffAt.current = handoff.at;
+		setKbOpen(true);
+	}, [status?.handoff]);
+
 	// Sync Chrome's viewport to the actual `.browser-stage` dimensions so the page renders full-bleed without letterboxing.
 	useEffect(() => {
 		const stage = stageRef.current;
@@ -187,7 +217,7 @@ export function BrowserPane(props: {
 		let disposed = false;
 
 		const sync = (force: boolean) => {
-			if (disposed) return;
+			if (disposed || viewportFrozenRef.current) return;
 			const rect = stage.getBoundingClientRect();
 			const width = Math.round(rect.width);
 			const height = Math.round(rect.height);
@@ -218,6 +248,7 @@ export function BrowserPane(props: {
 				.catch(() => {});
 		};
 
+		syncViewportRef.current = sync;
 		sync(true);
 		const schedule = () => {
 			if (timer) clearTimeout(timer);
@@ -227,6 +258,7 @@ export function BrowserPane(props: {
 			window.addEventListener("resize", schedule);
 			return () => {
 				disposed = true;
+				syncViewportRef.current = null;
 				if (timer) clearTimeout(timer);
 				window.removeEventListener("resize", schedule);
 			};
@@ -235,10 +267,49 @@ export function BrowserPane(props: {
 		observer.observe(stage);
 		return () => {
 			disposed = true;
+			syncViewportRef.current = null;
 			if (timer) clearTimeout(timer);
 			observer.disconnect();
 		};
 	}, [slug, postJson]);
+
+	// Freeze remote Chrome viewport resizes while the mobile keyboard bar is open or focused, then re-sync when closed.
+	const activeKb = kbOpen && interactive;
+	useEffect(() => {
+		if (!interactive) {
+			touchTrackerRef.current.onCancel();
+			if (kbFocused) setKbFocused(false);
+			if (kbOpen) setKbOpen(false);
+		}
+		const frozen = shouldFreezeBrowserViewport({
+			kbBarOpen: activeKb,
+			kbFocused: kbFocused && activeKb,
+		});
+		const wasFrozen = viewportFrozenRef.current;
+		viewportFrozenRef.current = frozen;
+		if (wasFrozen && !frozen) syncViewportRef.current?.(false);
+	}, [activeKb, interactive, kbFocused, kbOpen]);
+
+	useEffect(() => {
+		if (!moreOpen) return;
+		const onDown = (event: globalThis.PointerEvent) => {
+			if (event.target instanceof Node && moreWrapRef.current?.contains(event.target)) return;
+			setMoreOpen(false);
+		};
+		const onKey = (event: globalThis.KeyboardEvent) => {
+			if (event.key === "Escape" && !event.defaultPrevented) {
+				event.preventDefault();
+				setMoreOpen(false);
+				moreBtnRef.current?.focus();
+			}
+		};
+		document.addEventListener("pointerdown", onDown);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("pointerdown", onDown);
+			document.removeEventListener("keydown", onKey);
+		};
+	}, [moreOpen]);
 
 	const imageDrawBox = useCallback(() => {
 		const el = imgRef.current;
@@ -329,6 +400,7 @@ export function BrowserPane(props: {
 	);
 
 	const onStageClick = (event: MouseEvent<HTMLDivElement>) => {
+		if (touchTrackerRef.current.shouldSuppressClick(performance.now())) return;
 		const coords = toViewportCoords(event.clientX, event.clientY);
 		if (!coords) return;
 		if (commentMode && status?.active) {
@@ -358,8 +430,40 @@ export function BrowserPane(props: {
 		sendInput({ kind: "click", x: coords.x, y: coords.y, button: "right" });
 	};
 
+	const onStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+		if (!interactive || event.pointerType !== "touch") return;
+		try {
+			event.currentTarget.setPointerCapture?.(event.pointerId);
+		} catch {
+			// Ignore synthetic or already-released pointers without dropping touch tracking.
+		}
+		touchTrackerRef.current.onDown(event.pointerId, event.clientX, event.clientY);
+	};
+
 	const onStagePointerMove = (event: PointerEvent<HTMLDivElement>) => {
 		const now = performance.now();
+		if (interactive && event.pointerType === "touch") {
+			const result = touchTrackerRef.current.onMove(
+				event.pointerId,
+				event.clientX,
+				event.clientY,
+				now,
+			);
+			if (result?.kind === "wheel") {
+				const coords = toViewportCoords(event.clientX, event.clientY) ?? {
+					x: Math.round(vpWidth / 2),
+					y: Math.round(vpHeight / 2),
+				};
+				sendInput({
+					kind: "wheel",
+					x: coords.x,
+					y: coords.y,
+					deltaX: result.deltaX,
+					deltaY: result.deltaY,
+				});
+			}
+			return;
+		}
 		if (commentMode && status?.active && !pickedEl) {
 			if (now - lastInspectAt.current < 140) return;
 			lastInspectAt.current = now;
@@ -376,6 +480,34 @@ export function BrowserPane(props: {
 		const coords = toViewportCoords(event.clientX, event.clientY);
 		if (!coords) return;
 		sendInput({ kind: "move", x: coords.x, y: coords.y });
+	};
+
+	const onStagePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+		if (event.pointerType !== "touch") return;
+		const result = touchTrackerRef.current.onUp(
+			event.pointerId,
+			event.clientX,
+			event.clientY,
+			performance.now(),
+		);
+		if (!interactive) return;
+		if (result?.kind === "tap") {
+			const coords = toViewportCoords(result.x, result.y);
+			if (!coords) return;
+			setError(null);
+			sendInput({ kind: "click", x: coords.x, y: coords.y, button: "left" });
+		}
+	};
+
+	const onStagePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+		if (event.pointerType === "touch") touchTrackerRef.current.onCancel(event.pointerId);
+	};
+
+	const sendKbText = (event: FormEvent<HTMLFormElement>) => {
+		event.preventDefault();
+		if (!interactive || !kbText) return;
+		sendInput({ kind: "text", text: kbText });
+		setKbText("");
 	};
 
 	const onStageWheel = (event: WheelEvent<HTMLDivElement>) => {
@@ -575,7 +707,7 @@ export function BrowserPane(props: {
 			aria-label={tr("{name} live browser", { name: botName })}
 		>
 			<div className="browser-bar">
-				<div className="browser-bar-actions">
+				<div className="browser-bar-actions browser-desktop-only">
 					<button
 						type="button"
 						className="browser-icon-btn"
@@ -641,7 +773,11 @@ export function BrowserPane(props: {
 				<div className="browser-bar-end">
 					<button
 						type="button"
-						className={downloadsOpen ? "browser-icon-btn active" : "browser-icon-btn"}
+						className={
+							downloadsOpen
+								? "browser-icon-btn browser-desktop-only active"
+								: "browser-icon-btn browser-desktop-only"
+						}
 						aria-label={tr("Downloads")}
 						title={tr("Downloads")}
 						aria-expanded={downloadsOpen}
@@ -651,7 +787,11 @@ export function BrowserPane(props: {
 					</button>
 					<button
 						type="button"
-						className={commentMode ? "browser-icon-btn active" : "browser-icon-btn"}
+						className={
+							commentMode
+								? "browser-icon-btn browser-desktop-only active"
+								: "browser-icon-btn browser-desktop-only"
+						}
 						aria-label={tr("Comment on page")}
 						title={tr("Point and comment on an element")}
 						aria-pressed={commentMode}
@@ -668,7 +808,7 @@ export function BrowserPane(props: {
 					</button>
 					<button
 						type="button"
-						className="browser-icon-btn"
+						className="browser-icon-btn browser-desktop-only"
 						aria-label={tr("Attach screenshot to chat")}
 						title={tr("Attach screenshot to chat")}
 						disabled={busy || !frameUrl}
@@ -678,7 +818,7 @@ export function BrowserPane(props: {
 					</button>
 					{safeExternal ? (
 						<a
-							className="browser-icon-btn"
+							className="browser-icon-btn browser-desktop-only"
 							href={safeExternal}
 							target="_blank"
 							rel="noopener noreferrer"
@@ -690,7 +830,7 @@ export function BrowserPane(props: {
 					) : (
 						<button
 							type="button"
-							className="browser-icon-btn"
+							className="browser-icon-btn browser-desktop-only"
 							aria-label={tr("Open in new tab")}
 							title={tr("Open in new tab")}
 							disabled
@@ -710,7 +850,7 @@ export function BrowserPane(props: {
 					{status?.active ? (
 						<button
 							type="button"
-							className="browser-icon-btn"
+							className="browser-icon-btn browser-desktop-only"
 							aria-label={tr("Close browser session")}
 							title={tr("Close browser session")}
 							disabled={busy}
@@ -721,7 +861,7 @@ export function BrowserPane(props: {
 					) : null}
 					<button
 						type="button"
-						className="browser-icon-btn browser-expand-btn"
+						className="browser-icon-btn browser-expand-btn browser-desktop-only"
 						aria-label={expanded ? tr("Restore split view") : tr("Expand browser")}
 						title={expanded ? tr("Restore split view") : tr("Expand browser")}
 						aria-pressed={expanded}
@@ -888,7 +1028,10 @@ export function BrowserPane(props: {
 				}
 				onClick={onStageClick}
 				onContextMenu={onStageContextMenu}
+				onPointerDown={onStagePointerDown}
 				onPointerMove={onStagePointerMove}
+				onPointerUp={onStagePointerUp}
+				onPointerCancel={onStagePointerCancel}
 				onPointerLeave={() => {
 					if (commentMode && !pickedEl) setHoveredEl(null);
 				}}
@@ -925,6 +1068,198 @@ export function BrowserPane(props: {
 						<p>{tr("Connecting live view…")}</p>
 					</div>
 				)}
+			</div>
+
+			{kbOpen && interactive ? (
+				<section className="browser-kb-bar" aria-label={tr("Keyboard")}>
+					<form className="browser-kb-form" onSubmit={sendKbText}>
+						<input
+							ref={kbInputRef}
+							type="text"
+							className="browser-kb-input"
+							aria-label={tr("Type text to send…")}
+							placeholder={tr("Type text to send…")}
+							autoComplete="off"
+							autoCapitalize="off"
+							autoCorrect="off"
+							spellCheck={false}
+							value={kbText}
+							onFocus={() => setKbFocused(true)}
+							onBlur={() => setKbFocused(false)}
+							onChange={(event) => setKbText(event.target.value)}
+						/>
+						<button type="submit" className="browser-kb-key primary" disabled={!kbText}>
+							{tr("Send text")}
+						</button>
+						<button
+							type="button"
+							className="browser-icon-btn"
+							aria-label={tr("Close keyboard bar")}
+							onClick={() => {
+								setKbFocused(false);
+								setKbOpen(false);
+							}}
+						>
+							<Icon name="x" size={16} />
+						</button>
+					</form>
+					<div className="browser-kb-keys">
+						<button
+							type="button"
+							className="browser-kb-key"
+							onClick={() => sendInput({ kind: "keydown", key: "Enter" })}
+						>
+							{tr("Enter")}
+						</button>
+						<button
+							type="button"
+							className="browser-kb-key"
+							onClick={() => sendInput({ kind: "keydown", key: "Tab" })}
+						>
+							{tr("Tab")}
+						</button>
+						<button
+							type="button"
+							className="browser-kb-key"
+							onClick={() => sendInput({ kind: "keydown", key: "Backspace" })}
+						>
+							{tr("Backspace")}
+						</button>
+					</div>
+				</section>
+			) : null}
+
+			<div
+				ref={moreWrapRef}
+				className="browser-mobile-bar"
+				role="toolbar"
+				aria-label={tr("Browser navigation")}
+			>
+				<button
+					type="button"
+					className="browser-icon-btn"
+					aria-label={tr("Back")}
+					disabled={busy || !status?.active || status.canGoBack === false}
+					onClick={() => void runNav("back")}
+				>
+					<Icon name="arrow-left" size={16} />
+				</button>
+				<button
+					type="button"
+					className="browser-icon-btn"
+					aria-label={tr("Forward")}
+					disabled={busy || !status?.active || status.canGoForward === false}
+					onClick={() => void runNav("forward")}
+				>
+					<Icon name="arrow-right" size={16} />
+				</button>
+				<button
+					type="button"
+					className="browser-icon-btn"
+					aria-label={tr("Reload")}
+					disabled={busy || !status?.active}
+					onClick={() => void runNav("reload")}
+				>
+					<Icon name="refresh" size={16} />
+				</button>
+				<button
+					type="button"
+					className={kbOpen && interactive ? "browser-icon-btn active" : "browser-icon-btn"}
+					aria-label={tr("Keyboard")}
+					aria-pressed={kbOpen && interactive}
+					disabled={busy || !interactive}
+					onClick={() => {
+						setMoreOpen(false);
+						const next = !kbOpen;
+						setKbOpen(next);
+						if (!next) setKbFocused(false);
+					}}
+				>
+					<Icon name="keyboard" size={16} />
+				</button>
+				<button
+					type="button"
+					className="browser-icon-btn"
+					aria-label={tr("Attach screenshot to chat")}
+					disabled={busy || !frameUrl}
+					onClick={() => {
+						setMoreOpen(false);
+						void attachScreenshot();
+					}}
+				>
+					<Icon name="camera" size={16} />
+				</button>
+				<button
+					ref={moreBtnRef}
+					type="button"
+					className={moreOpen ? "browser-icon-btn active" : "browser-icon-btn"}
+					aria-label={tr("More browser actions")}
+					aria-expanded={moreOpen}
+					onClick={() => setMoreOpen((prev) => !prev)}
+				>
+					<Icon name="more" size={16} />
+				</button>
+				{moreOpen ? (
+					<div className="browser-more-popover" role="menu" aria-label={tr("More browser actions")}>
+						<button
+							type="button"
+							role="menuitem"
+							className="menu-item"
+							onClick={() => {
+								setMoreOpen(false);
+								setDownloadsOpen((prev) => !prev);
+							}}
+						>
+							<Icon name="install" size={14} />
+							<span>{tr("Downloads")}</span>
+						</button>
+						<button
+							type="button"
+							role="menuitem"
+							className="menu-item"
+							disabled={busy || !status?.active}
+							onClick={() => {
+								setMoreOpen(false);
+								const next = !commentMode;
+								setCommentMode(next);
+								setPickedEl(null);
+								setHoveredEl(null);
+								setCommentText("");
+							}}
+						>
+							<Icon name="target" size={14} />
+							<span>{tr("Comment on page")}</span>
+						</button>
+						{safeExternal ? (
+							<a
+								role="menuitem"
+								className="menu-item"
+								href={safeExternal}
+								target="_blank"
+								rel="noopener noreferrer"
+								onClick={() => setMoreOpen(false)}
+							>
+								<Icon name="external-link" size={14} />
+								<span>{tr("Open in new tab")}</span>
+							</a>
+						) : null}
+						{status?.active ? (
+							<button
+								type="button"
+								role="menuitem"
+								className="menu-item danger-item"
+								disabled={busy}
+								onClick={() => {
+									setMoreOpen(false);
+									void runNav("close");
+								}}
+							>
+								<Icon name="stop" size={14} />
+								<span>{tr("Close browser session")}</span>
+							</button>
+						) : null}
+					</div>
+				) : null}
 			</div>
 
 			<div className="browser-foot">

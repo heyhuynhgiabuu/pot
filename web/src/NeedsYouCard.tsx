@@ -3,7 +3,14 @@
 // skill body — so the owner decides from the whole ask, never a summary. j/k or the arrows move between items, Esc
 // closes, Tab stays inside, focus returns to the opener. Allow/Deny go through the same decision path as the inbox page
 // (App's useInboxDecisions, with its 5 s Undo); snooze never decides the card; a reply is a normal owner message.
-import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	type RefObject,
+	type TouchEvent,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { ApprovalAskBody } from "./ApprovalCard.tsx";
 import { type BotInfo, type NeedsYouItem, newRequestId } from "./api.ts";
 import { canAllowHostInChat, expiryText, SAFETY_LINE, WAITING_WORDS } from "./approvals.ts";
@@ -25,6 +32,7 @@ import {
 } from "./inbox.ts";
 import { Modal } from "./Modal.tsx";
 import { dayLabel } from "./rooms.ts";
+import { classifyHorizontalSwipe, isSwipeIgnoredElement } from "./touch-swipe.ts";
 
 /** The focused "Needs you" card (issue 31): one pending ask at a time over the app — the whole ask exactly as the chat ApprovalCard shows it, with Allow/Deny through the same decision path, snooze and a reply composer. */
 export function NeedsYouCard(props: NeedsYouCardProps) {
@@ -32,6 +40,7 @@ export function NeedsYouCard(props: NeedsYouCardProps) {
 	const [replySending, setReplySending] = useState(false);
 	const dialog = useRef<HTMLDialogElement>(null);
 	const titleRef = useRef<HTMLElement>(null);
+	const swipeStart = useRef<{ x: number; y: number } | null>(null);
 	const opened = useRef(false);
 	const key = itemKey(item);
 	useLayoutEffect(() => {
@@ -83,12 +92,44 @@ export function NeedsYouCard(props: NeedsYouCardProps) {
 		}
 	};
 
+	const onDialogTouchStart = (event: TouchEvent<HTMLDialogElement>): void => {
+		if (position === undefined || replySending || event.touches.length !== 1) {
+			swipeStart.current = null;
+			return;
+		}
+		if (isSwipeIgnoredElement(event.target, dialog.current)) {
+			swipeStart.current = null;
+			return;
+		}
+		const touch = event.touches[0];
+		if (!touch) return;
+		swipeStart.current = { x: touch.clientX, y: touch.clientY };
+	};
+
+	const onDialogTouchEnd = (event: TouchEvent<HTMLDialogElement>): void => {
+		const start = swipeStart.current;
+		swipeStart.current = null;
+		if (!start || position === undefined || replySending || event.changedTouches.length !== 1) {
+			return;
+		}
+		const touch = event.changedTouches[0];
+		if (!touch) return;
+		const dir = classifyHorizontalSwipe(touch.clientX - start.x, touch.clientY - start.y);
+		if (dir === "left" && position.index < position.total - 1) navigate(1);
+		else if (dir === "right" && position.index > 0) navigate(-1);
+	};
+
 	return (
 		<Modal
 			label={tr("Needs you — {announcement}", { announcement })}
 			className="modal needs-you-dialog"
 			onClose={props.onClose}
 			onKeyDown={onDialogKey}
+			onTouchStart={onDialogTouchStart}
+			onTouchEnd={onDialogTouchEnd}
+			onTouchCancel={() => {
+				swipeStart.current = null;
+			}}
 			canClose={!replySending}
 			dialogRef={dialog}
 			tabIndex={-1}
@@ -306,87 +347,89 @@ function NeedsYouBody(
 					{snoozeProblem}
 				</p>
 			) : null}
-			<div className="needs-you-actions">
-				{approval !== undefined ? (
-					pending !== undefined ? (
-						<button type="button" onClick={() => props.onUndo(key)}>
-							{tr("Undo")}
-						</button>
-					) : props.sending.has(key) ? (
-						<span className="quiet">{tr("Sending…")}</span>
-					) : props.sent[key] !== undefined ? (
-						<span className="quiet needs-you-sent">{props.sent[key]}</span>
-					) : canDeny ? (
-						<>
-							{canAllow ? (
-								<>
-									<button
-										type="button"
-										className="primary"
-										aria-label={`${decisionWords("allow", approval)} — ${title}`}
-										onClick={() => decide("allow")}
-									>
-										{decisionWords("allow", approval)}
-									</button>
-									{canAllowHostInChat(approval) ? (
+			<div className="needs-you-footer">
+				<div className="needs-you-actions">
+					{approval !== undefined ? (
+						pending !== undefined ? (
+							<button type="button" onClick={() => props.onUndo(key)}>
+								{tr("Undo")}
+							</button>
+						) : props.sending.has(key) ? (
+							<span className="quiet">{tr("Sending…")}</span>
+						) : props.sent[key] !== undefined ? (
+							<span className="quiet needs-you-sent">{props.sent[key]}</span>
+						) : canDeny ? (
+							<>
+								{canAllow ? (
+									<>
 										<button
 											type="button"
-											aria-label={`${decisionWords("allow", approval, "chat")} — ${title}`}
-											onClick={() => decide("allow", "chat")}
+											className="primary"
+											aria-label={`${decisionWords("allow", approval)} — ${title}`}
+											onClick={() => decide("allow")}
 										>
-											{decisionWords("allow", approval, "chat")}
+											{decisionWords("allow", approval)}
 										</button>
-									) : null}
-								</>
-							) : null}
+										{canAllowHostInChat(approval) ? (
+											<button
+												type="button"
+												aria-label={`${decisionWords("allow", approval, "chat")} — ${title}`}
+												onClick={() => decide("allow", "chat")}
+											>
+												{decisionWords("allow", approval, "chat")}
+											</button>
+										) : null}
+									</>
+								) : null}
+								<button
+									type="button"
+									aria-label={`${tr("Deny")} — ${title}`}
+									onClick={() => decide("deny")}
+								>
+									{tr("Deny")}
+								</button>
+							</>
+						) : null
+					) : null}
+					<button type="button" className="ghost" onClick={() => props.onOpenChat(item)}>
+						{item.kind === "job"
+							? tr("Open job")
+							: isRoomCard
+								? tr("Open the group chat")
+								: tr("Open in chat")}
+					</button>
+					{!snoozed ? (
+						<span className="needs-you-snooze-wrap">
 							<button
 								type="button"
-								aria-label={`${tr("Deny")} — ${title}`}
-								onClick={() => decide("deny")}
+								className="ghost"
+								aria-expanded={snoozeOpen}
+								onClick={() => setSnoozeOpen((open) => !open)}
 							>
-								{tr("Deny")}
+								{tr("Snooze")}
 							</button>
-						</>
-					) : null
-				) : null}
-				<button type="button" className="ghost" onClick={() => props.onOpenChat(item)}>
-					{item.kind === "job"
-						? tr("Open job")
-						: isRoomCard
-							? tr("Open the group chat")
-							: tr("Open in chat")}
-				</button>
-				{!snoozed ? (
-					<span className="needs-you-snooze-wrap">
-						<button
-							type="button"
-							className="ghost"
-							aria-expanded={snoozeOpen}
-							onClick={() => setSnoozeOpen((open) => !open)}
-						>
-							{tr("Snooze")}
+							{snoozeOpen ? (
+								<span className="needs-you-snooze-menu" role="menu">
+									{snoozeOptions(now, props.timeZone).map((option) => (
+										<button
+											key={option.id}
+											type="button"
+											className="menu-item"
+											role="menuitem"
+											onClick={() => void snooze(option.until)}
+										>
+											{option.words}
+										</button>
+									))}
+								</span>
+							) : null}
+						</span>
+					) : (
+						<button type="button" className="ghost" onClick={() => void bringBack()}>
+							{tr("Bring back now")}
 						</button>
-						{snoozeOpen ? (
-							<span className="needs-you-snooze-menu" role="menu">
-								{snoozeOptions(now, props.timeZone).map((option) => (
-									<button
-										key={option.id}
-										type="button"
-										className="menu-item"
-										role="menuitem"
-										onClick={() => void snooze(option.until)}
-									>
-										{option.words}
-									</button>
-								))}
-							</span>
-						) : null}
-					</span>
-				) : (
-					<button type="button" className="ghost" onClick={() => void bringBack()}>
-						{tr("Bring back now")}
-					</button>
-				)}
+					)}
+				</div>
 			</div>
 			<p className="approval-safe">{tr(SAFETY_LINE)}</p>
 			{canReply ? (

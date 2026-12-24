@@ -72,7 +72,8 @@ export type IconName =
 	| "camera"
 	| "mic"
 	| "mic-off"
-	| "live-voice";
+	| "live-voice"
+	| "keyboard";
 
 const PATHS: Record<IconName, string> = {
 	file: "M4 1.5h5l3 3v10H4z M9 1.5v3h3",
@@ -138,6 +139,8 @@ const PATHS: Record<IconName, string> = {
 	"mic-off":
 		"M2.5 2.5l11 11 M6.25 4.5v3a1.75 1.75 0 003.1 1.1 M10.25 6.8V4.5a2.25 2.25 0 00-3.7-1.7 M3.75 7.5a4.25 4.25 0 006.9 3.3 M8 11.75V14 M5.75 14h4.5",
 	"live-voice": "M3 6.5v3 M6.25 4v8 M9.75 2.5v11 M13 5.5v5",
+	keyboard:
+		"M2 4h12a1 1 0 011 1v6a1 1 0 01-1 1H2a1 1 0 01-1-1V5a1 1 0 011-1z M4 7h.01 M6.5 7h.01 M9 7h.01 M11.5 7h.01 M5 9.5h6",
 };
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: 12 | 14 | 16 | 20 }) {
