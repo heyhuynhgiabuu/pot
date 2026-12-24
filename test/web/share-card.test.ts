@@ -546,7 +546,7 @@ test("Timeline/Chat: the card is drawn for a stage_template step, from the chat 
 	assert.match(timeline, /shareCards/);
 	assert.match(timeline, /<div className="share-cards">\{shareCards\}<\/div>/);
 	const chat = source("Chat.tsx");
-	assert.match(chat, /import \{ ShareCard \} from "\.\/ShareCard\.tsx"/);
+	assert.match(chat, /import\("\.\/ShareCard\.tsx"\)\.then\(\(mod\) => mod\.ShareCard\)/);
 	assert.match(chat, /shareCard=\{\(callId\) => \(/);
 	assert.match(chat, /<ShareCard[\s\S]*callId=\{callId\}/);
 	// The card is never folded away: it renders outside the "Show steps" fold (so a Staged draft is always actionable).

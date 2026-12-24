@@ -14,7 +14,6 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { AccountMenu, InstallAppHelp, useInstallPrompt } from "./AccountMenu.tsx";
 import {
 	ApiError,
 	api,
@@ -33,7 +32,7 @@ import { DeskSection } from "./DeskSection.tsx";
 import { tr, trPlural } from "./i18n.ts";
 import { Avatar, Icon } from "./icons.tsx";
 import { announceRise } from "./inbox.ts";
-import { lazyScreen } from "./LazyBoundary.tsx";
+import { LazyBoundary, lazyScreen } from "./LazyBoundary.tsx";
 import { NeedsYouSection } from "./NeedsYouSection.tsx";
 import { StackedAvatar } from "./RoomStack.tsx";
 import { RunningNow } from "./RunningNow.tsx";
@@ -79,10 +78,17 @@ import {
 import { classifyHorizontalSwipe, isSwipeIgnoredElement } from "./touch-swipe.ts";
 import { canMarkUnread } from "./unread.ts";
 import { useHeldWhileHovered } from "./useHeldWhileHovered.ts";
+import { useInstallPrompt } from "./useInstallPrompt.ts";
 import { useLongPress } from "./useLongPress.ts";
 import { useSidebarPreview } from "./useSidebarPreview.ts";
 import { useSidebarRefocus } from "./useSidebarRefocus.ts";
 
+const [AccountMenu, resetAccountMenu] = lazyScreen(() =>
+	import("./AccountMenu.tsx").then((m) => m.AccountMenu),
+);
+const [InstallAppHelp, resetInstallAppHelp] = lazyScreen(() =>
+	import("./AccountMenu.tsx").then((m) => m.InstallAppHelp),
+);
 const [DeleteBotFlow] = lazyScreen(() => import("./DeleteBot.tsx").then((m) => m.DeleteBotFlow));
 const [DeleteRoomFlow] = lazyScreen(() => import("./DeleteRoom.tsx").then((m) => m.DeleteRoomFlow));
 const [RenameBotDialog] = lazyScreen(() =>
@@ -1286,26 +1292,50 @@ export function Sidebar(props: {
 					/>
 				</div>
 			) : null}
-			{account ? (
-				<AccountMenu
-					x={account.x}
-					y={account.y}
-					above
-					opener={account.opener}
-					onChoose={chooseAccount}
-					onUnauthorized={props.onUnauthorized}
-					onClose={(restoreFocus) => {
-						if (restoreFocus) account.opener?.focus();
-						setAccount(undefined);
-					}}
-				/>
-			) : null}
-			{installHelp ? (
-				<InstallAppHelp
-					opener={accountButton.current ?? undefined}
-					onClose={() => setInstallHelp(false)}
-				/>
-			) : null}
+			<LazyBoundary
+				title={tr("Account")}
+				active={account !== undefined}
+				onReset={resetAccountMenu}
+				onClose={() => {
+					resetAccountMenu();
+					setAccount(undefined);
+				}}
+			>
+				<Suspense fallback={null}>
+					{account ? (
+						<AccountMenu
+							x={account.x}
+							y={account.y}
+							above
+							opener={account.opener}
+							onChoose={chooseAccount}
+							onUnauthorized={props.onUnauthorized}
+							onClose={(restoreFocus) => {
+								if (restoreFocus) account.opener?.focus();
+								setAccount(undefined);
+							}}
+						/>
+					) : null}
+				</Suspense>
+			</LazyBoundary>
+			<LazyBoundary
+				title={tr("Install app")}
+				active={installHelp}
+				onReset={resetInstallAppHelp}
+				onClose={() => {
+					resetInstallAppHelp();
+					setInstallHelp(false);
+				}}
+			>
+				<Suspense fallback={null}>
+					{installHelp ? (
+						<InstallAppHelp
+							opener={accountButton.current ?? undefined}
+							onClose={() => setInstallHelp(false)}
+						/>
+					) : null}
+				</Suspense>
+			</LazyBoundary>
 			{menu && menuBot ? (
 				<BotMenuPortal
 					label={tr("Options for {name}", { name: displayName(menuBot) })}
