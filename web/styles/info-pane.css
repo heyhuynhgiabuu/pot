@@ -429,6 +429,10 @@ button.library-delete:hover:not(:disabled) {
 	overflow-wrap: anywhere;
 }
 
+.info-mobile-share-group {
+	display: none;
+}
+
 @media (max-width: 1023px) {
 	.info-pane {
 		position: fixed;
@@ -456,5 +460,9 @@ button.library-delete:hover:not(:disabled) {
 		width: 100%;
 		padding-left: calc(16px + env(safe-area-inset-left));
 		border-radius: 0;
+	}
+
+	.info-mobile-share-group {
+		display: flex;
 	}
 }

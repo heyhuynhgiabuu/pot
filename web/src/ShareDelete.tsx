@@ -13,10 +13,11 @@ export function ShareDeleteDialog(props: {
 	busy: boolean;
 	/** Why the request failed, in plain words; `details` is the server's own sentence. */
 	error?: { message: string; details?: string };
+	opener?: HTMLElement;
 	onDelete: () => void;
 	onCancel: () => void;
 }) {
-	const { busy, error, onDelete, onCancel } = props;
+	const { busy, error, opener, onDelete, onCancel } = props;
 	const cancel = useRef<HTMLButtonElement>(null);
 
 	// Focus on Cancel when it opens, and again when it works again after a failure (a disabled button drops the focus).
@@ -30,6 +31,7 @@ export function ShareDeleteDialog(props: {
 			describedBy="share-delete-text"
 			onClose={onCancel}
 			canClose={!busy}
+			opener={opener}
 		>
 			<div className="modal-head">
 				<h2 id="share-delete-title">{tr(DELETE_TITLE)}</h2>

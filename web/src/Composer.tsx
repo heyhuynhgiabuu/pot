@@ -680,6 +680,7 @@ export function Composer(
 		void submit();
 	};
 
+	const hasDraft = text.trim().length > 0 || chips.length > 0;
 	const stopping = busy && text.trim() === "" && chips.length === 0;
 	const ctxPct =
 		ctxInfo?.contextWindow && ctxInfo.tokens ? (ctxInfo.tokens / ctxInfo.contextWindow) * 100 : 0;
@@ -884,7 +885,11 @@ export function Composer(
 						</Suspense>
 					) : null}
 				</LazyBoundary>
-				<div className={wrapped ? "composer wrapped" : "composer"}>
+				<div
+					className={["composer", wrapped ? "wrapped" : "", hasDraft ? "has-draft" : ""]
+						.filter(Boolean)
+						.join(" ")}
+				>
 					{props.slug ? (
 						<button
 							ref={plusButton}

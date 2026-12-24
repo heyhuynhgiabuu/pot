@@ -64,6 +64,7 @@ import { useRoomList } from "./useRoomList.ts";
 import { useSeen } from "./useSeen.ts";
 import { useSeenSync } from "./useSeenSync.ts";
 import { useSidebarLayout } from "./useSidebarLayout.ts";
+import { useVisualViewport } from "./useVisualViewport.ts";
 import { useWide } from "./useWide.ts";
 
 const [Settings, resetSettings] = lazyScreen(() =>
@@ -378,6 +379,7 @@ export function Workspace(props: {
 	>();
 	const [browserNav, setBrowserNav] = useState<{ url: string; n: number } | undefined>();
 	const [browserStatus, setBrowserStatus] = useState<BrowserStatusView | null>(null);
+	const shareOpenRef = useRef<(() => void) | null>(null);
 	const [localBrowserOpen, setLocalBrowserOpen] = useState(false);
 	const browserOpen = props.browserOpen ?? localBrowserOpen;
 	const setBrowserOpen = props.onBrowserOpen ?? setLocalBrowserOpen;
@@ -530,6 +532,7 @@ export function Workspace(props: {
 					onInfo(false, false);
 					setBrowserNav((previous) => ({ url, n: (previous?.n ?? 0) + 1 }));
 				}}
+				shareOpenRef={shareOpenRef}
 				pending={props.pending}
 				onApprovalsChanged={props.onApprovalsChanged}
 				onConnectApp={props.onConnectApp}
@@ -609,6 +612,10 @@ export function Workspace(props: {
 							onUpload={(image) => props.onUpload(bot, image)}
 							onProblem={props.onProblem}
 							onDismissOverlay={() => onInfo(false, false)}
+							onOpenShare={() => {
+								onInfo(false, false);
+								shareOpenRef.current?.();
+							}}
 							onClose={() => onInfo(false)}
 						/>
 					) : null}
@@ -779,6 +786,7 @@ export function Notice(props: {
 }
 
 export function App() {
+	useVisualViewport();
 	const [liveBusy, setLiveBusy] = useState<Record<string, boolean>>({});
 	const [signedOut, setSignedOut] = useState<"expired" | "logout" | undefined>();
 	const [navOpen, setNavOpen] = useState(false);

@@ -818,3 +818,61 @@ button.voice-picker-cta {
 button.voice-picker-cta:hover:not(:disabled) {
 	opacity: 0.92;
 }
+
+@media (hover: none), (max-width: 767px) {
+	button.queued-btn {
+		width: 40px;
+		height: 40px;
+		min-width: 40px;
+		min-height: 40px;
+	}
+
+	button.voice-live-chip {
+		min-height: 44px;
+		padding: 6px 12px;
+	}
+}
+
+@media (max-width: 767px) {
+	.dock {
+		padding: 0 8px 8px;
+	}
+
+	.composer {
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 6px;
+		padding: 8px 8px 6px 12px;
+		border-radius: 20px;
+	}
+
+	.composer textarea {
+		flex: 1 0 100%;
+		order: -1;
+		width: 100%;
+		max-height: 120px;
+		margin-bottom: 0;
+		padding: 2px 4px 6px;
+	}
+
+	.composer button.composer-plus {
+		align-self: center;
+	}
+
+	.composer button.voice-btn {
+		margin-left: auto;
+	}
+
+	.composer button.voice-btn,
+	.composer button.live-voice-btn {
+		width: 44px;
+		height: 44px;
+		min-width: 44px;
+		min-height: 44px;
+		margin-bottom: 0;
+	}
+
+	.composer.has-draft button.live-voice-btn {
+		display: none;
+	}
+}

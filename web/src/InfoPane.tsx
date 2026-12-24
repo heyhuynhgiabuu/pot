@@ -774,6 +774,8 @@ export function BotInfoPane(props: {
 	onOpenJobApproval?: () => void;
 	/** Close the narrow overlay pane without returning focus to the bot pill. */
 	onDismissOverlay?: () => void;
+	/** Open the chat's Share menu from the phone Info Pane (where the header button is hidden). */
+	onOpenShare?: () => void;
 }) {
 	const { bot, onAvatar, onUpload, onClose } = props;
 	const name = displayName(bot);
@@ -916,6 +918,22 @@ export function BotInfoPane(props: {
 				/>
 			)}
 			{tab !== "activity" || computer === undefined ? null : <ComputerCard status={computer} />}
+			{tab === "activity" && props.onOpenShare ? (
+				<section className="info-group info-mobile-share-group" aria-labelledby="info-share">
+					<div className="info-group-head">
+						<h3 id="info-share">{tr("Share")}</h3>
+					</div>
+					<button
+						type="button"
+						className="info-card info-card-button info-mobile-share"
+						onClick={props.onOpenShare}
+					>
+						<Icon name="share" />
+						<span className="info-card-title">{tr("Share")}</span>
+						<Icon name="chevron-right" size={14} />
+					</button>
+				</section>
+			) : null}
 		</PaneFrame>
 	);
 }
