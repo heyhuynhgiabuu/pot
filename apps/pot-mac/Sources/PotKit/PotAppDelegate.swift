@@ -8,13 +8,18 @@ import PotCore
 public final class PotAppDelegate: NSObject, NSApplicationDelegate {
 	public let config: PotConfig
 	public let targetStore: ServerTargetStore
+	public let hotKeyStore: GlobalHotKeyStore
 	public private(set) var target: ServerTarget
 	public private(set) var envFailureMessage: String?
 	public private(set) var daemon: LocalPotDaemon?
+	public private(set) var hotKeyController: GlobalHotKeyController?
 	public let notifications = LocalNotifications()
 
 	private var menuBarItem: MenuBarItem?
+	private var hotKeyMenuController: HotKeySubmenuController?
+	private weak var mainMenuHotKeyItem: NSMenuItem?
 	private var windows: [PotWindowController] = []
+	private weak var lastMainWindow: PotWindowController?
 	private var connectSheet: ConnectServerSheetController?
 
 	public override init() {
@@ -22,6 +27,7 @@ public final class PotAppDelegate: NSObject, NSApplicationDelegate {
 		let targetStore = ServerTargetStore.standard()
 		self.config = config
 		self.targetStore = targetStore
+		self.hotKeyStore = GlobalHotKeyStore.standard()
 		switch targetStore.resolve() {
 		case .resolved(let resolved):
 			self.target = resolved
@@ -35,13 +41,31 @@ public final class PotAppDelegate: NSObject, NSApplicationDelegate {
 
 	public func applicationDidFinishLaunching(_ notification: Notification) {
 		NSApp.setActivationPolicy(.regular)
-		NSApp.mainMenu = MainMenu.build(delegate: self)
+		let hotKey = GlobalHotKeyController(store: hotKeyStore) { [weak self] in
+			self?.showMainWindow(nil)
+		}
+		hotKey.onStatusChange = { [weak self] status in
+			self?.mainMenuHotKeyItem?.title = status.submenuTitle
+		}
+		let menuController = HotKeySubmenuController(
+			controller: hotKey,
+			target: self,
+			action: #selector(selectGlobalHotKey(_:))
+		)
+		hotKeyController = hotKey
+		hotKeyMenuController = menuController
+
+		let builtMenu = MainMenu.build(delegate: self, hotKeyMenuController: menuController)
+		mainMenuHotKeyItem = builtMenu.hotKeyMenuItem
+		NSApp.mainMenu = builtMenu.menu
+		hotKey.start()
+		mainMenuHotKeyItem?.title = hotKey.status.submenuTitle
 		notifications.requestPermissionIfBundled()
 
 		if target == .local && envFailureMessage == nil {
 			startLocalDaemonMonitoring()
 		}
-		menuBarItem = MenuBarItem(delegate: self)
+		menuBarItem = MenuBarItem(delegate: self, hotKeyMenuController: menuController)
 		openWindow()
 		NSApp.activate(ignoringOtherApps: true)
 	}
@@ -58,17 +82,31 @@ public final class PotAppDelegate: NSObject, NSApplicationDelegate {
 	}
 
 	public func applicationWillTerminate(_ notification: Notification) {
+		hotKeyController?.stop()
 		tearDownLocalDaemon()
 	}
 
 	@objc public func showMainWindow(_ sender: Any?) {
-		if let existing = windows.first {
+		NSApp.unhide(sender)
+		if let existing = lastMainWindow ?? windows.first {
+			if existing.window?.isMiniaturized == true {
+				existing.window?.deminiaturize(sender)
+			}
 			existing.showWindow(sender)
 			existing.window?.makeKeyAndOrderFront(sender)
 		} else {
 			openWindow()
 		}
 		NSApp.activate(ignoringOtherApps: true)
+	}
+
+	@objc public func selectGlobalHotKey(_ sender: NSMenuItem) {
+		guard let raw = sender.representedObject as? NSString,
+			let next = GlobalHotKeyPreference.parseStorageValue(raw as String)
+		else {
+			return
+		}
+		hotKeyController?.select(next)
 	}
 
 	@objc public func newWindow(_ sender: Any?) {
@@ -218,8 +256,15 @@ public final class PotAppDelegate: NSObject, NSApplicationDelegate {
 			failureMessage: envFailureMessage,
 			failureMode: envFailureMessage != nil ? .remote : nil
 		)
+		controller.onBecomeMain = { [weak self] becameMain in
+			self?.lastMainWindow = becameMain
+		}
 		controller.onClose = { [weak self] closed in
-			self?.windows.removeAll { $0 === closed }
+			guard let self else { return }
+			if self.lastMainWindow === closed {
+				self.lastMainWindow = nil
+			}
+			self.windows.removeAll { $0 === closed }
 		}
 		controller.onAppearanceChange = { preference in
 			switch preference {
@@ -263,7 +308,7 @@ extension PotAppDelegate: NSMenuItemValidation {
 	public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
 		let isLocal = target == .local && envFailureMessage == nil
 		switch menuItem.action {
-		case #selector(connectToServer(_:)):
+		case #selector(connectToServer(_:)), #selector(selectGlobalHotKey(_:)):
 			return true
 		case #selector(startPot(_:)):
 			guard isLocal, let daemon else { return false }

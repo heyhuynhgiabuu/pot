@@ -3,7 +3,11 @@ import AppKit
 
 @MainActor
 public enum MainMenu {
-	public static func build(delegate: PotAppDelegate) -> NSMenu {
+	/// Build the application menu bar and return the Global Shortcut parent item so status titles stay live.
+	public static func build(
+		delegate: PotAppDelegate,
+		hotKeyMenuController: HotKeySubmenuController
+	) -> (menu: NSMenu, hotKeyMenuItem: NSMenuItem) {
 		let mainMenu = NSMenu()
 
 		// App menu
@@ -15,6 +19,8 @@ public enum MainMenu {
 		let connectItem = NSMenuItem(title: "Connect to Server…", action: #selector(PotAppDelegate.connectToServer(_:)), keyEquivalent: ",")
 		connectItem.target = delegate
 		appMenu.addItem(connectItem)
+		let hotKeyMenuItem = hotKeyMenuController.makeSubmenuItem()
+		appMenu.addItem(hotKeyMenuItem)
 		appMenu.addItem(.separator())
 		let startItem = NSMenuItem(title: "Start Pot", action: #selector(PotAppDelegate.startPot(_:)), keyEquivalent: "")
 		startItem.target = delegate
@@ -96,6 +102,6 @@ public enum MainMenu {
 		NSApp.windowsMenu = windowMenu
 		windowItem.submenu = windowMenu
 
-		return mainMenu
+		return (mainMenu, hotKeyMenuItem)
 	}
 }

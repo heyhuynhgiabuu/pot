@@ -617,4 +617,62 @@ struct PotCoreTests {
 		#expect(state.serverURL == origin)
 		#expect(state.phase == .loading)
 	}
+
+	@Test("GlobalHotKey presets, preference parsing, status titles, and store corruption cleanup")
+	func globalHotKeyConfigAndStore() {
+		final class MemoryBox: @unchecked Sendable {
+			private let lock = NSLock()
+			var data: [String: String] = [:]
+			func get(_ key: String) -> String? {
+				lock.lock()
+				defer { lock.unlock() }
+				return data[key]
+			}
+			func set(_ value: String?, _ key: String) {
+				lock.lock()
+				defer { lock.unlock() }
+				data[key] = value
+			}
+		}
+
+		let presets = GlobalHotKeyPreset.allCases
+		#expect(presets.count == 4)
+		#expect(GlobalHotKeyPreset.default == .optionCommandP)
+		#expect(Set(presets.map(\.rawValue)).count == presets.count)
+		#expect(Set(presets.map(\.displayTitle)).count == presets.count)
+		let combos = Set(presets.map { "\($0.keyCode):\($0.modifiers.rawValue)" })
+		#expect(combos.count == presets.count)
+		for preset in presets {
+			#expect(preset.keyCode == 35 || preset.keyCode == 49)
+			#expect(!preset.modifiers.isEmpty)
+			#expect(GlobalHotKeyPreference.parseStorageValue(preset.storageValue) == .enabled(preset))
+		}
+		#expect(GlobalHotKeyPreference.parseStorageValue("disabled") == .disabled)
+		for bad in ["", "OPTION+COMMAND+P", "command+q", "none", " option+command+p"] {
+			#expect(GlobalHotKeyPreference.parseStorageValue(bad) == nil)
+		}
+
+		#expect(GlobalHotKeyStatus.disabled.submenuTitle == "Global Shortcut")
+		#expect(GlobalHotKeyStatus.registered(.optionCommandP).submenuTitle == "Global Shortcut (⌥⌘P)")
+		#expect(
+			GlobalHotKeyStatus.unavailable(.controlOptionSpace, status: -9876).submenuTitle
+				== "Global Shortcut (⌃⌥Space Unavailable)"
+		)
+
+		let box = MemoryBox()
+		let store = GlobalHotKeyStore(read: { box.get($0) }, write: { box.set($0, $1) })
+		#expect(store.load() == .enabled(.optionCommandP))
+
+		store.save(.enabled(.controlOptionSpace))
+		#expect(box.get(GlobalHotKeyStore.preferenceKey) == "control+option+space")
+		#expect(store.load() == .enabled(.controlOptionSpace))
+
+		store.save(.disabled)
+		#expect(box.get(GlobalHotKeyStore.preferenceKey) == "disabled")
+		#expect(store.load() == .disabled)
+
+		box.set("not-a-valid-preset", GlobalHotKeyStore.preferenceKey)
+		#expect(store.load() == .enabled(.optionCommandP))
+		#expect(box.get(GlobalHotKeyStore.preferenceKey) == nil)
+	}
 }

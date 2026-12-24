@@ -6,9 +6,12 @@ import PotCore
 public final class MenuBarItem: NSObject, NSMenuDelegate {
 	private let statusItem: NSStatusItem
 	private unowned let delegate: PotAppDelegate
+	private let hotKeyMenuController: HotKeySubmenuController
 
-	public init(delegate: PotAppDelegate) {
+	/// Create the `π` menu bar status item sharing `hotKeyMenuController` for shortcut selection.
+	public init(delegate: PotAppDelegate, hotKeyMenuController: HotKeySubmenuController) {
 		self.delegate = delegate
+		self.hotKeyMenuController = hotKeyMenuController
 		self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 		super.init()
 
@@ -37,6 +40,7 @@ public final class MenuBarItem: NSObject, NSMenuDelegate {
 			let connectItem = NSMenuItem(title: "Connect to Server…", action: #selector(PotAppDelegate.connectToServer(_:)), keyEquivalent: ",")
 			connectItem.target = delegate
 			menu.addItem(connectItem)
+			menu.addItem(hotKeyMenuController.makeSubmenuItem())
 
 			menu.addItem(.separator())
 			menu.addItem(withTitle: "Quit Pot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -61,6 +65,7 @@ public final class MenuBarItem: NSObject, NSMenuDelegate {
 			let connectItem = NSMenuItem(title: "Connect to Server…", action: #selector(PotAppDelegate.connectToServer(_:)), keyEquivalent: ",")
 			connectItem.target = delegate
 			menu.addItem(connectItem)
+			menu.addItem(hotKeyMenuController.makeSubmenuItem())
 
 			menu.addItem(.separator())
 
@@ -117,6 +122,7 @@ public final class MenuBarItem: NSObject, NSMenuDelegate {
 		let connectItem = NSMenuItem(title: "Connect to Server…", action: #selector(PotAppDelegate.connectToServer(_:)), keyEquivalent: ",")
 		connectItem.target = delegate
 		menu.addItem(connectItem)
+		menu.addItem(hotKeyMenuController.makeSubmenuItem())
 		menu.addItem(.separator())
 
 		if isRunning {

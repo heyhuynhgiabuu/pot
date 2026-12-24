@@ -216,4 +216,91 @@ struct PotKitTests {
 			) == .allow
 		)
 	}
+
+	@Test("GlobalHotKeyController handles start, preset switch order, conflicts, disable, trigger, and idempotent stop")
+	@MainActor
+	func globalHotKeyControllerLifecycle() {
+		final class MemoryBox: @unchecked Sendable {
+			var value: String?
+		}
+		@MainActor
+		final class FakeHotKeyBackend: GlobalHotKeyBackend {
+			var events: [String] = []
+			var statusForPreset: (GlobalHotKeyPreset) -> Int32 = { _ in 0 }
+			var lastTrigger: (@MainActor () -> Void)?
+
+			func register(preset: GlobalHotKeyPreset, onTrigger: @escaping @MainActor () -> Void) -> Int32 {
+				events.append("register:\(preset.rawValue)")
+				let status = statusForPreset(preset)
+				lastTrigger = status == 0 ? onTrigger : nil
+				return status
+			}
+
+			func unregister() {
+				events.append("unregister")
+				lastTrigger = nil
+			}
+		}
+
+		let box = MemoryBox()
+		let store = GlobalHotKeyStore(read: { _ in box.value }, write: { value, _ in box.value = value })
+		let backend = FakeHotKeyBackend()
+		var triggerCount = 0
+		var statuses: [GlobalHotKeyStatus] = []
+
+		let controller = GlobalHotKeyController(store: store, backend: backend) {
+			triggerCount += 1
+		}
+		controller.onStatusChange = { statuses.append($0) }
+
+		#expect(controller.preference == .enabled(.optionCommandP))
+		#expect(controller.status == .disabled)
+		#expect(backend.events.isEmpty)
+
+		// Selecting before start persists preference without touching the system backend.
+		controller.select(.enabled(.optionSpace))
+		#expect(box.value == "option+space")
+		#expect(backend.events.isEmpty)
+
+		controller.start()
+		#expect(backend.events == ["unregister", "register:option+space"])
+		#expect(controller.status == .registered(.optionSpace))
+		backend.lastTrigger?()
+		#expect(triggerCount == 1)
+
+		// Switching presets unregisters the previous shortcut before registering the new one.
+		backend.events.removeAll()
+		controller.select(.enabled(.controlOptionSpace))
+		#expect(backend.events == ["unregister", "register:control+option+space"])
+		#expect(controller.status == .registered(.controlOptionSpace))
+		#expect(box.value == "control+option+space")
+
+		// A conflicting preset unregisters the old one first and surfaces unavailable honestly.
+		backend.events.removeAll()
+		backend.statusForPreset = { $0 == .controlShiftP ? -9876 : 0 }
+		controller.select(.enabled(.controlShiftP))
+		#expect(backend.events == ["unregister", "register:control+shift+p"])
+		#expect(controller.status == .unavailable(.controlShiftP, status: -9876))
+		#expect(controller.preference == .enabled(.controlShiftP))
+		#expect(box.value == "control+shift+p")
+		#expect(backend.lastTrigger == nil)
+
+		// Disabling unregisters and persists "disabled".
+		backend.events.removeAll()
+		controller.select(.disabled)
+		#expect(backend.events == ["unregister"])
+		#expect(controller.status == .disabled)
+		#expect(box.value == "disabled")
+
+		// Re-enabling and stopping twice is idempotent and preserves the saved preference.
+		backend.statusForPreset = { _ in 0 }
+		controller.select(.enabled(.optionCommandP))
+		#expect(controller.status == .registered(.optionCommandP))
+		let statusCountBeforeStop = statuses.count
+		controller.stop()
+		controller.stop()
+		#expect(controller.status == .disabled)
+		#expect(statuses.count == statusCountBeforeStop + 1)
+		#expect(box.value == "option+command+p")
+	}
 }
