@@ -3,7 +3,17 @@
 // UNTRUSTED: names, symlinks, sizes and bytes. Nothing here follows a symlink out of the workspace or throws on an
 // entry it cannot read.
 import { createHash } from "node:crypto";
-import { constants, lstatSync, realpathSync, type Stats, unlinkSync } from "node:fs";
+import {
+	closeSync,
+	constants,
+	fstatSync,
+	lstatSync,
+	openSync,
+	realpathSync,
+	type Stats,
+	unlinkSync,
+	writeSync,
+} from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -822,6 +832,183 @@ function unlinkIfSameInode(target: string, opened: Stats): void {
 	}
 }
 
+async function createWidgetSidecarExclusive(
+	realRoot: string,
+	sidecarSegments: readonly string[],
+	buf: Buffer,
+	notFound: () => LibraryError,
+): Promise<void> {
+	const leaf = sidecarSegments[sidecarSegments.length - 1] as string;
+	const target = path.join(realRoot, ...sidecarSegments);
+	if (!target.startsWith(realRoot + path.sep)) throw notFound();
+	const createFlags =
+		constants.O_WRONLY |
+		constants.O_CREAT |
+		constants.O_EXCL |
+		constants.O_NOFOLLOW |
+		constants.O_NONBLOCK;
+	const dirFlags =
+		constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+	if (process.platform === "linux") {
+		let dirHandle: Awaited<ReturnType<typeof open>>;
+		try {
+			dirHandle = await open(realRoot, dirFlags);
+		} catch {
+			throw notFound();
+		}
+		try {
+			// Chain directory descriptors through /proc/self/fd so a swapped parent symlink cannot redirect O_CREAT.
+			for (let i = 0; i < sidecarSegments.length - 1; i++) {
+				const seg = sidecarSegments[i] as string;
+				let nextDir: Awaited<ReturnType<typeof open>>;
+				try {
+					nextDir = await open(`/proc/self/fd/${dirHandle.fd}/${seg}`, dirFlags);
+				} catch {
+					throw notFound();
+				}
+				await dirHandle.close().catch(() => {});
+				dirHandle = nextDir;
+			}
+			let dirReal: string;
+			try {
+				dirReal = await realpath(`/proc/self/fd/${dirHandle.fd}`);
+			} catch {
+				throw notFound();
+			}
+			if (dirReal !== realRoot && !dirReal.startsWith(realRoot + path.sep)) throw notFound();
+
+			const leafPath = `/proc/self/fd/${dirHandle.fd}/${leaf}`;
+			let handle: Awaited<ReturnType<typeof open>>;
+			try {
+				// Mode 0644 matches src/core/uploads.ts so the bot's VM guest can read/edit the sidecar file.
+				handle = await open(leafPath, createFlags, 0o644);
+			} catch (error) {
+				if (errnoCode(error) === "EEXIST") {
+					const current = await readExistingSidecarIfValid(realRoot, sidecarSegments, notFound);
+					throw new WidgetDataConflictError("widget data file already exists", current);
+				}
+				throw notFound();
+			}
+			let opened: Stats | undefined;
+			let verified = false;
+			try {
+				opened = await handle.stat();
+				if (!opened.isFile()) throw notFound();
+				const fdReal = await realpath(`/proc/self/fd/${handle.fd}`);
+				if (!fdReal.startsWith(realRoot + path.sep)) throw notFound();
+				const postLeaf = await lstat(fdReal);
+				if (
+					!postLeaf.isFile() ||
+					postLeaf.isSymbolicLink() ||
+					postLeaf.dev !== opened.dev ||
+					postLeaf.ino !== opened.ino
+				) {
+					throw notFound();
+				}
+				verified = true;
+				let written = 0;
+				while (written < buf.length) {
+					const { bytesWritten } = await handle.write(buf, written, buf.length - written, written);
+					if (bytesWritten === 0) throw new Error("short write while creating widget data file");
+					written += bytesWritten;
+				}
+			} catch (error) {
+				await handle.close().catch(() => {});
+				if (verified && opened) unlinkIfSameInode(leafPath, opened);
+				throw error;
+			}
+			await handle.close();
+		} finally {
+			await dirHandle.close().catch(() => {});
+		}
+		return;
+	}
+
+	// macOS lacks /proc/self/fd dirfd traversal; keep parent checks, O_CREAT, verification, and write in one sync block.
+	let existsConflict = false;
+	let fd: number | undefined;
+	let opened: Stats | undefined;
+	let verified = false;
+	try {
+		const parents: VerifiedParent[] = [];
+		let cursor = realRoot;
+		for (let i = 0; i < sidecarSegments.length - 1; i++) {
+			cursor = path.join(cursor, sidecarSegments[i] as string);
+			const dirInfo = lstatSync(cursor);
+			if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw notFound();
+			parents.push({ dirPath: cursor, dev: dirInfo.dev, ino: dirInfo.ino });
+		}
+		const parentReal = realpathSync(cursor);
+		if (parentReal !== realRoot && !parentReal.startsWith(realRoot + path.sep)) throw notFound();
+		try {
+			fd = openSync(target, createFlags, 0o644);
+		} catch (error) {
+			if (errnoCode(error) === "EEXIST") {
+				existsConflict = true;
+			} else {
+				throw notFound();
+			}
+		}
+		if (!existsConflict && fd !== undefined) {
+			opened = fstatSync(fd);
+			if (!opened.isFile()) throw notFound();
+			for (const parent of parents) {
+				const dirInfo = lstatSync(parent.dirPath);
+				if (
+					!dirInfo.isDirectory() ||
+					dirInfo.isSymbolicLink() ||
+					dirInfo.dev !== parent.dev ||
+					dirInfo.ino !== parent.ino
+				) {
+					throw notFound();
+				}
+			}
+			const postReal = realpathSync(target);
+			if (!postReal.startsWith(realRoot + path.sep)) throw notFound();
+			const postLeaf = lstatSync(target);
+			if (
+				!postLeaf.isFile() ||
+				postLeaf.isSymbolicLink() ||
+				postLeaf.dev !== opened.dev ||
+				postLeaf.ino !== opened.ino
+			) {
+				throw notFound();
+			}
+			verified = true;
+			let written = 0;
+			while (written < buf.length) {
+				const bytesWritten = writeSync(fd, buf, written, buf.length - written, written);
+				if (bytesWritten === 0) throw new Error("short write while creating widget data file");
+				written += bytesWritten;
+			}
+		}
+	} catch (error) {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				// Preserve the original error.
+			}
+			fd = undefined;
+		}
+		if (verified && opened) unlinkIfSameInode(target, opened);
+		throw error instanceof LibraryError ? error : notFound();
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				// Best-effort close.
+			}
+		}
+	}
+	if (existsConflict) {
+		const current = await readExistingSidecarIfValid(realRoot, sidecarSegments, notFound);
+		throw new WidgetDataConflictError("widget data file already exists", current);
+	}
+}
+
 /**
  * Read the `<dir>/<stem>.json` sidecar for an existing `.html`/`.htm` widget inside `roots.workspace`.
  * Returns `{ exists: false, data: null, etag: null }` when the sidecar does not exist; throws `LibraryError` on
@@ -891,42 +1078,7 @@ export async function writeWidgetSidecarFile(
 	if (!target.startsWith(realRoot + path.sep)) throw notFound();
 
 	if (createMode) {
-		const parents = await walkVerifiedParents(realRoot, sidecarSegments, notFound);
-		let handle: Awaited<ReturnType<typeof open>>;
-		try {
-			// Mode 0644 matches src/core/uploads.ts so the bot's VM guest can read/edit the sidecar file.
-			handle = await open(
-				target,
-				constants.O_WRONLY |
-					constants.O_CREAT |
-					constants.O_EXCL |
-					constants.O_NOFOLLOW |
-					constants.O_NONBLOCK,
-				0o644,
-			);
-		} catch (error) {
-			if (errnoCode(error) === "EEXIST") {
-				const current = await readExistingSidecarIfValid(realRoot, sidecarSegments, notFound);
-				throw new WidgetDataConflictError("widget data file already exists", current);
-			}
-			throw notFound();
-		}
-		let opened: Stats | undefined;
-		try {
-			opened = await handle.stat();
-			await verifyOpenedFd(realRoot, target, parents, handle, opened, notFound);
-			let written = 0;
-			while (written < buf.length) {
-				const { bytesWritten } = await handle.write(buf, written, buf.length - written, written);
-				if (bytesWritten === 0) throw new Error("short write while creating widget data file");
-				written += bytesWritten;
-			}
-		} catch (error) {
-			await handle.close().catch(() => {});
-			if (opened) unlinkIfSameInode(target, opened);
-			throw error;
-		}
-		await handle.close();
+		await createWidgetSidecarExclusive(realRoot, sidecarSegments, buf, notFound);
 		return {
 			path: sidecarRel,
 			data: JSON.parse(serialized),

@@ -203,7 +203,7 @@ function escapeXml(value: string): string {
 }
 
 function cleanPathAttr(docPath: string): string {
-	return escapeXml(docPath.replace(/[\p{Cc}\u2028\u2029]/gu, " ").trim());
+	return escapeXml(sanitizeWidgetText(docPath, 4096, { singleLine: true }));
 }
 
 async function readErrorMessage(res: Response): Promise<string> {

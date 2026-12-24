@@ -355,6 +355,7 @@ export function LibraryWidgetModal(props: {
 		const prompt = buildWidgetErrorsMessage(file.path, errors);
 		if (!prompt) return;
 		const gen = genRef.current;
+		const sentKeys = new Set(errors.map((err) => err.key));
 		const requestId = errorRequestIdRef.current || newWidgetRequestId("widget-err");
 		errorRequestIdRef.current = requestId;
 		setErrorSendBusy(true);
@@ -362,9 +363,10 @@ export function LibraryWidgetModal(props: {
 		try {
 			await sender(prompt, requestId);
 			if (gen !== genRef.current) return;
-			runtimeErrorsRef.current = [];
-			errorRequestIdRef.current = "";
-			setRuntimeErrors([]);
+			const remaining = runtimeErrorsRef.current.filter((err) => !sentKeys.has(err.key));
+			runtimeErrorsRef.current = remaining;
+			errorRequestIdRef.current = remaining.length > 0 ? newWidgetRequestId("widget-err") : "";
+			setRuntimeErrors(remaining);
 			setErrorSendBusy(false);
 		} catch (cause: unknown) {
 			if (gen !== genRef.current) return;

@@ -1,6 +1,7 @@
 // Unit and HTTP tests for Hybrid Widgets v2: ?bridge=1 injection, sidecar JSON CRUD, ETag conflicts, and containment.
 import assert from "node:assert/strict";
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -227,6 +228,11 @@ test("GET/HEAD /library/widget keeps bare response byte-identical and injects on
 		const bareEtag = String(bare.headers.etag);
 		assert.equal(bareEtag.endsWith('-b1"'), false);
 
+		const bridgeOff = await fetchRaw(h, "GET", `${widgetUrl("widgets/app.html", false)}&bridge=0`);
+		assert.equal(bridgeOff.status, 200);
+		assert.equal(bridgeOff.headers.etag, bareEtag);
+		assert.equal(bridgeOff.body.toString("utf8"), html);
+
 		const bridged = await fetchRaw(h, "GET", widgetUrl("widgets/app.html", true));
 		assert.equal(bridged.status, 200);
 		assert.equal(bridged.headers["content-security-policy"], WIDGET_CSP);
@@ -362,11 +368,20 @@ test("GET/PUT /library/widget/data enforces SHA-256 ETag, create/update conflict
 		assert.equal(stale.status, 409);
 		assert.equal(JSON.parse(stale.body.toString("utf8")).etag, etag2);
 
-		// 304 on matching GET If-None-Match
+		// 304 on matching GET If-None-Match and HEAD support
 		const reval = await fetchRaw(h, "GET", dataUrl("widgets/counter.html"), {
 			headers: { "If-None-Match": etag2 },
 		});
 		assert.equal(reval.status, 304);
+		const headData = await fetchRaw(h, "HEAD", dataUrl("widgets/counter.html"));
+		assert.equal(headData.status, 200);
+		assert.equal(headData.headers.etag, etag2);
+		assert.equal(headData.body.length, 0);
+		const headReval = await fetchRaw(h, "HEAD", dataUrl("widgets/counter.html"), {
+			headers: { "If-None-Match": etag2 },
+		});
+		assert.equal(headReval.status, 304);
+		assert.equal(headReval.body.length, 0);
 
 		// Longer then shorter payload truncates cleanly
 		const longPayload = { note: "x".repeat(400) };
@@ -425,6 +440,31 @@ test("GET/PUT /library/widget/data enforces auth, CORS, containment, 413, and 42
 			symlinkSync(outsideHtml, path.join(h.bot.workspaceFor("scribe"), "sym.html"));
 			writeWorkspaceFile(h, "sym-sidecar.html", "<p>s</p>");
 			symlinkSync(outsideJson, path.join(h.bot.workspaceFor("scribe"), "sym-sidecar.json"));
+			const outsideDir = path.join(outside, "parent");
+			mkdirSync(outsideDir, { recursive: true });
+			writeFileSync(path.join(outsideDir, "escape.html"), "<p>escape</p>");
+			symlinkSync(outsideDir, path.join(h.bot.workspaceFor("scribe"), "parent-link"));
+
+			assert.equal((await fetchRaw(h, "GET", dataUrl("parent-link/escape.html"))).status, 404);
+			assert.equal(
+				(
+					await fetchRaw(h, "PUT", dataUrl("parent-link/escape.html"), {
+						headers: { "If-None-Match": "*" },
+						body: JSON.stringify({ data: { pwned: true } }),
+					})
+				).status,
+				404,
+			);
+			assert.equal(
+				(
+					await fetchRaw(h, "PUT", dataUrl("parent-link/escape.html"), {
+						headers: { "If-Match": `"sha256-${"0".repeat(64)}"` },
+						body: JSON.stringify({ data: { pwned: true } }),
+					})
+				).status,
+				404,
+			);
+			assert.equal(existsSync(path.join(outsideDir, "escape.json")), false);
 
 			assert.equal((await fetchRaw(h, "GET", dataUrl("w.html"), { cookie: false })).status, 401);
 			assert.equal(
