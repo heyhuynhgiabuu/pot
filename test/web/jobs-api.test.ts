@@ -305,7 +305,7 @@ test("Job stream SSE enforces auth/ownership/404, streams snapshot + update + La
 								entry.kind === "assistant" && entry.text === "Live job answer.",
 						),
 				);
-				const lastId = stream.events.at(-1)?.id;
+				const lastId = stream.events.findLast((e) => e.id !== undefined)?.id;
 				assert.ok(lastId);
 				stream.close();
 				stream = undefined;

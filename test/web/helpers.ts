@@ -79,7 +79,7 @@ export function httpRequest(
 				method.toUpperCase() !== "HEAD" &&
 				status >= 200 &&
 				status < 300 &&
-				contentType.startsWith("text/event-stream")
+				contentType.split(";", 1)[0]?.trim() === "text/event-stream"
 			) {
 				settled = true;
 				res.destroy();

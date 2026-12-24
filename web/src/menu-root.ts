@@ -1,5 +1,5 @@
-// Where a floating panel (a menu, a reaction picker) is portalled (web/src/BotMenu.tsx, web/src/MessageMenu.tsx): into the
-// open `<dialog>`, or on the page when no dialog is open.
+// Floating panel helpers (web/src/BotMenu.tsx, web/src/MessageMenu.tsx): portal target (`menuRoot`) and viewport clamping
+// (`menuViewport`, `clampMenuPosition`).
 //
 // Why: a modal `<dialog>` lives in the browser's top layer, which is painted above every ordinary element whatever its
 // z-index, and the page under it is inert. A panel drawn on <body> while a dialog is open would therefore appear BEHIND the

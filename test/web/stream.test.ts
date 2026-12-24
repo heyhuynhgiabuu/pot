@@ -311,6 +311,10 @@ test("stream: HEAD does not open a stream (405); a malformed path is a 400, not 
 test("stream: httpRequest rejects immediately on 200 text/event-stream without leaking a stream", async () => {
 	await withServer(async (h) => {
 		await assert.rejects(h.get("/api/bots/pi/stream"), /open text\/event-stream/);
-		await until(() => h.web.stats().streams === 0, 3000, "rejected stream closed");
+		await until(
+			() => h.web.stats().streams === 0 && h.web.stats().watches === 0,
+			3000,
+			"rejected stream closed",
+		);
 	});
 });
