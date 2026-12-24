@@ -952,8 +952,12 @@ test("wiring: the chat column mounts the one lightbox inside its own box (never 
 	const app = source("App.tsx");
 	assert.doesNotMatch(app, /Lightbox/, "the app-level mount is gone: the chat renders it");
 	const chat = source("Chat.tsx");
-	assert.match(chat, /import \{ Lightbox \} from "\.\/lightbox\.tsx";/);
-	assert.equal([...chat.matchAll(/<Lightbox \/>/g)].length, 1, "one lightbox, mounted by the chat");
+	assert.match(chat, /import\("\.\/lightbox\.tsx"\)\.then\(\(mod\) => mod\.LightboxDialog\)/);
+	assert.equal(
+		[...chat.matchAll(/<LightboxDialog state=\{lightboxState\} \/>/g)].length,
+		1,
+		"one lazy lightbox, mounted by the chat when open",
+	);
 	// Inside the positioned wrapper around the transcript — which is what makes `position: absolute` mean "the chat area".
 	const wrap = chat.slice(
 		chat.indexOf('<div className="transcript-wrap">'),
@@ -961,7 +965,10 @@ test("wiring: the chat column mounts the one lightbox inside its own box (never 
 	);
 	assert.ok(wrap.length > 0, "a wrapper around the transcript");
 	assert.match(wrap, /<div\s+className="transcript"/, "the scroll area lives in it");
-	assert.ok(wrap.includes("<Lightbox />"), "and the overlay is its child");
+	assert.ok(
+		wrap.includes("<LightboxDialog state={lightboxState} />"),
+		"and the overlay is its child",
+	);
 	// The wrapper is positioned and does not scroll: the overlay covers the visible box and does not scroll away.
 	assert.match(css, /\.transcript-wrap \{[^}]*position: relative;/);
 	assert.match(css, /\.transcript-wrap \{[^}]*min-height: 0;/);

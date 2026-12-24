@@ -31,8 +31,7 @@ import { guardSlash } from "./composer.ts";
 import { firstSentence } from "./format.ts";
 import { tr } from "./i18n.ts";
 import { Avatar, AvatarsContext, Icon } from "./icons.tsx";
-import { type LazyReset, lazyScreen } from "./LazyBoundary.tsx";
-import { Lightbox } from "./lightbox.tsx";
+import { LazyBoundary, type LazyReset, lazyScreen } from "./LazyBoundary.tsx";
 import {
 	attachmentForLightbox,
 	closeLightbox,
@@ -43,7 +42,7 @@ import {
 } from "./lightbox-state.ts";
 import { NavToggle } from "./NavToggle.tsx";
 import type { Loaded } from "./Panels.tsx";
-import { ShareMenu } from "./ShareMenu.tsx";
+import { ShareTrigger } from "./ShareTrigger.tsx";
 import type { AttachmentDto, QueuedMessageDto } from "./state.ts";
 import type { ReplyTarget } from "./Timeline.tsx";
 import { TurnView } from "./Timeline.tsx";
@@ -73,6 +72,9 @@ const [WeeklyLimitCard, resetWeeklyLimitCard] = lazyScreen(() =>
 );
 const [ShareCard, resetShareCard] = lazyScreen(() =>
 	import("./ShareCard.tsx").then((mod) => mod.ShareCard),
+);
+const [LightboxDialog, resetLightbox] = lazyScreen(() =>
+	import("./lightbox.tsx").then((mod) => mod.LightboxDialog),
 );
 
 type QueuedBoundaryProps = {
@@ -898,7 +900,7 @@ export function Chat(props: {
 				onToggleInfo={props.onToggleInfo ?? (() => {})}
 				browserPill={props.browserPill}
 				share={
-					<ShareMenu
+					<ShareTrigger
 						slug={slug}
 						botName={botName}
 						avatar={storedAvatar(bot.avatar) ?? avatars.get(slug)}
@@ -1202,7 +1204,13 @@ export function Chat(props: {
 				{/* The image lightbox, absolutely over the scroll area and never over the page (docs/info-pane-plan.md, slice 9):
 				    the sidebar, the info pane's pill and the composer stay visible and clickable, and the filmstrip sits at
 				    the overlay's bottom edge, just above `.dock`. Nothing renders while it is closed. */}
-				<Lightbox />
+				{lightboxState !== undefined ? (
+					<LazyBoundary title="Image" active onReset={resetLightbox} onClose={closeLightbox}>
+						<Suspense fallback={null}>
+							<LightboxDialog state={lightboxState} />
+						</Suspense>
+					</LazyBoundary>
+				) : null}
 			</div>
 			<div className="dock">
 				{strip.map((card) => (
