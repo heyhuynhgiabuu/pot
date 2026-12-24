@@ -161,6 +161,12 @@ window.fetch = (url, init = {}) => {
 		if (listBehavior === "ok-two") return Promise.resolve(Response.json({ sessions: mkSessions([{ id: "c".repeat(64), label: "Pot for macOS", createdAt: Date.now() - 3000, lastSeenAt: Date.now() - 3000, expiresAt: Date.now() + 86400000, current: false }]) }));
 		return Promise.resolve(Response.json({ sessions: mkSessions() }));
 	}
+	if (pathname === "/api/devices" && (!init.method || init.method === "GET")) {
+		return Promise.resolve(Response.json({ devices: [] }));
+	}
+	if (pathname === "/api/passkeys" && (!init.method || init.method === "GET")) {
+		return Promise.resolve(Response.json({ passkeys: [], supported: false }));
+	}
 	if (pathname.startsWith("/api/sessions/") && init.method === "DELETE") {
 		deleteCalls += 1;
 		if (deleteBehavior === "hold") return new Promise((resolve) => { releaseDelete = () => resolve(Response.json({ ok: true, signedOut: false })); });

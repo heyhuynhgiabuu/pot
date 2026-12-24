@@ -15,6 +15,16 @@ export const AUTH_RATE_PER_MINUTE = 15;
 /** Install-wide cap behind auth per-IP buckets: burst of 100, 300 attempts/min thereafter. */
 export const AUTH_GLOBAL_RATE_BURST = 100;
 export const AUTH_GLOBAL_RATE_PER_MINUTE = 300;
+/** Dedicated per-client-IP bucket for failed device Bearer auth (isolated so spam never locks out /signin or passkeys). */
+export const DEVICE_AUTH_RATE_BURST = 10;
+export const DEVICE_AUTH_RATE_PER_MINUTE = 15;
+export const DEVICE_AUTH_GLOBAL_RATE_BURST = 100;
+export const DEVICE_AUTH_GLOBAL_RATE_PER_MINUTE = 300;
+/** Per-token request bucket for valid device Bearer tokens (generous for sync reconnects and multi-uploads). */
+export const DEVICE_TOKEN_RATE_BURST = 60;
+export const DEVICE_TOKEN_RATE_PER_MINUTE = 120;
+export const DEVICE_TOKEN_GLOBAL_RATE_BURST = 600;
+export const DEVICE_TOKEN_GLOBAL_RATE_PER_MINUTE = 1200;
 /** Above this many per-IP buckets, idle (full) entries are swept; a map still at the cap is cleared. */
 export const MAX_CLIENT_BUCKETS = 4096;
 /** Longest client key taken from `X-Forwarded-For`: an address, never a header's full contents. */

@@ -16,6 +16,11 @@ import type { TailscaleDeps } from "../core/tailscale.ts";
 import { VOICE_MAX_BYTES, type VoiceDeps } from "../core/voice.ts";
 import type { LiveVoiceBridgeHandle, LiveVoiceDeps } from "../core/voice-live.ts";
 import { readWebSourcesMap } from "../core/web.ts";
+import {
+	type DeviceScope,
+	MAX_DEVICE_EXPIRES_DAYS,
+	normalizeDeviceScopes,
+} from "../shared/device-tokens.ts";
 import { VAULT_IMPORT_BODY_LIMIT } from "../shared/vault-login-input.ts";
 import type { ApiResult } from "./api.ts";
 import {
@@ -118,6 +123,7 @@ import {
 	updateCustomProviderApi,
 } from "./custom-providers-api.ts";
 import { deskApi } from "./desk-api.ts";
+import { cleanDeviceLabel, DeviceTokenStore, DeviceTokenStoreError } from "./device-token-store.ts";
 import { entryDtos, viewLive } from "./dto.ts";
 import { createGoogleClientApi } from "./google-client-api.ts";
 import {
@@ -180,6 +186,14 @@ import {
 	AUTH_RATE_BURST,
 	AUTH_RATE_PER_MINUTE,
 	clientIp,
+	DEVICE_AUTH_GLOBAL_RATE_BURST,
+	DEVICE_AUTH_GLOBAL_RATE_PER_MINUTE,
+	DEVICE_AUTH_RATE_BURST,
+	DEVICE_AUTH_RATE_PER_MINUTE,
+	DEVICE_TOKEN_GLOBAL_RATE_BURST,
+	DEVICE_TOKEN_GLOBAL_RATE_PER_MINUTE,
+	DEVICE_TOKEN_RATE_BURST,
+	DEVICE_TOKEN_RATE_PER_MINUTE,
 	PerClientLimiter,
 } from "./rate-limit.ts";
 import {
@@ -295,8 +309,24 @@ export type WebServerOptions = {
 		globalBurst?: number;
 		globalPerMinute?: number;
 	};
+	/** Optional rate-limit overrides for failed device Bearer auth (tests). */
+	deviceAuthRate?: {
+		burst?: number;
+		perMinute?: number;
+		globalBurst?: number;
+		globalPerMinute?: number;
+	};
+	/** Optional rate-limit overrides for authenticated device Bearer requests (tests). */
+	deviceRequestRate?: {
+		burst?: number;
+		perMinute?: number;
+		globalBurst?: number;
+		globalPerMinute?: number;
+	};
 	/** Optional WebAuthn passkey store override (default `<stateDir>/passkeys.json`). */
 	passkeyStore?: PasskeyStore;
+	/** Optional scoped device Bearer token store override (default `<stateDir>/devices.json`). */
+	deviceTokenStore?: DeviceTokenStore;
 	/** SSE heartbeat comment interval; default 15 s. */
 	heartbeatMs?: number;
 	/** Cap of concurrent SSE streams; default 64. */
@@ -360,6 +390,8 @@ type Route = {
 	raw?: { limit: number };
 	/** A streamed request body read directly from `req` by the handler: no JSON type check, no RAM buffering. */
 	stream?: true;
+	/** Scopes permitting device Bearer access; absent means strictly cookie-only (403 for Bearer tokens). */
+	deviceScopes?: readonly DeviceScope[];
 	handler: (call: {
 		req: IncomingMessage;
 		res: ServerResponse;
@@ -368,10 +400,26 @@ type Route = {
 		body: Record<string, unknown>;
 		/** The raw body (a `raw` route only); 413 over the route's limit. */
 		readRaw: () => Promise<Buffer>;
+		/** Present when authenticated via a scoped device Bearer token (absent for browser cookies). */
+		deviceTokenId?: string;
 	}) => Promise<ApiResult | undefined>;
 };
 
 const SLUG = "([^/]+)";
+const BEARER_AUTH_RE = /^Bearer (pot_dev_[A-Za-z0-9_-]{43})$/i;
+
+function parseBearerAuthorization(header: string | string[] | undefined): string | undefined {
+	if (typeof header !== "string") return undefined;
+	const match = BEARER_AUTH_RE.exec(header);
+	return match ? match[1] : undefined;
+}
+
+function requiresOriginCheckForBearer(req: IncomingMessage): boolean {
+	return (
+		req.headers.origin !== undefined ||
+		(typeof req.headers["sec-fetch-site"] === "string" && req.headers["sec-fetch-site"] !== "none")
+	);
+}
 
 export async function startWebServer(options: WebServerOptions): Promise<WebServer> {
 	const { bot, auth, host, rooms } = options;
@@ -385,6 +433,26 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			perMinute: options.authRate?.perMinute ?? AUTH_RATE_PER_MINUTE,
 			globalBurst: options.authRate?.globalBurst ?? AUTH_GLOBAL_RATE_BURST,
 			globalPerMinute: options.authRate?.globalPerMinute ?? AUTH_GLOBAL_RATE_PER_MINUTE,
+		},
+		() => bot.now(),
+	);
+	const deviceAuthLimiter = new PerClientLimiter(
+		{
+			burst: options.deviceAuthRate?.burst ?? DEVICE_AUTH_RATE_BURST,
+			perMinute: options.deviceAuthRate?.perMinute ?? DEVICE_AUTH_RATE_PER_MINUTE,
+			globalBurst: options.deviceAuthRate?.globalBurst ?? DEVICE_AUTH_GLOBAL_RATE_BURST,
+			globalPerMinute:
+				options.deviceAuthRate?.globalPerMinute ?? DEVICE_AUTH_GLOBAL_RATE_PER_MINUTE,
+		},
+		() => bot.now(),
+	);
+	const deviceRequestLimiter = new PerClientLimiter(
+		{
+			burst: options.deviceRequestRate?.burst ?? DEVICE_TOKEN_RATE_BURST,
+			perMinute: options.deviceRequestRate?.perMinute ?? DEVICE_TOKEN_RATE_PER_MINUTE,
+			globalBurst: options.deviceRequestRate?.globalBurst ?? DEVICE_TOKEN_GLOBAL_RATE_BURST,
+			globalPerMinute:
+				options.deviceRequestRate?.globalPerMinute ?? DEVICE_TOKEN_GLOBAL_RATE_PER_MINUTE,
 		},
 		() => bot.now(),
 	);
@@ -466,7 +534,15 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		now: () => bot.now(),
 		log,
 	});
-	const offRevokeAll = auth.onRevokeAll(() => passkeys.clearChallenges());
+	const deviceTokens = options.deviceTokenStore ?? new DeviceTokenStore(bot.stateDir, log);
+	const activeLiveVoice = new Map<LiveVoiceBridgeHandle, string | undefined>();
+	const offRevokeAll = auth.onRevokeAll(() => {
+		passkeys.clearChallenges();
+		deviceTokens.clear();
+		for (const [bridge, tokenId] of activeLiveVoice) {
+			if (tokenId !== undefined) bridge.close("revoked");
+		}
+	});
 	const syncHub = createSyncHub({ bot, debounceMs: options.syncDebounceMs });
 
 	/** The exact names we answer to (no wildcard); the Tailscale name is asked for, never stored, so it follows the last read
@@ -568,6 +644,86 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		},
 		{
 			method: "GET",
+			pattern: /^\/api\/devices$/,
+			handler: () => {
+				try {
+					return Promise.resolve({
+						status: 200,
+						json: { devices: deviceTokens.listStrict(bot.now()) },
+					});
+				} catch (error) {
+					if (error instanceof DeviceTokenStoreError && error.code === "corrupt") {
+						throw new HttpError(500, error.message);
+					}
+					throw error;
+				}
+			},
+		},
+		{
+			method: "POST",
+			pattern: /^\/api\/devices$/,
+			body: true,
+			bodyLimit: 4096,
+			handler: ({ body }) => {
+				onlyFields(body, ["label", "scopes", "expiresInDays"]);
+				const label = typeof body.label === "string" ? cleanDeviceLabel(body.label) : undefined;
+				if (!label) {
+					throw new HttpError(400, '"label" must be a non-empty string');
+				}
+				const scopes = normalizeDeviceScopes(body.scopes);
+				if (!scopes) {
+					throw new HttpError(400, '"scopes" must be a non-empty list of valid device scopes');
+				}
+				let expiresAt: number | undefined;
+				const now = bot.now();
+				if (body.expiresInDays !== undefined) {
+					if (
+						typeof body.expiresInDays !== "number" ||
+						!Number.isInteger(body.expiresInDays) ||
+						body.expiresInDays < 1 ||
+						body.expiresInDays > MAX_DEVICE_EXPIRES_DAYS
+					) {
+						throw new HttpError(
+							400,
+							`"expiresInDays" must be an integer between 1 and ${MAX_DEVICE_EXPIRES_DAYS}`,
+						);
+					}
+					expiresAt = now + body.expiresInDays * 86_400_000;
+				}
+				try {
+					const created = deviceTokens.create({ label, scopes, now, expiresAt });
+					return Promise.resolve({ status: 201, json: created });
+				} catch (error) {
+					if (error instanceof DeviceTokenStoreError) {
+						throw new HttpError(error.code === "limit" ? 409 : 500, error.message);
+					}
+					throw error;
+				}
+			},
+		},
+		{
+			method: "DELETE",
+			pattern: /^\/api\/devices\/([0-9a-f]{64})$/,
+			handler: ({ params }) => {
+				const id = params[0] as string;
+				let removed: boolean;
+				try {
+					removed = deviceTokens.remove(id);
+				} catch (error) {
+					if (error instanceof DeviceTokenStoreError && error.code === "corrupt") {
+						throw new HttpError(500, error.message);
+					}
+					throw error;
+				}
+				if (!removed) throw new HttpError(404, "device token not found");
+				for (const [bridge, tokenId] of activeLiveVoice) {
+					if (tokenId === id) bridge.close("revoked");
+				}
+				return Promise.resolve({ status: 200, json: { ok: true } });
+			},
+		},
+		{
+			method: "GET",
 			pattern: /^\/api\/server$/,
 			handler: () => serverApi(bot, url, options.externalUrl),
 		},
@@ -625,8 +781,18 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			body: true,
 			handler: ({ req, body }) => secureAccessApi.handoff(req, body),
 		},
-		{ method: "GET", pattern: /^\/api\/bots$/, handler: () => listBotsApi(bot) },
-		{ method: "GET", pattern: /^\/api\/jobs$/, handler: () => jobCountApi(bot) },
+		{
+			method: "GET",
+			pattern: /^\/api\/bots$/,
+			deviceScopes: ["share:send", "voice:live", "sync:read"],
+			handler: () => listBotsApi(bot),
+		},
+		{
+			method: "GET",
+			pattern: /^\/api\/jobs$/,
+			deviceScopes: ["sync:read"],
+			handler: () => jobCountApi(bot),
+		},
 		{
 			method: "GET",
 			pattern: new RegExp(`^/api/bots/${SLUG}/jobs$`),
@@ -701,6 +867,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			method: "POST",
 			pattern: new RegExp(`^/api/bots/${SLUG}/messages$`),
 			body: true,
+			deviceScopes: ["share:send"],
 			handler: ({ params, body }) => submitApi(bot, params[0] as string, body, "message"),
 		},
 		{
@@ -930,6 +1097,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			method: "POST",
 			pattern: new RegExp(`^/api/bots/${SLUG}/uploads$`),
 			stream: true,
+			deviceScopes: ["share:send"],
 			handler: ({ req, params, url }) => uploadApi(bot, params[0] as string, req, url),
 		},
 		{
@@ -993,7 +1161,12 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			pattern: /^\/api\/search$/,
 			handler: ({ url }) => searchApi(bot, url),
 		},
-		{ method: "GET", pattern: /^\/api\/rooms$/, handler: () => listRoomsApi(bot, rooms) },
+		{
+			method: "GET",
+			pattern: /^\/api\/rooms$/,
+			deviceScopes: ["sync:read"],
+			handler: () => listRoomsApi(bot, rooms),
+		},
 		{
 			method: "POST",
 			pattern: /^\/api\/rooms$/,
@@ -1288,7 +1461,8 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			// Ephemeral control-plane invalidations (Continuity Stage 2): emits { bootId, seq, topics } only, never payloads.
 			method: "GET",
 			pattern: /^\/api\/sync\/stream$/,
-			handler: async ({ req, res, url }) => {
+			deviceScopes: ["sync:read"],
+			handler: async ({ req, res, url, deviceTokenId }) => {
 				if (registry.full) throw new HttpError(503, "too many open streams");
 				serveSyncStream({
 					req,
@@ -1297,7 +1471,10 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 					hub: syncHub,
 					registry,
 					heartbeatMs,
-					signedIn: () => auth.verifySession(cookieValue(req.headers.cookie, SESSION_COOKIE)),
+					signedIn: () =>
+						deviceTokenId !== undefined
+							? deviceTokens.isLive(deviceTokenId, bot.now())
+							: auth.verifySession(cookieValue(req.headers.cookie, SESSION_COOKIE)),
 				});
 				return undefined;
 			},
@@ -1521,11 +1698,26 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			pattern: new RegExp(`^/api/vault/items/${SLUG}$`),
 			handler: ({ params }) => deleteVaultItemApi(bot, params[0] as string),
 		},
-		{ method: "GET", pattern: /^\/api\/approvals$/, handler: () => pendingApprovalsApi(bot) },
+		{
+			method: "GET",
+			pattern: /^\/api\/approvals$/,
+			deviceScopes: ["approval:decide"],
+			handler: () => pendingApprovalsApi(bot),
+		},
 		// The "Needs you" inbox (issue 29): every pending ask of every bot, oldest first.
-		{ method: "GET", pattern: /^\/api\/needs-you$/, handler: () => needsYouApi(bot) },
+		{
+			method: "GET",
+			pattern: /^\/api\/needs-you$/,
+			deviceScopes: ["approval:decide", "sync:read"],
+			handler: () => needsYouApi(bot),
+		},
 		// "Done while you were away": finished background jobs and scheduled routines the owner has not seen yet.
-		{ method: "GET", pattern: /^\/api\/desk$/, handler: () => deskApi(bot) },
+		{
+			method: "GET",
+			pattern: /^\/api\/desk$/,
+			deviceScopes: ["sync:read"],
+			handler: () => deskApi(bot),
+		},
 		// Needs you v2 (issue 31): snooze one item until a time or until unsnoozed; unsnooze brings it back now.
 		{
 			method: "POST",
@@ -1549,6 +1741,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			method: "POST",
 			pattern: new RegExp(`^/api/bots/${SLUG}/approvals/${SLUG}$`),
 			body: true,
+			deviceScopes: ["approval:decide"],
 			handler: ({ params, body }) =>
 				decideApprovalApi(bot, params[0] as string, params[1] as string, body),
 		},
@@ -1628,6 +1821,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		{
 			method: "GET",
 			pattern: /^\/api\/voice$/,
+			deviceScopes: ["voice:live"],
 			handler: () => getVoiceApi(bot, options.voiceDeps, options.liveVoiceDeps),
 		},
 		{
@@ -1671,7 +1865,6 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		},
 	];
 
-	const activeLiveVoice = new Set<LiveVoiceBridgeHandle>();
 	server.on("upgrade", (req, socket, head) => {
 		if (secureAccess && "tailscale-funnel-request" in req.headers) {
 			rejectWebSocketUpgrade(socket, 403, "requests through Tailscale Funnel are refused");
@@ -1697,17 +1890,68 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			rejectWebSocketUpgrade(socket, 404, "not found");
 			return;
 		}
-		try {
-			checkOrigin(req);
-		} catch (error) {
-			const status = error instanceof HttpError ? error.status : 403;
-			const message = error instanceof Error ? error.message : "forbidden origin";
-			rejectWebSocketUpgrade(socket, status, message);
-			return;
-		}
-		if (!auth.verifySession(cookieValue(req.headers.cookie, SESSION_COOKIE))) {
-			rejectWebSocketUpgrade(socket, 401, "not signed in");
-			return;
+		let deviceTokenId: string | undefined;
+		let isStillAuthorized: (() => boolean) | undefined;
+		if (req.headers.authorization !== undefined) {
+			if (requiresOriginCheckForBearer(req)) {
+				try {
+					checkOrigin(req);
+				} catch (error) {
+					const status = error instanceof HttpError ? error.status : 403;
+					const message = error instanceof Error ? error.message : "forbidden origin";
+					rejectWebSocketUpgrade(socket, status, message);
+					return;
+				}
+			}
+			const bearer = parseBearerAuthorization(req.headers.authorization);
+			const principal = bearer ? deviceTokens.verify(bearer, bot.now()) : undefined;
+			if (!principal) {
+				const clientKey = clientIp(req, {
+					trustProxy: options.trustProxy === true,
+					trustCfConnectingIp: options.trustCfConnectingIp === true,
+					requireLoopbackPeer: true,
+				});
+				const retryAfter = deviceAuthLimiter.take(clientKey);
+				if (retryAfter !== undefined) {
+					rejectWebSocketUpgrade(
+						socket,
+						429,
+						"too many authentication attempts; wait a minute and try again",
+						{ "Retry-After": String(retryAfter) },
+					);
+					return;
+				}
+				rejectWebSocketUpgrade(socket, 401, "invalid or revoked device token", {
+					"WWW-Authenticate": "Bearer",
+				});
+				return;
+			}
+			if (!principal.scopes.includes("voice:live")) {
+				rejectWebSocketUpgrade(socket, 403, "device token lacks required scope");
+				return;
+			}
+			const tokenWait = deviceRequestLimiter.take(principal.id);
+			if (tokenWait !== undefined) {
+				rejectWebSocketUpgrade(socket, 429, "too many requests for this device token", {
+					"Retry-After": String(tokenWait),
+				});
+				return;
+			}
+			deviceTokenId = principal.id;
+			isStillAuthorized = () => deviceTokens.isLive(principal.id, bot.now());
+		} else {
+			try {
+				checkOrigin(req);
+			} catch (error) {
+				const status = error instanceof HttpError ? error.status : 403;
+				const message = error instanceof Error ? error.message : "forbidden origin";
+				rejectWebSocketUpgrade(socket, status, message);
+				return;
+			}
+			if (!auth.verifySession(cookieValue(req.headers.cookie, SESSION_COOKIE))) {
+				rejectWebSocketUpgrade(socket, 401, "not signed in");
+				return;
+			}
 		}
 		void handleLiveVoiceUpgrade({
 			bot,
@@ -1716,6 +1960,8 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			head,
 			url,
 			activeBridges: activeLiveVoice,
+			deviceTokenId,
+			isStillAuthorized,
 			liveDeps: options.liveVoiceDeps,
 		}).catch((error: unknown) => {
 			log(
@@ -1927,28 +2173,61 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 		}
 		if (!pathname.startsWith("/api/")) throw new HttpError(404, "not found");
 
-		const skipSessionRefresh =
-			pathname === "/api/sessions/revoke-all" ||
-			pathname === "/api/sync/stream" ||
-			(method === "DELETE" && /^\/api\/sessions\/[0-9a-f]{64}$/.test(pathname)) ||
-			/^\/api\/(?:bots\/[^/]+\/(?:stream|browser\/stream|jobs\/[^/]+\/stream)|rooms\/[^/]+\/stream)$/.test(
-				pathname,
-			);
-		const cookie = cookieValue(req.headers.cookie, SESSION_COOKIE);
-		const verified = skipSessionRefresh
-			? { valid: auth.verifySession(cookie) }
-			: auth.verifyAndRefreshSession(cookie);
-		if (!verified.valid) {
-			throw new HttpError(
-				401,
-				"not signed in: open the one-time sign-in URL printed at server start",
-			);
-		}
-		if (verified.refreshedCookie) {
-			res.setHeader(
-				"Set-Cookie",
-				sessionCookieHeader(verified.refreshedCookie, { secure: secureCookie(req, hostname) }),
-			);
+		let devicePrincipal: { id: string; scopes: readonly DeviceScope[] } | undefined;
+		if (req.headers.authorization !== undefined) {
+			const bearer = parseBearerAuthorization(req.headers.authorization);
+			const verifiedDevice = bearer ? deviceTokens.verify(bearer, bot.now()) : undefined;
+			if (!verifiedDevice) {
+				const clientKey = clientIp(req, {
+					trustProxy: options.trustProxy === true,
+					trustCfConnectingIp: options.trustCfConnectingIp === true,
+					requireLoopbackPeer: true,
+				});
+				const retryAfter = deviceAuthLimiter.take(clientKey);
+				if (retryAfter !== undefined) {
+					throw new HttpError(
+						429,
+						"too many authentication attempts; wait a minute and try again",
+						{
+							"Retry-After": String(retryAfter),
+						},
+					);
+				}
+				throw new HttpError(401, "invalid or revoked device token", {
+					"WWW-Authenticate": "Bearer",
+				});
+			}
+			const tokenWait = deviceRequestLimiter.take(verifiedDevice.id);
+			if (tokenWait !== undefined) {
+				throw new HttpError(429, "too many requests for this device token", {
+					"Retry-After": String(tokenWait),
+				});
+			}
+			devicePrincipal = verifiedDevice;
+		} else {
+			const skipSessionRefresh =
+				pathname === "/api/sessions/revoke-all" ||
+				pathname === "/api/sync/stream" ||
+				(method === "DELETE" && /^\/api\/sessions\/[0-9a-f]{64}$/.test(pathname)) ||
+				/^\/api\/(?:bots\/[^/]+\/(?:stream|browser\/stream|jobs\/[^/]+\/stream)|rooms\/[^/]+\/stream)$/.test(
+					pathname,
+				);
+			const cookie = cookieValue(req.headers.cookie, SESSION_COOKIE);
+			const verified = skipSessionRefresh
+				? { valid: auth.verifySession(cookie) }
+				: auth.verifyAndRefreshSession(cookie);
+			if (!verified.valid) {
+				throw new HttpError(
+					401,
+					"not signed in: open the one-time sign-in URL printed at server start",
+				);
+			}
+			if (verified.refreshedCookie) {
+				res.setHeader(
+					"Set-Cookie",
+					sessionCookieHeader(verified.refreshedCookie, { secure: secureCookie(req, hostname) }),
+				);
+			}
 		}
 		let matched: Route | undefined;
 		let pathMatched = false;
@@ -1972,12 +2251,20 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			if (pathMatched) throw new HttpError(405, "method not allowed");
 			throw new HttpError(404, "not found");
 		}
-		// State-changing request: same-origin (Origin/Host) and JSON-typed before the body is even read. A raw route
-		// (an image upload) keeps the Origin check but its handler types and reads the body itself.
+		if (
+			devicePrincipal &&
+			!matched.deviceScopes?.some((scope) => devicePrincipal.scopes.includes(scope))
+		) {
+			throw new HttpError(403, "device token lacks required scope");
+		}
+		// State-changing request: same-origin (Origin/Host) and JSON-typed before the body is even read. Native Bearer
+		// clients sending no Origin (and absent/`none` Sec-Fetch-Site) bypass checkOrigin; any browser headers still run it.
 		let body: Record<string, unknown> = {};
 		const limit = matched.raw?.limit;
 		if (matched.method !== "GET") {
-			checkOrigin(req);
+			if (!devicePrincipal || requiresOriginCheckForBearer(req)) {
+				checkOrigin(req);
+			}
 			if (limit === undefined && matched.stream !== true) {
 				requireJson(req);
 				body = await readJsonObject(req, matched.bodyLimit);
@@ -1987,7 +2274,15 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			if (limit === undefined) throw new Error("not a raw route");
 			return readBody(req, limit);
 		};
-		const result = await matched.handler({ req, res, url, params, body, readRaw });
+		const result = await matched.handler({
+			req,
+			res,
+			url,
+			params,
+			body,
+			readRaw,
+			...(devicePrincipal ? { deviceTokenId: devicePrincipal.id } : {}),
+		});
 		if (result) sendJson(res, result.status, result.json);
 	}
 
@@ -2015,7 +2310,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 				syncHub.close();
 				passkeys.clearChallenges();
 				const closed = new Promise<void>((resolve) => server.close(() => resolve()));
-				for (const bridge of activeLiveVoice) bridge.close("shutdown");
+				for (const bridge of activeLiveVoice.keys()) bridge.close("shutdown");
 				activeLiveVoice.clear();
 				await registry.closeAll("shutdown"); // ends every response and stops every watch
 				server.closeIdleConnections();

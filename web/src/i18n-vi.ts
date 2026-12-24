@@ -762,8 +762,40 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Signs out this browser and every other phone or computer.":
 		"Đăng xuất khỏi trình duyệt này cùng mọi điện thoại và máy tính khác.",
 	"Sign out on every device?": "Đăng xuất trên mọi thiết bị?",
-	"This browser and every other phone or computer are signed out. Saved passkeys stay registered so you can sign back in with a passkey, or run pot login on the computer that runs Pot for a new link.":
-		"Trình duyệt này cùng mọi điện thoại và máy tính khác sẽ bị đăng xuất. Khóa đăng nhập (passkey) đã lưu vẫn được giữ nguyên để bạn đăng nhập lại, hoặc chạy pot login trên máy chạy Pot để lấy liên kết mới.",
+	"This browser, every other phone or computer, and every device token are signed out. Saved passkeys stay registered so you can sign back in with a passkey, or run pot login on the computer that runs Pot for a new link.":
+		"Trình duyệt này, mọi điện thoại và máy tính khác, cùng mọi mã thiết bị sẽ bị đăng xuất. Khóa đăng nhập (passkey) đã lưu vẫn được giữ nguyên để bạn đăng nhập lại, hoặc chạy pot login trên máy chạy Pot để lấy liên kết mới.",
+	"Device tokens": "Mã thiết bị",
+	"Create token": "Tạo mã",
+	"Scoped tokens let companion apps or shortcuts connect without a browser session. Each token is shown once.":
+		"Mã giới hạn quyền cho phép ứng dụng đi kèm hoặc phím tắt kết nối mà không cần phiên trình duyệt. Mỗi mã chỉ hiển thị một lần.",
+	"Could not load device tokens.": "Không tải được danh sách mã thiết bị.",
+	"Could not revoke that token. Try again.": "Không thể thu hồi mã đó. Hãy thử lại.",
+	"Could not create a device token. Try again.": "Không thể tạo mã thiết bị. Hãy thử lại.",
+	"You can save up to 32 device tokens. Revoke one first.":
+		"Bạn chỉ có thể lưu tối đa 32 mã thiết bị. Hãy thu hồi bớt một mã trước.",
+	"Enter a device name and pick at least one permission.":
+		"Hãy nhập tên thiết bị và chọn ít nhất một quyền.",
+	"No device tokens created yet.": "Chưa tạo mã thiết bị nào.",
+	"Device name": "Tên thiết bị",
+	"e.g. iPhone companion": "Ví dụ: Ứng dụng iPhone",
+	"Approve requests": "Duyệt yêu cầu",
+	"Send to bots": "Gửi cho trợ lý",
+	"Background sync": "Đồng bộ nền",
+	"No expiry": "Không hết hạn",
+	"30 days": "30 ngày",
+	"90 days": "90 ngày",
+	"1 year": "1 năm",
+	"Creating…": "Đang tạo…",
+	"Copy this token now. It won't be shown again and hides automatically after 2 minutes.":
+		"Sao chép mã này ngay bây giờ. Mã sẽ không hiển thị lại và tự ẩn sau 2 phút.",
+	"Device token created": "Đã tạo mã thiết bị",
+	"Device token hidden": "Đã ẩn mã thiết bị",
+	"Copied device token": "Đã sao chép mã thiết bị",
+	"Expires: {when}": "Hết hạn: {when}",
+	"Created: {when}": "Đã tạo: {when}",
+	Revoke: "Thu hồi",
+	"Revoke token {name}": "Thu hồi mã {name}",
+	"Revoking…": "Đang thu hồi…",
 	"Could not sign out everywhere. Try again.":
 		"Không thể đăng xuất khỏi mọi thiết bị. Hãy thử lại.",
 	"Signed-in devices": "Thiết bị đang đăng nhập",

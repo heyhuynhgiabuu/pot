@@ -66,6 +66,7 @@ const STATE_SECRET_FILES = [
 	"vault-grants.json",
 	"owner.key",
 	"sessions.json",
+	"devices.json",
 	"vapid.json",
 	"push-subscriptions.json",
 	"push-outbox.sqlite",

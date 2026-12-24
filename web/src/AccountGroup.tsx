@@ -2,8 +2,15 @@
 // computer's, and (when `onUnauthorized` is supplied) lists signed-in devices so a single lost phone can be revoked
 // without signing out the desktop. The confirm follows DeleteBot.tsx: Modal, focus on Cancel, Esc cancels.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+	DEVICE_SCOPES,
+	type DeviceScope,
+	type DeviceTokenSummary,
+	MAX_DEVICE_TOKENS,
+} from "../../src/shared/device-tokens.ts";
 import { Alert } from "./Alert.tsx";
 import { ApiError, api, type PasskeyInfo, type SessionInfo, UnauthorizedError } from "./api.ts";
+import { createDeviceToken, listDeviceTokens, revokeDeviceToken } from "./device-tokens.ts";
 import { tr } from "./i18n.ts";
 import { Modal } from "./Modal.tsx";
 import { isPasskeyCreateSupported, registerPasskey } from "./passkey-register.ts";
@@ -100,6 +107,9 @@ export function AccountGroup({
 			<p className="hint">{tr("Signs out this browser and every other phone or computer.")}</p>
 			{onUnauthorized !== undefined ? <SignedInDevices onUnauthorized={onUnauthorized} /> : null}
 			{onUnauthorized !== undefined ? <PasskeysSection onUnauthorized={onUnauthorized} /> : null}
+			{onUnauthorized !== undefined ? (
+				<DeviceTokensSection onUnauthorized={onUnauthorized} />
+			) : null}
 			{onUnauthorized !== undefined && externalUrl ? (
 				<ExternalDeviceSignIn externalUrl={externalUrl} onUnauthorized={onUnauthorized} />
 			) : null}
@@ -436,6 +446,418 @@ function PasskeysSection({ onUnauthorized }: { onUnauthorized: () => void }) {
 	);
 }
 
+function scopeLabel(scope: DeviceScope): string {
+	switch (scope) {
+		case "approval:decide":
+			return tr("Approve requests");
+		case "share:send":
+			return tr("Send to bots");
+		case "voice:live":
+			return tr("Live voice");
+		case "sync:read":
+			return tr("Background sync");
+	}
+}
+
+function DeviceTokensSection({ onUnauthorized }: { onUnauthorized: () => void }) {
+	const [devices, setDevices] = useState<DeviceTokenSummary[] | undefined>();
+	const [loadError, setLoadError] = useState(false);
+	const [actionError, setActionError] = useState<string | undefined>();
+	const [formOpen, setFormOpen] = useState(false);
+	const [label, setLabel] = useState("");
+	const [scopes, setScopes] = useState<DeviceScope[]>(["sync:read"]);
+	const [expiry, setExpiry] = useState("90");
+	const [creating, setCreating] = useState(false);
+	const [revokingId, setRevokingId] = useState<string | undefined>();
+	const [revealedToken, setRevealedToken] = useState<string | undefined>();
+	const [copied, setCopied] = useState(false);
+	const [announcement, setAnnouncement] = useState("");
+	const [reloadToken, setReloadToken] = useState(0);
+	const tokenRef = useRef<string | undefined>(undefined);
+	const hideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const revealBoxRef = useRef<HTMLDivElement>(null);
+	const hideBtnRef = useRef<HTMLButtonElement>(null);
+	const createBtnRef = useRef<HTMLButtonElement>(null);
+	const focusHideRef = useRef(false);
+	const restoreFocusRef = useRef(false);
+	const mountedRef = useRef(true);
+	const creatingRef = useRef(false);
+	const revokingRef = useRef(false);
+	const unauthorizedRef = useRef(onUnauthorized);
+	unauthorizedRef.current = onUnauthorized;
+	const idPrefix = useId();
+
+	const clearTimers = useCallback((): void => {
+		if (hideTimerRef.current !== undefined) {
+			clearTimeout(hideTimerRef.current);
+			hideTimerRef.current = undefined;
+		}
+		if (copyTimerRef.current !== undefined) {
+			clearTimeout(copyTimerRef.current);
+			copyTimerRef.current = undefined;
+		}
+	}, []);
+
+	const hideToken = useCallback(
+		(announce: boolean): void => {
+			if (
+				typeof document !== "undefined" &&
+				(revealBoxRef.current?.contains(document.activeElement) ||
+					document.activeElement === hideBtnRef.current)
+			) {
+				restoreFocusRef.current = true;
+			}
+			clearTimers();
+			tokenRef.current = undefined;
+			if (!mountedRef.current) return;
+			setRevealedToken(undefined);
+			setCopied(false);
+			if (announce) setAnnouncement(tr("Device token hidden"));
+		},
+		[clearTimers],
+	);
+
+	useEffect(() => {
+		if (revealedToken) {
+			restoreFocusRef.current = false;
+			if (focusHideRef.current) {
+				focusHideRef.current = false;
+				hideBtnRef.current?.focus();
+			}
+			return;
+		}
+		if (restoreFocusRef.current) {
+			restoreFocusRef.current = false;
+			createBtnRef.current?.focus();
+		}
+	}, [revealedToken]);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		const onVisibility = (): void => {
+			if (document.hidden) hideToken(false);
+		};
+		document.addEventListener("visibilitychange", onVisibility);
+		return () => {
+			mountedRef.current = false;
+			document.removeEventListener("visibilitychange", onVisibility);
+			clearTimers();
+			tokenRef.current = undefined;
+		};
+	}, [clearTimers, hideToken]);
+
+	useEffect(() => {
+		let active = true;
+		setLoadError(false);
+		void reloadToken;
+		void listDeviceTokens().then(
+			(items) => {
+				if (active) setDevices(items);
+			},
+			(error) => {
+				if (!active) return;
+				if (error instanceof UnauthorizedError) {
+					unauthorizedRef.current();
+					return;
+				}
+				setLoadError(true);
+			},
+		);
+		return () => {
+			active = false;
+		};
+	}, [reloadToken]);
+
+	const toggleScope = (scope: DeviceScope): void => {
+		setScopes((prev) =>
+			prev.includes(scope) ? prev.filter((item) => item !== scope) : [...prev, scope],
+		);
+	};
+
+	const submitCreate = (event: React.FormEvent): void => {
+		event.preventDefault();
+		if (creatingRef.current || revokingRef.current) return;
+		const trimmed = label.trim();
+		if (!trimmed || scopes.length === 0) {
+			setActionError(tr("Enter a device name and pick at least one permission."));
+			return;
+		}
+		creatingRef.current = true;
+		setCreating(true);
+		setActionError(undefined);
+		const expiresInDays = expiry === "never" ? undefined : Number(expiry);
+		void createDeviceToken({
+			label: trimmed,
+			scopes,
+			...(expiresInDays !== undefined ? { expiresInDays } : {}),
+		}).then(
+			(created) => {
+				creatingRef.current = false;
+				if (!mountedRef.current) return;
+				setCreating(false);
+				setDevices((prev) => [created.device, ...(prev ?? [])]);
+				setFormOpen(false);
+				setLabel("");
+				setScopes(["sync:read"]);
+				setExpiry("90");
+				if (typeof document !== "undefined" && document.hidden) return;
+				tokenRef.current = created.token;
+				focusHideRef.current = true;
+				setCopied(false);
+				setRevealedToken(created.token);
+				setAnnouncement(tr("Device token created"));
+				clearTimers();
+				hideTimerRef.current = setTimeout(() => hideToken(true), HANDOFF_AUTO_HIDE_MS);
+			},
+			(error) => {
+				creatingRef.current = false;
+				if (!mountedRef.current) return;
+				setCreating(false);
+				if (error instanceof UnauthorizedError) {
+					unauthorizedRef.current();
+					return;
+				}
+				if (error instanceof ApiError && error.status === 409) {
+					setActionError(tr("You can save up to 32 device tokens. Revoke one first."));
+					return;
+				}
+				setActionError(tr("Could not create a device token. Try again."));
+			},
+		);
+	};
+
+	const copyToken = (): void => {
+		const value = tokenRef.current;
+		if (!value) return;
+		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+			setActionError(tr("Could not copy. Try again."));
+			return;
+		}
+		let write: Promise<void>;
+		try {
+			write = navigator.clipboard.writeText(value);
+		} catch {
+			setActionError(tr("Could not copy. Try again."));
+			return;
+		}
+		void write.then(
+			() => {
+				if (!mountedRef.current || tokenRef.current !== value) return;
+				setActionError(undefined);
+				setCopied(true);
+				setAnnouncement(tr("Copied device token"));
+				if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);
+				copyTimerRef.current = setTimeout(() => {
+					if (mountedRef.current) setCopied(false);
+				}, COPY_FEEDBACK_MS);
+			},
+			() => {
+				if (!mountedRef.current || tokenRef.current !== value) return;
+				setActionError(tr("Could not copy. Try again."));
+			},
+		);
+	};
+
+	const revoke = (id: string): void => {
+		if (revokingRef.current || creatingRef.current) return;
+		revokingRef.current = true;
+		setRevokingId(id);
+		setActionError(undefined);
+		void revokeDeviceToken(id).then(
+			() => {
+				revokingRef.current = false;
+				if (!mountedRef.current) return;
+				setRevokingId(undefined);
+				setDevices((prev) => prev?.filter((item) => item.id !== id));
+			},
+			(error) => {
+				revokingRef.current = false;
+				if (error instanceof UnauthorizedError) {
+					unauthorizedRef.current();
+					return;
+				}
+				if (!mountedRef.current) return;
+				setRevokingId(undefined);
+				if (error instanceof ApiError && error.status === 404) {
+					setDevices((prev) => prev?.filter((item) => item.id !== id));
+					return;
+				}
+				setActionError(tr("Could not revoke that token. Try again."));
+			},
+		);
+	};
+
+	const atLimit = devices !== undefined && devices.length >= MAX_DEVICE_TOKENS;
+	const now = Date.now();
+	return (
+		<div className="account-devices">
+			<span className="sr-only" role="status" aria-live="polite">
+				{announcement}
+			</span>
+			<SettingRow label={tr("Device tokens")}>
+				{devices !== undefined && !formOpen && !atLimit ? (
+					<button
+						ref={createBtnRef}
+						type="button"
+						className="ghost small"
+						disabled={revokingId !== undefined}
+						onClick={() => {
+							setActionError(undefined);
+							setFormOpen(true);
+						}}
+					>
+						{tr("Create token")}
+					</button>
+				) : null}
+			</SettingRow>
+			<p className="hint">
+				{tr(
+					"Scoped tokens let companion apps or shortcuts connect without a browser session. Each token is shown once.",
+				)}
+			</p>
+			{atLimit ? (
+				<p className="hint">{tr("You can save up to 32 device tokens. Revoke one first.")}</p>
+			) : null}
+			{loadError ? (
+				<Alert
+					message={tr("Could not load device tokens.")}
+					action={{ label: tr("Retry"), onClick: () => setReloadToken((n) => n + 1) }}
+					live
+				/>
+			) : null}
+			{actionError ? <Alert message={actionError} live /> : null}
+			{revealedToken ? (
+				<div className="device-token-reveal" ref={revealBoxRef}>
+					<p className="device-token-reveal-note">
+						{tr(
+							"Copy this token now. It won't be shown again and hides automatically after 2 minutes.",
+						)}
+					</p>
+					<code className="device-token-value">{revealedToken}</code>
+					<div className="secure-access-qr-actions">
+						<button type="button" className="primary small" onClick={copyToken}>
+							{copied ? tr("Copied") : tr("Copy token")}
+						</button>
+						<button
+							ref={hideBtnRef}
+							type="button"
+							className="ghost small"
+							onClick={() => hideToken(true)}
+						>
+							{tr("Hide")}
+						</button>
+					</div>
+				</div>
+			) : null}
+			{formOpen ? (
+				<form className="device-token-form" onSubmit={submitCreate}>
+					<label className="device-token-field">
+						<span>{tr("Device name")}</span>
+						<input
+							type="text"
+							value={label}
+							maxLength={80}
+							placeholder={tr("e.g. iPhone companion")}
+							disabled={creating}
+							onChange={(event) => setLabel(event.target.value)}
+						/>
+					</label>
+					<fieldset className="device-token-scopes" disabled={creating}>
+						<legend>{tr("Permissions")}</legend>
+						{DEVICE_SCOPES.map((scope) => (
+							<label key={scope} className="device-token-scope-check">
+								<input
+									type="checkbox"
+									checked={scopes.includes(scope)}
+									onChange={() => toggleScope(scope)}
+								/>
+								<span>{scopeLabel(scope)}</span>
+							</label>
+						))}
+					</fieldset>
+					<label className="device-token-field">
+						<span>{tr("Expires")}</span>
+						<select
+							value={expiry}
+							disabled={creating}
+							onChange={(event) => setExpiry(event.target.value)}
+						>
+							<option value="never">{tr("No expiry")}</option>
+							<option value="30">{tr("30 days")}</option>
+							<option value="90">{tr("90 days")}</option>
+							<option value="365">{tr("1 year")}</option>
+						</select>
+					</label>
+					<div className="secure-access-qr-actions">
+						<button type="submit" className="primary small" disabled={creating}>
+							{creating ? tr("Creating…") : tr("Create")}
+						</button>
+						<button
+							type="button"
+							className="ghost small"
+							disabled={creating}
+							onClick={() => {
+								setFormOpen(false);
+								setActionError(undefined);
+							}}
+						>
+							{tr("Cancel")}
+						</button>
+					</div>
+				</form>
+			) : null}
+			{devices === undefined && !loadError ? (
+				<p className="hint">{tr("Checking…")}</p>
+			) : devices && devices.length === 0 ? (
+				<p className="hint">{tr("No device tokens created yet.")}</p>
+			) : devices ? (
+				<ul className="account-device-list">
+					{devices.map((item, index) => {
+						const subId = `${idPrefix}-dev-${index}`;
+						const stamp = item.lastUsedAt ?? item.createdAt;
+						const stampText = item.lastUsedAt
+							? tr("Last used: {when}", { when: whenWords(stamp, now) })
+							: tr("Created: {when}", { when: whenWords(stamp, now) });
+						const expiryText = item.expiresAt
+							? ` · ${tr("Expires: {when}", { when: fullDate(item.expiresAt) })}`
+							: "";
+						return (
+							<li key={item.id} className="account-device-row">
+								<div className="account-device-meta">
+									<span className="account-device-name">{item.label}</span>
+									<span id={subId} className="account-device-sub" title={fullDate(stamp)}>
+										{`${stampText}${expiryText}`}
+									</span>
+									<div className="device-token-scope-list">
+										{item.scopes.map((scope) => (
+											<span key={scope} className="device-token-scope-pill">
+												{scopeLabel(scope)}
+											</span>
+										))}
+									</div>
+								</div>
+								<div className="setting-control">
+									<button
+										type="button"
+										className="ghost small"
+										aria-label={tr("Revoke token {name}", { name: item.label })}
+										aria-describedby={subId}
+										aria-disabled={revokingId !== undefined || creating || undefined}
+										onClick={() => revoke(item.id)}
+									>
+										{revokingId === item.id ? tr("Revoking…") : tr("Revoke")}
+									</button>
+								</div>
+							</li>
+						);
+					})}
+				</ul>
+			) : null}
+		</div>
+	);
+}
+
 /** One-time QR + link/token handoff over `PI_BOT_EXTERNAL_URL` (works without Tailscale). */
 export function ExternalDeviceSignIn({
 	externalUrl,
@@ -740,7 +1162,7 @@ export function SignOutEverywhereDialog(props: {
 			</div>
 			<p id="sign-out-all-text">
 				{tr(
-					"This browser and every other phone or computer are signed out. Saved passkeys stay registered so you can sign back in with a passkey, or run pot login on the computer that runs Pot for a new link.",
+					"This browser, every other phone or computer, and every device token are signed out. Saved passkeys stay registered so you can sign back in with a passkey, or run pot login on the computer that runs Pot for a new link.",
 				)}
 			</p>
 			{failed ? <Alert message={tr("Could not sign out everywhere. Try again.")} live /> : null}

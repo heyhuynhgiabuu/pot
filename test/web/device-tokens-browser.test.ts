@@ -1,0 +1,169 @@
+// Real-browser E2E test for DeviceTokensSection in AccountGroup (create, one-time reveal/hide, revoke, 409, 401, Light & Dark).
+// Skipped when Chrome is not installed.
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { dumpDom, findChromeOrSkip, removeTempDir } from "../helpers/chrome-dom.ts";
+
+const root = path.resolve(import.meta.dirname, "../..");
+
+const entry = `
+import { createElement } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { AccountGroup } from "./web/src/AccountGroup.tsx";
+
+const out = [];
+const note = (value) => out.push(value);
+const wait = async (predicate) => {
+	for (let i = 0; i < 100; i++) {
+		if (predicate()) return true;
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	return false;
+};
+const btn = (text) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
+const secretToken = "pot_dev_" + "x".repeat(43);
+const deviceId = "d".repeat(64);
+let unauthorized = 0;
+let createMode = "ok";
+let deleteCalls = 0;
+
+window.fetch = (url, init = {}) => {
+	const pathname = new URL(String(url), location.href).pathname;
+	const method = init.method ?? "GET";
+	if (pathname === "/api/sessions" && method === "GET") {
+		return Promise.resolve(Response.json({ sessions: [] }));
+	}
+	if (pathname === "/api/passkeys" && method === "GET") {
+		return Promise.resolve(Response.json({ passkeys: [], supported: false }));
+	}
+	if (pathname === "/api/devices" && method === "GET") {
+		if (createMode === "401-list") return Promise.resolve(Response.json({ error: "unauthorized" }, { status: 401 }));
+		return Promise.resolve(Response.json({ devices: [] }));
+	}
+	if (pathname === "/api/devices" && method === "POST") {
+		if (createMode === "409") return Promise.resolve(Response.json({ error: "limit" }, { status: 409 }));
+		return Promise.resolve(Response.json({
+			device: { id: deviceId, label: "My iPhone", scopes: ["sync:read", "approval:decide"], createdAt: Date.now() },
+			token: secretToken,
+		}, { status: 201 }));
+	}
+	if (pathname === "/api/devices/" + deviceId && method === "DELETE") {
+		const contentType = new Headers(init.headers).get("content-type") ?? "";
+		if (!contentType.includes("application/json")) {
+			return Promise.resolve(Response.json({ error: "expected json" }, { status: 415 }));
+		}
+		deleteCalls += 1;
+		return Promise.resolve(Response.json({ ok: true }));
+	}
+	return Promise.resolve(Response.json({ error: "unexpected" }, { status: 500 }));
+};
+
+void (async () => {
+	try {
+		const container = document.querySelector("#root");
+		let root = createRoot(container);
+		const render = () => flushSync(() => root.render(createElement(AccountGroup, {
+			onSignOutEverywhere: async () => undefined,
+			onUnauthorized: () => { unauthorized += 1; },
+		})));
+		render();
+		note("empty=" + (await wait(() => /No device tokens created yet/.test(document.body.textContent ?? ""))));
+
+		btn("Create token").click();
+		await wait(() => Boolean(document.querySelector(".device-token-form")));
+		const input = document.querySelector(".device-token-form input[type='text']");
+		const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+		setter.call(input, "My iPhone");
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+		const approveBox = [...document.querySelectorAll(".device-token-scope-check")].find((el) => /Approve requests/.test(el.textContent ?? ""))?.querySelector("input");
+		approveBox?.click();
+		btn("Create").click();
+
+		note("revealed=" + (await wait(() => document.querySelector(".device-token-value")?.textContent === secretToken)));
+		note("noIdLeak=" + !document.body.innerHTML.includes(deviceId));
+		note("rowShown=" + /My iPhone/.test(document.body.textContent ?? ""));
+		note("hideFocused=" + (document.activeElement === btn("Hide")));
+
+		btn("Hide").click();
+		note("hidden=" + (await wait(() => document.querySelector(".device-token-value") === null)));
+		note("tokenGone=" + !document.body.innerHTML.includes(secretToken));
+
+		// 409 limit message
+		createMode = "409";
+		btn("Create token").click();
+		await wait(() => Boolean(document.querySelector(".device-token-form")));
+		const input2 = document.querySelector(".device-token-form input[type='text']");
+		setter.call(input2, "Too many");
+		input2.dispatchEvent(new Event("input", { bubbles: true }));
+		btn("Create").click();
+		note("limit409=" + (await wait(() => /up to 32 device tokens/.test(document.body.textContent ?? ""))));
+		btn("Cancel").click();
+
+		// Revoke removes row cleanly
+		document.querySelector('button[aria-label="Revoke token My iPhone"]').click();
+		note("revoked=" + (await wait(() => deleteCalls === 1 && !/My iPhone/.test(document.body.textContent ?? ""))));
+
+		// 401 on GET /api/devices calls onUnauthorized
+		flushSync(() => root.unmount());
+		root = createRoot(container);
+		createMode = "401-list";
+		render();
+		note("list401=" + (await wait(() => unauthorized === 1)));
+		flushSync(() => root.unmount());
+	} catch (err) {
+		note("ERROR " + String(err?.stack ?? err).slice(0, 300));
+	}
+	document.body.dataset.report = out.join(" | ");
+})();
+`;
+
+test("DeviceTokensSection: create, one-time reveal/hide, no id leak, 409 limit, revoke, and 401 unauthorized", async (t) => {
+	const chrome = findChromeOrSkip(t);
+	if (chrome === undefined) return;
+	const dir = mkdtempSync(path.join(os.tmpdir(), "pot-devtok-dom-"));
+	try {
+		await build({
+			stdin: { contents: entry, resolveDir: root, loader: "ts" },
+			bundle: true,
+			jsx: "automatic",
+			outfile: path.join(dir, "fixture.js"),
+		});
+		const page = path.join(dir, "index.html");
+		writeFileSync(
+			page,
+			'<!doctype html><title>Device tokens fixture</title><div id="root"></div><script defer src="fixture.js"></script>',
+		);
+		const stdout = await dumpDom({
+			chrome,
+			url: pathToFileURL(page).href,
+			workDir: dir,
+			readyPattern: /data-report="[^"]*"/,
+			extraArgs: ["--virtual-time-budget=8000"],
+			diagnostic: (message) => t.diagnostic(message),
+		});
+		const report = (stdout.match(/data-report="([^"]*)"/)?.[1] ?? "")
+			.replaceAll("&#x27;", "'")
+			.replaceAll("&quot;", '"');
+		t.diagnostic(`page: ${report}`);
+		assert.ok(!report.includes("ERROR"));
+		assert.match(report, /empty=true/);
+		assert.match(report, /revealed=true/);
+		assert.match(report, /noIdLeak=true/);
+		assert.match(report, /rowShown=true/);
+		assert.match(report, /hideFocused=true/);
+		assert.match(report, /hidden=true/);
+		assert.match(report, /tokenGone=true/);
+		assert.match(report, /limit409=true/);
+		assert.match(report, /revoked=true/);
+		assert.match(report, /list401=true/);
+	} finally {
+		const cleanupWarning = await removeTempDir(dir);
+		if (cleanupWarning) t.diagnostic(cleanupWarning);
+	}
+});

@@ -358,10 +358,13 @@ export async function handleLiveVoiceUpgrade(options: {
 	socket: Duplex;
 	head: Buffer;
 	url: URL;
-	activeBridges: Set<LiveVoiceBridgeHandle>;
+	activeBridges: Map<LiveVoiceBridgeHandle, string | undefined>;
+	deviceTokenId?: string;
+	isStillAuthorized?: () => boolean;
 	liveDeps?: LiveVoiceDeps;
 }): Promise<void> {
-	const { bot, req, socket, head, url, activeBridges, liveDeps } = options;
+	const { bot, req, socket, head, url, activeBridges, deviceTokenId, isStillAuthorized, liveDeps } =
+		options;
 	const slug = url.searchParams.get("bot")?.trim() ?? "";
 	if (!slug) {
 		rejectWebSocketUpgrade(socket, 400, '"bot" query parameter is required');
@@ -437,7 +440,11 @@ export async function handleLiveVoiceUpgrade(options: {
 		bridge.close("client disconnected");
 		return;
 	}
-	activeBridges.add(bridge);
+	if (isStillAuthorized && !isStillAuthorized()) {
+		bridge.close("revoked");
+		return;
+	}
+	activeBridges.set(bridge, deviceTokenId);
 	ws.onClose(() => {
 		activeBridges.delete(bridge);
 	});
