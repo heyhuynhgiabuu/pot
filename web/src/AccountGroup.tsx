@@ -765,16 +765,22 @@ function DeviceTokensSection({ onUnauthorized }: { onUnauthorized: () => void })
 					</label>
 					<fieldset className="device-token-scopes" disabled={creating}>
 						<legend>{tr("Permissions")}</legend>
-						{DEVICE_SCOPES.map((scope) => (
-							<label key={scope} className="device-token-scope-check">
-								<input
-									type="checkbox"
-									checked={scopes.includes(scope)}
-									onChange={() => toggleScope(scope)}
-								/>
-								<span>{scopeLabel(scope)}</span>
-							</label>
-						))}
+						<div className="device-token-scopes-grid">
+							{DEVICE_SCOPES.map((scope) => {
+								const checked = scopes.includes(scope);
+								return (
+									<label
+										key={scope}
+										className={
+											checked ? "device-token-scope-check checked" : "device-token-scope-check"
+										}
+									>
+										<input type="checkbox" checked={checked} onChange={() => toggleScope(scope)} />
+										<span>{scopeLabel(scope)}</span>
+									</label>
+								);
+							})}
+						</div>
 					</fieldset>
 					<label className="device-token-field">
 						<span>{tr("Expires")}</span>

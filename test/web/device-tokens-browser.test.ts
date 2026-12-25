@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { buildUiCss } from "../../scripts/build-ui.ts";
 import { dumpDom, findChromeOrSkip, removeTempDir } from "../helpers/chrome-dom.ts";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -68,15 +69,62 @@ void (async () => {
 	try {
 		const container = document.querySelector("#root");
 		let root = createRoot(container);
-		const render = () => flushSync(() => root.render(createElement(AccountGroup, {
-			onSignOutEverywhere: async () => undefined,
-			onUnauthorized: () => { unauthorized += 1; },
-		})));
+		const render = () => flushSync(() => root.render(createElement(
+			"div",
+			{ className: "settings-modal" },
+			createElement(
+				"div",
+				{ className: "settings-main" },
+				createElement(AccountGroup, {
+					onSignOutEverywhere: async () => undefined,
+					onUnauthorized: () => { unauthorized += 1; },
+				}),
+			),
+		)));
 		render();
 		note("empty=" + (await wait(() => /No device tokens created yet/.test(document.body.textContent ?? ""))));
 
 		btn("Create token").click();
 		await wait(() => Boolean(document.querySelector(".device-token-form")));
+		const form = document.querySelector(".device-token-form");
+		const scopeLabels = [...document.querySelectorAll(".device-token-scope-check")];
+		const layoutChecks = scopeLabels.map((labelEl) => {
+			const box = labelEl.querySelector("input[type='checkbox']");
+			const text = labelEl.querySelector("span");
+			const boxRect = box.getBoundingClientRect();
+			const spanRect = text.getBoundingClientRect();
+			const gap = spanRect.left - boxRect.right;
+			return {
+				boxOk: boxRect.width > 0 && boxRect.width <= 20 && boxRect.height > 0 && boxRect.height <= 20,
+				lineOk: spanRect.height <= 24,
+				gapOk: gap >= 4 && gap <= 14,
+			};
+		});
+		const checksSizedOk = layoutChecks.length === 4 && layoutChecks.every((c) => c.boxOk);
+		const labelsSingleLineOk = layoutChecks.length === 4 && layoutChecks.every((c) => c.lineOk && c.gapOk);
+		const textInput = document.querySelector(".device-token-form input[type='text']");
+		const scopeCard = scopeLabels[0];
+		const darkCardBg = getComputedStyle(scopeCard).backgroundColor;
+		const darkInputBg = getComputedStyle(textInput).backgroundColor;
+		document.documentElement.dataset.theme = "light";
+		const lightCardBg = getComputedStyle(scopeCard).backgroundColor;
+		const lightInputBg = getComputedStyle(textInput).backgroundColor;
+		document.documentElement.dataset.theme = "dark";
+		const surfacesThemedOk =
+			darkCardBg !== "rgba(0, 0, 0, 0)" &&
+			lightCardBg !== "rgba(0, 0, 0, 0)" &&
+			darkInputBg !== "rgba(0, 0, 0, 0)" &&
+			lightInputBg !== "rgba(0, 0, 0, 0)" &&
+			darkCardBg !== lightCardBg &&
+			darkInputBg !== lightInputBg;
+		note("surfaces=" + JSON.stringify({ darkCardBg, lightCardBg, darkInputBg, lightInputBg }));
+		const noOverflow =
+			form.scrollWidth <= form.clientWidth + 1 &&
+			document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1;
+		note("checksSizedOk=" + checksSizedOk);
+		note("labelsSingleLineOk=" + labelsSingleLineOk);
+		note("surfacesThemedOk=" + surfacesThemedOk);
+		note("noOverflow=" + noOverflow);
 		const input = document.querySelector(".device-token-form input[type='text']");
 		const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
 		setter.call(input, "My iPhone");
@@ -134,17 +182,18 @@ test("DeviceTokensSection: create, one-time reveal/hide, no id leak, 409 limit, 
 			jsx: "automatic",
 			outfile: path.join(dir, "fixture.js"),
 		});
+		await buildUiCss(path.join(dir, "app.css"));
 		const page = path.join(dir, "index.html");
 		writeFileSync(
 			page,
-			'<!doctype html><title>Device tokens fixture</title><div id="root"></div><script defer src="fixture.js"></script>',
+			'<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Device tokens fixture</title><link rel="stylesheet" href="./app.css"><style>*{transition-duration:0s!important;}</style></head><body><div id="root"></div><script defer src="fixture.js"></script></body></html>',
 		);
 		const stdout = await dumpDom({
 			chrome,
 			url: pathToFileURL(page).href,
 			workDir: dir,
 			readyPattern: /data-report="[^"]*"/,
-			extraArgs: ["--virtual-time-budget=8000"],
+			extraArgs: ["--virtual-time-budget=8000", "--window-size=900,900"],
 			diagnostic: (message) => t.diagnostic(message),
 		});
 		const report = (stdout.match(/data-report="([^"]*)"/)?.[1] ?? "")
@@ -153,6 +202,10 @@ test("DeviceTokensSection: create, one-time reveal/hide, no id leak, 409 limit, 
 		t.diagnostic(`page: ${report}`);
 		assert.ok(!report.includes("ERROR"));
 		assert.match(report, /empty=true/);
+		assert.match(report, /checksSizedOk=true/);
+		assert.match(report, /labelsSingleLineOk=true/);
+		assert.match(report, /surfacesThemedOk=true/);
+		assert.match(report, /noOverflow=true/);
 		assert.match(report, /revealed=true/);
 		assert.match(report, /noIdLeak=true/);
 		assert.match(report, /rowShown=true/);
