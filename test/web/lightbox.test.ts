@@ -62,10 +62,20 @@ function clean(use: () => void): void {
 
 // ───────────────────────────── the state ─────────────────────────────
 
-test("previewablePaths: only the kinds the server serves inline as a picture — svg stays out (it downloads)", () => {
+test("previewablePaths: only images and playable videos — svg, audio, and docs stay out", () => {
 	assert.deepEqual(
-		previewablePaths(["a.png", "b.svg", "c/report.pdf", "d.JPG", "e.webp", "f.txt", "g.avif"]),
-		["a.png", "d.JPG", "e.webp", "g.avif"],
+		previewablePaths([
+			"a.png",
+			"b.svg",
+			"c/report.pdf",
+			"d.JPG",
+			"e.webp",
+			"f.txt",
+			"g.avif",
+			"h.mp4",
+			"i.mp3",
+		]),
+		["a.png", "d.JPG", "e.webp", "g.avif", "h.mp4"],
 	);
 	assert.deepEqual(previewablePaths([]), []);
 });
@@ -931,12 +941,15 @@ test("wiring (lightbox): Mark up sits before Download in the top-right group, an
 		lightbox,
 		/const Markup = lazy\(\(\) => import\("\.\/Markup\.tsx"\)\.then\(\(m\) => \(\{ default: m\.Markup \}\)\)\);/,
 	);
-	assert.match(lightbox, /\{markup \? \(\s*\/\/[^\n]*\n\s*<Suspense fallback=\{null\}>\s*<Markup/);
+	assert.match(lightbox, /markup \? \(\s*\/\/[^\n]*\n\s*<Suspense fallback=\{null\}>\s*<Markup/);
 	assert.match(lightbox, /onSaved=\{\(saved\) => addSavedImage\(state\.slug, saved\)\}/);
 	assert.match(lightbox, /onDone=\{\(\) => setMarkup\(false\)\}/);
-	// Leaving the mode is not leaving the viewer; moving to another picture drops the mode.
+	// Leaving the mode is not leaving the viewer; moving to another item drops markup, zoom, and video error state.
 	assert.match(lightbox, /const \[markup, setMarkup\] = useState\(false\);/);
-	assert.match(lightbox, /useEffect\(\(\) => \{\s*setMarkup\(false\);\s*\}, \[path\]\);/);
+	assert.match(
+		lightbox,
+		/useEffect\(\(\) => \{\s*setMarkup\(false\);\s*setZoomIndex\(0\);\s*setVideoFailed\(false\);\s*\}, \[path\]\);/,
+	);
 	// The lightbox's own Esc stands down while markup mode is on (both the overlay's and the document's handler).
 	assert.match(lightbox, /if \(!markup\) closeLightbox\(\);/);
 	assert.match(
@@ -1031,11 +1044,14 @@ test("wiring: the chat column mounts the one lightbox inside its own box (never 
 
 test("wiring: the two entry points branch on the file (a Library row, a message chip); the float card and the '…' are untouched", () => {
 	const pane = source("InfoPane.tsx");
-	assert.match(pane, /import \{ openFileOrLightbox \} from "\.\/lightbox-state\.ts";/);
-	// The panel's default opener: images open the lightbox, media files open LibraryMediaModal, doc files open LibraryDocModal, the rest go to the new tab.
 	assert.match(
 		pane,
-		/const open =\s*props\.onOpen \?\?\s*\(\(path: string\) => \{\s*if \(filePreviewable\(path\)\) props\.onDismissOverlay\?\.\(\);\s*openFileOrLightbox\(\s*slug,\s*path,\s*files\.map\(\(file\) => file\.path\),\s*\(one\) => \{\s*const found = files\.find\(\(file\) => file\.path === one\);\s*if \(found && mediaKind\(one\)\) setMediaFile\(found\);\s*else if \(found && libraryDocKind\(one\)\) setPreviewFile\(found\);\s*else if \(found && isHtmlWidgetPath\(one\)\) setWidgetFile\(found\);\s*else openLibraryFile\(slug, one\);\s*\},\s*\);\s*\}\);/,
+		/import \{ lightboxPreviewable, openFileOrLightbox \} from "\.\/lightbox-state\.ts";/,
+	);
+	// The panel's default opener: images and videos open the unified lightbox, audio opens LibraryMediaModal, doc files open LibraryDocModal, the rest go to the new tab.
+	assert.match(
+		pane,
+		/const open =\s*props\.onOpen \?\?\s*\(\(path: string\) => \{\s*if \(lightboxPreviewable\(path\)\) props\.onDismissOverlay\?\.\(\);\s*openFileOrLightbox\(\s*slug,\s*path,\s*files\.map\(\(file\) => file\.path\),\s*\(one\) => \{\s*const found = files\.find\(\(file\) => file\.path === one\);\s*if \(found && mediaKind\(one\)\) setMediaFile\(found\);\s*else if \(found && libraryDocKind\(one\)\) setPreviewFile\(found\);\s*else if \(found && isHtmlWidgetPath\(one\)\) setWidgetFile\(found\);\s*else openLibraryFile\(slug, one\);\s*\},\s*\);\s*\}\);/,
 	);
 	assert.match(pane, /onClick=\{\(\) => open\(file\.path\)\}/, "the row's own click");
 	assert.match(
@@ -1057,6 +1073,7 @@ test("wiring: the two entry points branch on the file (a Library row, a message 
 		timeline,
 		/props\.attachments\.filter\(\s*\(file\) => !filePreviewable\(file\.path\) && mediaKind\(file\.path\) === undefined,\s*\)/,
 	);
+	assert.match(timeline, /className="attach-media-expand"/);
 	assert.match(
 		timeline,
 		/className="attach-image-btn"[\s\S]*?<img[\s\S]*?className="attach-image"/,
@@ -1070,6 +1087,23 @@ test("wiring: the two entry points branch on the file (a Library row, a message 
 		timeline,
 		/className="attach-chip link-chip"[\s\S]*?href=\{libraryFileUrl\(props\.slug, file\.path\)\}[\s\S]*?target="_blank"[\s\S]*?rel="noopener noreferrer"/,
 	);
+});
+
+test("SSR (unified media lightbox): video item renders <video>, hides Mark up/zoom, and uses icon tiles for videos in mixed strip", async () => {
+	await withSsr((ssr) => {
+		const videoHtml = ssr.renderOpen("scout", "demo.mp4", ["shot.png", "demo.mp4"]);
+		assert.match(videoHtml, /<video class="lightbox-video"/);
+		assert.doesNotMatch(videoHtml, /lightbox-markup/);
+		assert.doesNotMatch(videoHtml, /lightbox-zoom/);
+		assert.match(videoHtml, /class="lightbox-thumb-video"/);
+		assert.match(videoHtml, /2 \/ 2/);
+
+		const imgHtml = ssr.renderOpen("scout", "shot.png", ["shot.png", "demo.mp4"]);
+		assert.match(imgHtml, /data-zoom="1"/);
+		assert.match(imgHtml, /lightbox-zoom/);
+		assert.match(imgHtml, /lightbox-markup/);
+		assert.match(imgHtml, /class="lightbox-thumb-video"/);
+	});
 });
 
 test("SSR safety: the state module and the overlay read no window at module scope; the overlay renders only when open", () => {

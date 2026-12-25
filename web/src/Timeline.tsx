@@ -431,8 +431,9 @@ function AttachmentMedia(props: {
 	slug: string;
 	file: { path: string; name: string; size: number };
 	kind: "video" | "audio";
+	onOpen?: () => void;
 }) {
-	const { slug, file, kind } = props;
+	const { slug, file, kind, onOpen } = props;
 	const [broken, setBroken] = useState(false);
 	const label = displayName(file.name);
 	const url = libraryFileUrl(slug, file.path);
@@ -501,6 +502,16 @@ function AttachmentMedia(props: {
 					{label}
 				</span>
 				<span className="attach-size tnum">{formatSize(file.size)}</span>
+				{onOpen ? (
+					<button
+						type="button"
+						className="attach-media-expand"
+						aria-label={tr("Open {name}", { name: label })}
+						onClick={onOpen}
+					>
+						<Icon name="expand" size={12} />
+					</button>
+				) : null}
 				<a
 					className="attach-media-download"
 					href={url}
@@ -552,14 +563,27 @@ export function AttachmentChips(props: {
 			) : null}
 			{media.length > 0 ? (
 				<div className="attach-media-players">
-					{media.map((file) => (
-						<AttachmentMedia
-							key={file.path}
-							slug={props.slug}
-							file={file}
-							kind={mediaKind(file.path) ?? "video"}
-						/>
-					))}
+					{media.map((file) => {
+						const kind = mediaKind(file.path) ?? "video";
+						return (
+							<AttachmentMedia
+								key={file.path}
+								slug={props.slug}
+								file={file}
+								kind={kind}
+								onOpen={
+									kind === "video"
+										? () =>
+												openLightbox(
+													props.slug,
+													file.path,
+													props.attachments.map((one) => one.path),
+												)
+										: undefined
+								}
+							/>
+						);
+					})}
 				</div>
 			) : null}
 			{others.length > 0 ? (

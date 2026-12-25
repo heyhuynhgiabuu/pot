@@ -18,10 +18,11 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { Alert } from "./Alert.tsx";
 import { restoreFocus, trapTab } from "./dialog.ts";
 import { tr } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
-import { libraryFileUrl } from "./library.ts";
+import { libraryFileUrl, mediaKind } from "./library.ts";
 import {
 	addSavedImage,
 	closeLightbox,
@@ -36,6 +37,7 @@ import {
 import { useNaturalSize } from "./useNaturalSize.ts";
 
 const Markup = lazy(() => import("./Markup.tsx").then((m) => ({ default: m.Markup })));
+const ZOOM_LEVELS = [1, 1.5, 2, 3] as const;
 
 /** The lightbox for `state`, laid over the chat column: the panel itself (Chat.tsx decides where it sits, lightbox.tsx's `Lightbox` mounts it). */
 export function LightboxDialog({ state }: { state: LightboxState }) {
@@ -44,14 +46,20 @@ export function LightboxDialog({ state }: { state: LightboxState }) {
 	const path = state.files[state.index] ?? state.files[0] ?? "";
 	const name = lightboxName(state);
 	const url = libraryFileUrl(state.slug, path);
+	const isVideo = mediaKind(path) === "video";
 	const many = state.files.length > 1;
 	// Markup mode (slice 10): the picture on screen is being drawn on. It holds the Esc of the lightbox (Esc leaves the
-	// mode, never the viewer) and is dropped when the strip moves to another picture.
+	// mode, never the viewer) and is dropped when the strip moves to another item.
 	const [markup, setMarkup] = useState(false);
-	const natural = useNaturalSize(markup ? url : "");
-	// biome-ignore lint/correctness/useExhaustiveDependencies: another picture is another markup session
+	const [zoomIndex, setZoomIndex] = useState(0);
+	const [videoFailed, setVideoFailed] = useState(false);
+	const zoom = isVideo || markup ? 1 : (ZOOM_LEVELS[zoomIndex] ?? 1);
+	const natural = useNaturalSize(markup && !isVideo ? url : "");
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another item is another viewer/markup session
 	useEffect(() => {
 		setMarkup(false);
+		setZoomIndex(0);
+		setVideoFailed(false);
 	}, [path]);
 
 	// Focus on × when it opens, back to whatever opened it when it closes (the row, or the chip).
@@ -86,16 +94,54 @@ export function LightboxDialog({ state }: { state: LightboxState }) {
 			return;
 		}
 		if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+			// Let native `<video>` controls handle Left/Right seeking when the player has focus.
+			if (event.target instanceof HTMLVideoElement) return;
 			event.preventDefault();
 			stepLightbox(event.key === "ArrowLeft" ? -1 : 1);
 			return;
 		}
+		if (!isVideo && !markup && !event.metaKey && !event.ctrlKey && !event.altKey) {
+			if (event.key === "+" || event.key === "=") {
+				event.preventDefault();
+				setZoomIndex((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1));
+				return;
+			}
+			if (event.key === "-") {
+				event.preventDefault();
+				setZoomIndex((i) => Math.max(0, i - 1));
+				return;
+			}
+			if (event.key === "0") {
+				event.preventDefault();
+				setZoomIndex(0);
+				return;
+			}
+		}
+		if (event.target instanceof HTMLVideoElement) return;
 		trapTab(event, dialog.current);
 	};
 
-	// A click on the scrim (the overlay itself, never one of its children) closes it.
-	const onScrim = (event: { target: EventTarget; currentTarget: EventTarget }): void => {
+	// A click on the scrim (the overlay itself, or empty space inside a zoomed stage — ignoring scrollbar clicks) closes it.
+	const onScrim = (event: {
+		target: EventTarget;
+		currentTarget: EventTarget;
+		clientX: number;
+		clientY: number;
+	}): void => {
 		if (event.target === event.currentTarget) closeLightbox();
+		else if (
+			event.target instanceof HTMLElement &&
+			event.target.classList.contains("lightbox-stage")
+		) {
+			const rect = event.target.getBoundingClientRect();
+			if (
+				event.clientX - rect.left > event.target.clientWidth ||
+				event.clientY - rect.top > event.target.clientHeight
+			) {
+				return;
+			}
+			closeLightbox();
+		}
 	};
 
 	return (
@@ -113,12 +159,48 @@ export function LightboxDialog({ state }: { state: LightboxState }) {
 					{name}
 				</span>
 				<div className="lightbox-actions">
-					{markup ? null : (
-						// Slice 10: the third Grok button. It hands the picture to markup mode (only images ever get here).
-						<button type="button" className="lightbox-markup" onClick={() => setMarkup(true)}>
-							<Icon name="pencil" size={14} />
-							{tr("Mark up")}
-						</button>
+					{isVideo || markup ? null : (
+						<>
+							<div className="lightbox-zoom">
+								<button
+									type="button"
+									className="ghost icon-btn lightbox-zoom-btn"
+									aria-label={tr("Zoom out")}
+									aria-disabled={zoomIndex <= 0 ? "true" : undefined}
+									onClick={() => {
+										if (zoomIndex > 0) setZoomIndex((i) => Math.max(0, i - 1));
+									}}
+								>
+									<Icon name="minus" size={14} />
+								</button>
+								<button
+									type="button"
+									className="ghost lightbox-zoom-level tnum"
+									aria-label={tr("Reset zoom")}
+									onClick={() => setZoomIndex((i) => (i === 0 ? 2 : 0))}
+								>
+									{`${Math.round(zoom * 100)}%`}
+								</button>
+								<button
+									type="button"
+									className="ghost icon-btn lightbox-zoom-btn"
+									aria-label={tr("Zoom in")}
+									aria-disabled={zoomIndex >= ZOOM_LEVELS.length - 1 ? "true" : undefined}
+									onClick={() => {
+										if (zoomIndex < ZOOM_LEVELS.length - 1) {
+											setZoomIndex((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1));
+										}
+									}}
+								>
+									<Icon name="plus" size={14} />
+								</button>
+							</div>
+							{/* Slice 10: the third Grok button. It hands the picture to markup mode (only images ever get here). */}
+							<button type="button" className="lightbox-markup" onClick={() => setMarkup(true)}>
+								<Icon name="pencil" size={14} />
+								{tr("Mark up")}
+							</button>
+						</>
 					)}
 					<a className="lightbox-download" href={url} download>
 						{tr("Download")}
@@ -134,8 +216,33 @@ export function LightboxDialog({ state }: { state: LightboxState }) {
 					</button>
 				</div>
 			</div>
-			<div className="lightbox-stage">
-				{markup ? (
+			<div
+				className="lightbox-stage"
+				data-zoom={isVideo || markup ? undefined : String(zoom)}
+				data-zoomed={zoom > 1 ? "true" : undefined}
+			>
+				{isVideo ? (
+					videoFailed ? (
+						<div className="lightbox-media-fallback">
+							<Alert message={tr("Couldn't play this media file.")} live />
+							<a className="lightbox-download" href={url} download={name}>
+								{tr("Download")}
+							</a>
+						</div>
+					) : (
+						/* biome-ignore lint/a11y/useMediaCaption: workspace video files have no caption track */
+						<video
+							className="lightbox-video"
+							controls
+							playsInline
+							preload="metadata"
+							src={url}
+							aria-label={name}
+							onError={() => setVideoFailed(true)}
+						/>
+					)
+				) : null}
+				{isVideo ? null : markup ? (
 					// The same picture in the same box, with the drawing overlay over it and the toolbar under it.
 					<Suspense fallback={null}>
 						<Markup
@@ -149,7 +256,12 @@ export function LightboxDialog({ state }: { state: LightboxState }) {
 						/>
 					</Suspense>
 				) : (
-					<img className="lightbox-img" src={url} alt={name} />
+					<img
+						className="lightbox-img"
+						src={url}
+						alt={name}
+						onDoubleClick={() => setZoomIndex((i) => (i === 0 ? 2 : 0))}
+					/>
 				)}
 			</div>
 			{many ? (
@@ -172,7 +284,13 @@ export function LightboxDialog({ state }: { state: LightboxState }) {
 									aria-label={lightboxFileName(file)}
 									onClick={() => showLightbox(file)}
 								>
-									<img src={libraryFileUrl(state.slug, file)} alt="" />
+									{mediaKind(file) === "video" ? (
+										<span className="lightbox-thumb-video" aria-hidden="true">
+											<Icon name="video" size={16} />
+										</span>
+									) : (
+										<img src={libraryFileUrl(state.slug, file)} alt="" />
+									)}
 								</button>
 							</li>
 						))}
