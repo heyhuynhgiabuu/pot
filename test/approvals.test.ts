@@ -1309,7 +1309,8 @@ test("egress GET/HEAD hardening: wildcard, query, headers, wheel path vs sensiti
 		exactAllowed: (h) => h === exactHost,
 		now: clock.now,
 	});
-	const wheelPath = `/packages/f9/9b/${"a".repeat(64)}/requests-2.32.3-py3-none-any.whl`;
+	const wheelPath =
+		"/packages/f9/9b/335f9764261e915ed497fcdeb11df5dfd6f7bf257d4a6a2a686d80da4d54/requests-2.32.3-py3-none-any.whl";
 	assert.equal(
 		exactGate(
 			new Request(`https://${exactHost}${wheelPath}`, {
@@ -1318,7 +1319,7 @@ test("egress GET/HEAD hardening: wildcard, query, headers, wheel path vs sensiti
 			}),
 		),
 		undefined,
-		"PyPI wheel path with 64-hex hash and safe headers must auto-allow when untainted",
+		"PyPI wheel path with split 2/2/60-hex BLAKE2b hash and safe headers must auto-allow when untainted",
 	);
 	assert.equal(
 		exactGate(new Request(`https://${exactHost}/ok?d=secret`, { method: "GET" }))?.status,
@@ -1359,6 +1360,26 @@ test("egress GET/HEAD hardening: wildcard, query, headers, wheel path vs sensiti
 			{ exactHost: true, tainted: false },
 		),
 		{ allow: true },
+	);
+	assert.deepEqual(
+		inspectReadRequest(
+			new Request(`https://${exactHost}/ok`, {
+				method: "GET",
+				headers: { "If-None-Match": `"${hex64}"` },
+			}),
+			{ exactHost: true, tainted: true },
+		),
+		{ allow: false, reason: "headers", blockedHeaders: ["if-none-match"] },
+	);
+	assert.deepEqual(
+		inspectReadRequest(
+			new Request(
+				`https://${exactHost}/a/335f9764261e915ed497fcdeb11df5dfd6f7bf257d4a6a2a686d80da4d54`,
+				{ method: "GET" },
+			),
+			{ exactHost: true, tainted: false },
+		),
+		{ allow: false, reason: "sensitive-path" },
 	);
 	assert.deepEqual(
 		inspectReadRequest(new Request(`https://${exactHost}/a/${hex64}`, { method: "GET" }), {

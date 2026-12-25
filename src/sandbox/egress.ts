@@ -143,7 +143,7 @@ export const SAFE_EGRESS_READ_HEADERS = new Set([
 	"te",
 ]);
 
-const ETAG_READ_HEADERS = new Set(["if-match", "if-none-match", "if-range"]);
+const ETAG_READ_HEADERS = new Set(["if-none-match"]);
 const STANDARD_HASH_HEX_LENGTHS = new Set([32, 40, 64]);
 
 const EGRESS_KEY_SHAPES: readonly RegExp[] = [
@@ -212,7 +212,7 @@ export function inspectReadRequest(
 		if (
 			!SAFE_EGRESS_READ_HEADERS.has(name) ||
 			value.length > MAX_SAFE_HEADER_VALUE_CHARS ||
-			hasSensitiveEgressToken(value, ETAG_READ_HEADERS.has(name))
+			hasSensitiveEgressToken(value, ETAG_READ_HEADERS.has(name) && !options.tainted)
 		) {
 			disallowed.add(name);
 		}
@@ -226,6 +226,7 @@ export function inspectReadRequest(
 	if (url.search !== "" || beforeHash.includes("?")) return { allow: false, reason: "query" };
 	const maxPath = options.tainted ? MAX_TAINTED_EGRESS_GET_PATH : MAX_EGRESS_GET_PATH;
 	if (url.pathname.length > maxPath) return { allow: false, reason: "path" };
+	const segments: string[] = [];
 	for (const segment of url.pathname.split("/")) {
 		if (!segment) continue;
 		let decoded = segment;
@@ -234,6 +235,18 @@ export function inspectReadRequest(
 		} catch {
 			// keep raw segment
 		}
+		segments.push(decoded);
+	}
+	for (let i = 0; i < segments.length; i += 1) {
+		const decoded = segments[i] ?? "";
+		// PyPI (`files.pythonhosted.org`) splits a 64-hex BLAKE2b-256 digest as `/<2-hex>/<2-hex>/<60-hex>/<file>`.
+		const isPypiSplitHash =
+			!options.tainted &&
+			i >= 2 &&
+			/^[0-9a-f]{60}$/iu.test(decoded) &&
+			/^[0-9a-f]{2}$/iu.test(segments[i - 1] ?? "") &&
+			/^[0-9a-f]{2}$/iu.test(segments[i - 2] ?? "");
+		if (isPypiSplitHash) continue;
 		if (hasSensitiveEgressToken(decoded, !options.tainted)) {
 			return { allow: false, reason: "sensitive-path" };
 		}
