@@ -19,13 +19,14 @@ Pot injects a frozen `window.pi` bridge (`version: 1`) when previewing a widget 
 - **`await window.pi.load()`** — reads the sibling `<dir>/<stem>.json` sidecar file (`null` if it does not exist yet).
 - **`await window.pi.save(data)`** — writes compact JSON (`<= 1 MiB`) to `<dir>/<stem>.json` (mode `0644`, readable by both the widget and the bot inside `/workspace`).
   - Rate-limited to **10 saves per 10 seconds**. Debounce rapid typing/slider edits (~400–600 ms) instead of saving on every keystroke.
-  - Handle errors explicitly:
+  - Rejections are `Error` objects whose `err.message` equals one of these codes (never compare `err === "..."` directly):
     - `"conflict"`: the sidecar changed on disk (for example, edited by the bot or another tab). Call `await window.pi.load()`, merge or refresh UI state, and notify the user before retrying.
     - `"rate-limited"`: wait briefly and retry the latest state.
     - `"too-large"` / `"invalid-json"` / `"invalid"`: show a short inline warning and avoid infinite retry loops.
+    - Also handle `"unauthorized"`, `"load-failed"`, `"save-failed"`, `"timeout"`, and `"bridge unavailable"`.
 - **`await window.pi.send(text)`** — opens a **confirmation banner** so the owner can choose to send `text` (`<= 4,000` characters) to the bot's chat. It never sends automatically.
   - Resolves `true` if the owner clicks **Send to {bot}**.
-  - Rejects with `"dismissed"`, `"busy"`, `"unavailable"`, `"invalid"`, or `"cancelled"` — catch these cleanly and show calm inline feedback instead of an unhandled rejection.
+  - Rejects with an `Error` whose `err.message` is `"dismissed"`, `"busy"`, `"unavailable"`, `"invalid"`, or `"cancelled"` — catch these cleanly and show calm inline feedback instead of an unhandled rejection.
 
 ## Styling & reliability
 - Support both Light and Dark themes using `@media (prefers-color-scheme: dark)` and CSS custom properties.
