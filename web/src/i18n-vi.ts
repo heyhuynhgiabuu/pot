@@ -1793,6 +1793,13 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Runs in an isolated sandbox without network, cookies, or app access.":
 		"Chạy trong khung cách ly, không có mạng, cookie hay quyền truy cập ứng dụng.",
 	"Couldn't load the source.": "Không tải được mã nguồn.",
+	"Widget wants to send a message to {bot}:": "Tiện ích muốn gửi tin nhắn tới {bot}:",
+	"Send to {bot}": "Gửi tới {bot}",
+	"Couldn't send message.": "Không gửi được tin nhắn.",
+	"{n} widget error": "{n} lỗi tiện ích",
+	"{n} widget errors": "{n} lỗi tiện ích",
+	"Ask {bot} to fix": "Nhờ {bot} sửa",
+	"Couldn't send error report.": "Không gửi được báo cáo lỗi.",
 	"Jump to latest": "Cuộn xuống mới nhất",
 	Keyboard: "Bàn phím",
 	"Type text to send…": "Nhập văn bản để gửi…",

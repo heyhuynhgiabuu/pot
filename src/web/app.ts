@@ -149,11 +149,14 @@ import {
 } from "./jobs-api.ts";
 import {
 	deleteLibraryFileApi,
+	getLibraryWidgetDataApi,
 	LIBRARY_DOC_BODY_LIMIT,
+	LIBRARY_WIDGET_DATA_BODY_LIMIT,
 	libraryApi,
 	libraryFileApi,
 	libraryWidgetApi,
 	putLibraryFileApi,
+	putLibraryWidgetDataApi,
 	putPinsApi,
 } from "./library-api.ts";
 import {
@@ -1111,6 +1114,20 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			pattern: new RegExp(`^/api/bots/${SLUG}/library/widget$`),
 			handler: ({ req, res, params, url }) =>
 				libraryWidgetApi(bot, params[0] as string, req, res, url),
+		},
+		{
+			method: "GET",
+			pattern: new RegExp(`^/api/bots/${SLUG}/library/widget/data$`),
+			handler: ({ req, res, params, url }) =>
+				getLibraryWidgetDataApi(bot, params[0] as string, req, res, url),
+		},
+		{
+			method: "PUT",
+			pattern: new RegExp(`^/api/bots/${SLUG}/library/widget/data$`),
+			body: true,
+			bodyLimit: LIBRARY_WIDGET_DATA_BODY_LIMIT,
+			handler: ({ req, res, params, url, body }) =>
+				putLibraryWidgetDataApi(bot, params[0] as string, req, res, url, body),
 		},
 		{
 			method: "PUT",

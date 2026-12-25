@@ -733,8 +733,11 @@ export function LibraryPanel(props: {
 					<LibraryWidgetModal
 						key={widgetFile.path}
 						slug={slug}
+						botName={props.botName}
 						file={widgetFile}
 						onClose={() => setWidgetFile(undefined)}
+						onSaved={props.onRefresh}
+						onSendComments={props.onSendComments}
 						onAttach={
 							props.onAttachFile && widgetFile.size <= MAX_ATTACHMENT_BYTES
 								? () =>
