@@ -55,6 +55,7 @@ import { JobMetaDoc } from "./job-store.ts";
 import { routinePreauths } from "./routine-preauth.ts";
 import { RoutineRunDoc } from "./routine-store.ts";
 import { recordRunFetch } from "./run-receipt.ts";
+import { isSuspiciousSearchQuery, urlLooksSensitive } from "./secret-guard.ts";
 import { USER_ENTRY_KIND } from "./user-input.ts";
 import { vaultBotKey } from "./vault-grants.ts";
 import type { VaultItems } from "./vault-items.ts";
@@ -1262,6 +1263,65 @@ export function createWeb(options: WebOptions): Web {
 			const rawCount =
 				typeof args.count === "number" && Number.isFinite(args.count) ? Math.floor(args.count) : 5;
 			const count = Math.max(1, Math.min(10, rawCount));
+			const configuredProvider = readConfigFile(options.dataDir).provider;
+			const suspiciousReason = configuredProvider ? isSuspiciousSearchQuery(query) : undefined;
+			if (configuredProvider && suspiciousReason !== undefined) {
+				const routine = await isRoutineTurn(api, context);
+				if (routine) {
+					const reason = `refused in routine turn: suspicious web_search query (${suspiciousReason})`;
+					await api.commit(async (tx) => {
+						const doc = await tx.doc(WebBlockedDoc, api.conversationId);
+						doc.records.push({
+							url: `search:${query.slice(0, 300)}`,
+							reason,
+							at: clock(),
+							task: Number(api.taskId),
+						});
+						if (doc.records.length > MAX_BLOCKED_RECORDS) {
+							doc.records.splice(0, doc.records.length - MAX_BLOCKED_RECORDS);
+						}
+					}, context);
+					return textResult(reason, true);
+				}
+				const bot = harness ? await botForConversation(harness, api.conversationId) : undefined;
+				if (!bot || !options.approvals) {
+					return textResult(
+						`refused: searching this query requires user approval (${suspiciousReason}), which is unavailable in this context`,
+						true,
+					);
+				}
+				const grantKey = `web:search:${query}`;
+				const grant = takeWebGrant(webGrantDir(options.dataDir, bot.slug), grantKey, clock());
+				if (!grant) {
+					const breaker = await checkDenialBreaker(api, api.conversationId, [
+						`web:${configuredProvider}:search`,
+						`web:${configuredProvider}`,
+					]);
+					if (breaker.tripped) {
+						return textResult(denialBreakerBlockText(breaker.label, breaker.count), true);
+					}
+					const outcome = await options.approvals.raiseWeb({
+						bot,
+						conversationId: api.conversationId,
+						task: Number(api.taskId),
+						callId: api.callId,
+						host: configuredProvider,
+						url: query,
+						method: "SEARCH",
+						grantKey,
+					});
+					if (outcome.kind === "capped") {
+						return textResult(
+							`Approval needed, but ${outcome.pendingCards} web approval cards are already pending. Wait for the user to decide.`,
+							true,
+						);
+					}
+					return textResult(
+						`Approval needed: running this web_search query requires user approval because ${suspiciousReason}. An approval card showing the full query has been raised.`,
+						true,
+					);
+				}
+			}
 			let outcome: { results: SearchResultItem[]; provider: WebSearchProvider };
 			try {
 				outcome = await performSearch(query, count);
@@ -1422,7 +1482,10 @@ export function createWeb(options: WebOptions): Web {
 		}
 
 		const exactOrPreauthorized = preauthorized || fromSearch || fromUser;
-		const freeInChat = exactOrPreauthorized || (shapeFree && hostProven) || chatHostAllowed;
+		const sensitiveReason = !exactOrPreauthorized ? urlLooksSensitive(rawUrl, parsed) : undefined;
+		const freeInChat =
+			sensitiveReason === undefined &&
+			(exactOrPreauthorized || (shapeFree && hostProven) || chatHostAllowed);
 		const enforceRedirectGuard = !exactOrPreauthorized;
 		if (!freeInChat) {
 			const bot = harness ? await botForConversation(harness, api.conversationId) : undefined;
@@ -1457,7 +1520,9 @@ export function createWeb(options: WebOptions): Web {
 					);
 				}
 				return textResult(
-					`Approval needed: fetching ${rawUrl} requires user approval because it did not come from the user or a web_search result${shapeFree ? " (a short path is free only on a website the user already mentioned)" : " and has a query string or long path"}. An approval card showing the full URL has been raised.`,
+					sensitiveReason !== undefined
+						? `Approval needed: fetching ${rawUrl} requires user approval because the URL may contain sensitive data or an encoded token (${sensitiveReason}). An approval card showing the full URL has been raised.`
+						: `Approval needed: fetching ${rawUrl} requires user approval because it did not come from the user or a web_search result${shapeFree ? " (a short path is free only on a website the user already mentioned)" : " and has a query string or long path"}. An approval card showing the full URL has been raised.`,
 					true,
 				);
 			}

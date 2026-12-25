@@ -19,7 +19,7 @@
 // Reads pass. A host that is not allowlisted is not approvable: the allowlist refuses it as before and the launcher
 // writes no line (a card would promise a send the allowlist still forbids).
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
 	appendFileSync,
 	chmodSync,
@@ -51,6 +51,10 @@ export type BlockedAttempt = {
 	host: string;
 	/** Path and query, shortened (see `pathPreview`). */
 	path: string;
+	/** SHA-256 hash binding full path + disallowed header names when truncated or header-gated. */
+	pathHash?: string;
+	/** Sorted lowercase names of disallowed request headers on a gated GET/HEAD (never values). */
+	blockedHeaders?: string[];
 	/** Originating bash tool run id (`t<taskId>-<callId>`) for per-run attribution. */
 	runId?: string;
 	/** Originating durable tool task id. */
@@ -66,6 +70,8 @@ export type ActiveRun = {
 	conversationId: number;
 	at: number;
 	pid?: number;
+	/** True when the conversation has ingested external untrusted content before this bash run. */
+	tainted?: boolean;
 };
 
 /** One permission to send: exactly one matching request, until `expiresAt`. */
@@ -76,6 +82,8 @@ export type Grant = {
 	method: string;
 	/** The path-and-query preview the card showed (`pathPreview`): the grant opens that request, not the whole host. */
 	path: string;
+	/** Optional SHA-256 hash binding full path + disallowed header names when truncated or header-gated. */
+	pathHash?: string;
 	/** Epoch ms. */
 	expiresAt: number;
 	/**
@@ -108,6 +116,150 @@ export function validConversation(grant: { conversation?: unknown }): boolean {
 
 /** Longest path preview stored (a card shows it; a long query string is not worth keeping whole). */
 export const MAX_PATH_PREVIEW = 300;
+
+/** Longest no-query path auto-allowed for an untainted exact-host bash GET/HEAD (allows PyPI wheel paths). */
+export const MAX_EGRESS_GET_PATH = 256;
+
+/** Longest no-query path auto-allowed for a tainted exact-host bash GET/HEAD. */
+export const MAX_TAINTED_EGRESS_GET_PATH = 64;
+
+/** Maximum length for an auto-allowed read header value before gating. */
+export const MAX_SAFE_HEADER_VALUE_CHARS = 200;
+
+/** Longest untainted User-Agent value allowed automatically (`pip` JSON UAs are ~300–400 chars). */
+export const MAX_UNTAINTED_USER_AGENT_CHARS = 512;
+
+/** Lowercase header names allowed on auto-allowed bash GET/HEAD requests when values are bounded and non-secret. */
+export const SAFE_EGRESS_READ_HEADERS = new Set([
+	"host",
+	"user-agent",
+	"accept",
+	"accept-encoding",
+	"accept-language",
+	"accept-charset",
+	"connection",
+	"if-none-match",
+	"if-modified-since",
+	"range",
+	"cache-control",
+	"pragma",
+	"te",
+]);
+
+const ETAG_READ_HEADERS = new Set(["if-none-match"]);
+const STANDARD_HASH_HEX_LENGTHS = new Set([32, 40, 64]);
+
+const EGRESS_KEY_SHAPES: readonly RegExp[] = [
+	/\bsk-[A-Za-z0-9_-]{16,}/u,
+	/\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}/u,
+	/\bgh[pousr]_[A-Za-z0-9]{20,}/u,
+	/\bgithub_pat_[A-Za-z0-9_]{20,}/u,
+	/\bxox[abprs]-[A-Za-z0-9-]{10,}/u,
+	/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/u,
+	/\bAIza[0-9A-Za-z_-]{35}\b/u,
+	/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/u,
+	/\bbearer\s+[A-Za-z0-9._~+/=-]{20,}/iu,
+];
+
+function shannonEntropy(token: string): number {
+	const counts = new Map<string, number>();
+	for (const ch of token) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+	let bits = 0;
+	for (const n of counts.values()) bits -= (n / token.length) * Math.log2(n / token.length);
+	return bits;
+}
+
+function hasSensitiveEgressToken(text: string, allowHashHex: boolean): boolean {
+	if (EGRESS_KEY_SHAPES.some((shape) => shape.test(text))) return true;
+	for (const match of text.matchAll(/[A-Za-z0-9_+=]{32,}/gu)) {
+		const token = match[0];
+		if (
+			allowHashHex &&
+			STANDARD_HASH_HEX_LENGTHS.has(token.length) &&
+			/^[0-9a-f]+$/iu.test(token)
+		) {
+			continue;
+		}
+		if (/[A-Za-z]/u.test(token) && /\d/u.test(token) && shannonEntropy(token) >= 3.5) return true;
+	}
+	return false;
+}
+
+/** SHA-256 grant binding for truncated paths (`> MAX_PATH_PREVIEW`) or header-gated read requests. */
+export function egressPathHash(
+	fullPath: string,
+	blockedHeaders?: readonly string[],
+): string | undefined {
+	if (fullPath.length <= MAX_PATH_PREVIEW && (!blockedHeaders || blockedHeaders.length === 0)) {
+		return undefined;
+	}
+	return createHash("sha256")
+		.update(JSON.stringify({ path: fullPath, headers: blockedHeaders ? [...blockedHeaders] : [] }))
+		.digest("hex");
+}
+
+/** Inspect a bash GET/HEAD request to decide whether it may auto-allow or requires an approval card. */
+export function inspectReadRequest(
+	request: Request,
+	options: { exactHost: boolean; tainted: boolean },
+):
+	| { allow: true }
+	| {
+			allow: false;
+			reason: "wildcard" | "query" | "path" | "headers" | "sensitive-path";
+			blockedHeaders?: string[];
+	  } {
+	const disallowed = new Set<string>();
+	request.headers.forEach((value, rawName) => {
+		const name = rawName.toLowerCase();
+		const maxHeaderChars =
+			!options.tainted && name === "user-agent"
+				? MAX_UNTAINTED_USER_AGENT_CHARS
+				: MAX_SAFE_HEADER_VALUE_CHARS;
+		if (
+			!SAFE_EGRESS_READ_HEADERS.has(name) ||
+			value.length > maxHeaderChars ||
+			hasSensitiveEgressToken(value, ETAG_READ_HEADERS.has(name) && !options.tainted)
+		) {
+			disallowed.add(name);
+		}
+	});
+	if (disallowed.size > 0) {
+		return { allow: false, reason: "headers", blockedHeaders: [...disallowed].sort() };
+	}
+	if (!options.exactHost) return { allow: false, reason: "wildcard" };
+	const url = new URL(request.url);
+	const beforeHash = request.url.split("#", 1)[0] ?? request.url;
+	if (url.search !== "" || beforeHash.includes("?")) return { allow: false, reason: "query" };
+	const maxPath = options.tainted ? MAX_TAINTED_EGRESS_GET_PATH : MAX_EGRESS_GET_PATH;
+	if (url.pathname.length > maxPath) return { allow: false, reason: "path" };
+	const segments: string[] = [];
+	for (const segment of url.pathname.split("/")) {
+		if (!segment) continue;
+		let decoded = segment;
+		try {
+			decoded = decodeURIComponent(segment);
+		} catch {
+			// keep raw segment
+		}
+		segments.push(decoded);
+	}
+	for (let i = 0; i < segments.length; i += 1) {
+		const decoded = segments[i] ?? "";
+		// PyPI (`files.pythonhosted.org`) splits a 64-hex BLAKE2b-256 digest as `/<2-hex>/<2-hex>/<60-hex>/<file>`.
+		const isPypiSplitHash =
+			!options.tainted &&
+			i >= 2 &&
+			/^[0-9a-f]{60}$/iu.test(decoded) &&
+			/^[0-9a-f]{2}$/iu.test(segments[i - 1] ?? "") &&
+			/^[0-9a-f]{2}$/iu.test(segments[i - 2] ?? "");
+		if (isPypiSplitHash) continue;
+		if (hasSensitiveEgressToken(decoded, !options.tainted)) {
+			return { allow: false, reason: "sensitive-path" };
+		}
+	}
+	return { allow: true };
+}
 
 /** A request's method that sends nothing: reads pass the gate. */
 export function isReadMethod(method: string): boolean {
@@ -308,6 +460,7 @@ function readActiveRuns(dir: string): ActiveRun[] {
 					conversationId: candidate.conversationId,
 					at: candidate.at,
 					...(typeof candidate.pid === "number" ? { pid: candidate.pid } : {}),
+					...(typeof candidate.tainted === "boolean" ? { tainted: candidate.tainted } : {}),
 				});
 			}
 		}
@@ -385,11 +538,20 @@ function parseBlocked(raw: string): BlockedAttempt[] {
 				typeof value.path === "string" &&
 				typeof value.at === "number"
 			) {
+				const blockedHeaders = Array.isArray(value.blockedHeaders)
+					? value.blockedHeaders.filter(
+							(name): name is string => typeof name === "string" && name !== "",
+						)
+					: undefined;
 				out.push({
 					at: value.at,
 					method: value.method,
 					host: value.host,
 					path: value.path,
+					...(typeof value.pathHash === "string" && value.pathHash !== ""
+						? { pathHash: value.pathHash }
+						: {}),
+					...(blockedHeaders && blockedHeaders.length > 0 ? { blockedHeaders } : {}),
 					...(typeof value.runId === "string" ? { runId: value.runId } : {}),
 					...(typeof value.taskId === "number" ? { taskId: value.taskId } : {}),
 					...(typeof value.conversationId === "number"
@@ -584,6 +746,7 @@ export function readGrants(dir: string): Grant[] {
 				typeof grant?.host === "string" &&
 				typeof grant?.method === "string" &&
 				typeof grant?.path === "string" &&
+				(grant.pathHash === undefined || typeof grant.pathHash === "string") &&
 				typeof grant?.expiresAt === "number" &&
 				validConversation(grant),
 		);
@@ -647,6 +810,7 @@ export function takeGrant(
 	method: string,
 	path: string,
 	now: number,
+	pathHash?: string,
 ): Grant | undefined {
 	if (!existsSync(grantsPath(dir))) return undefined;
 	return withFileLock(grantsLockPath(dir), () => {
@@ -657,7 +821,8 @@ export function takeGrant(
 			(grant) =>
 				normalizeHost(grant.host) === wanted &&
 				grant.method.toUpperCase() === method.toUpperCase() &&
-				grant.path === path,
+				grant.path === path &&
+				grant.pathHash === pathHash,
 		);
 		if (at < 0) {
 			if (live.length !== grants.length) writeGrants(dir, live); // prune only
@@ -718,10 +883,19 @@ export function egressVerdict(
  * What the guest (and so the model, through bash output) reads for a blocked attempt: it names the host and method,
  * says an approval is needed, and says nothing was sent, so the bot can tell the user instead of retrying blindly.
  */
-export function blockedText(attempt: { method: string; host: string; path: string }): string {
+export function blockedText(attempt: {
+	method: string;
+	host: string;
+	path: string;
+	blockedHeaders?: readonly string[];
+}): string {
+	const headerNote =
+		attempt.blockedHeaders && attempt.blockedHeaders.length > 0
+			? ` with extra headers (${attempt.blockedHeaders.join(", ")})`
+			: "";
 	return (
 		`Pi Bot blocked this request: sending data to ${attempt.host} needs the user's approval ` +
-		`(${attempt.method.toUpperCase()} ${pathPreview(attempt.path)}). Nothing was sent. ` +
+		`(${attempt.method.toUpperCase()} ${pathPreview(attempt.path)})${headerNote}. Nothing was sent. ` +
 		"Ask the user to approve it; do not retry until then."
 	);
 }
@@ -734,6 +908,11 @@ export type EgressGateOptions = {
 	dir: string;
 	/** Whether a host is on the bot's allowlist. */
 	allowed: HostAllowed;
+	/**
+	 * Whether a host matched an exact (non-wildcard) entry in `allowHosts`. When omitted (legacy tests), falls back to
+	 * `allowed`; `src/sandbox/lib.ts` always passes the exact-match predicate so wildcard patterns gate reads too.
+	 */
+	exactAllowed?: HostAllowed;
 	/** The clock (epoch ms) for the log line and grant expiry; default `Date.now`. */
 	now?: () => number;
 	/** Optional fixed run id (overrides `active-run.json` for deterministic attribution in tests/workers). */
@@ -741,10 +920,11 @@ export type EgressGateOptions = {
 };
 
 /**
- * The HTTP(S) request hook the sandbox launcher installs (`vmOptions` `onRequest`): the M3b gate. A read (GET/HEAD) to
- * an allowlisted host passes; a send is let through only by consuming a one-shot grant, otherwise it is logged and
- * answered `403` with `blockedText`. A host that is not allowlisted is left to the allowlist's own refusal, so no card
- * promises a send that would still be forbidden.
+ * The HTTP(S) request hook the sandbox launcher installs (`vmOptions` `onRequest`): the M3b gate. A clean read
+ * (GET/HEAD to an exact allowlisted host with no query, bounded non-secret path, safe headers, and untainted run)
+ * passes; any other read or non-read send is let through only by consuming a one-shot grant, otherwise it is logged
+ * and answered `403` with `blockedText`. A host that is not allowlisted is left to the allowlist's own refusal, so no
+ * card promises a send that would still be forbidden.
  *
  * Known limit (gondolin `qemu/http.js`): with an `onRequest` hook installed gondolin runs its own checks AFTER the hook
  * (`isRequestAllowed` again, then the DNS/IP policy `ensureIpAllowed`). The hook is the only seam and it cannot see how
@@ -760,20 +940,42 @@ export function createEgressGate(
 		const url = new URL(request.url);
 		const host = url.hostname;
 		if (!options.allowed(host)) return undefined;
-		if (isReadMethod(request.method)) return undefined;
-		const activeRuns = options.runId ? undefined : readActiveRuns(options.dir);
-		const active = activeRuns && activeRuns.length === 1 ? activeRuns[0] : undefined;
-		const runId = options.runId ?? (activeRuns && activeRuns.length > 1 ? "" : active?.runId);
+		const activeRuns = readActiveRuns(options.dir);
+		const tainted = activeRuns.some((run) => run.tainted === true);
+		const active = activeRuns.length === 1 ? activeRuns[0] : undefined;
+		const runId = options.runId ?? (activeRuns.length > 1 ? "" : active?.runId);
+		const fullPath = `${url.pathname}${url.search}`;
+		let blockedHeaders: string[] | undefined;
+		if (isReadMethod(request.method)) {
+			const exactHost = (options.exactAllowed ?? options.allowed)(host);
+			const verdict = inspectReadRequest(request, { exactHost, tainted });
+			if (verdict.allow) return undefined;
+			blockedHeaders = verdict.blockedHeaders;
+		}
+		const pathHash = egressPathHash(fullPath, blockedHeaders);
 		const attempt: BlockedAttempt = {
 			method: request.method.toUpperCase(),
 			host,
-			path: pathPreview(`${url.pathname}${url.search}`),
+			path: pathPreview(fullPath),
 			at: now(),
+			...(pathHash ? { pathHash } : {}),
+			...(blockedHeaders && blockedHeaders.length > 0 ? { blockedHeaders } : {}),
 			...(runId !== undefined ? { runId } : {}),
 			...(active?.taskId !== undefined ? { taskId: active.taskId } : {}),
 			...(active?.conversationId !== undefined ? { conversationId: active.conversationId } : {}),
 		};
-		if (egressVerdict(options.dir, attempt, attempt.at) === "grant") return undefined;
+		if (
+			takeGrant(
+				options.dir,
+				attempt.host,
+				attempt.method,
+				attempt.path,
+				attempt.at,
+				attempt.pathHash,
+			)
+		) {
+			return undefined;
+		}
 		logBlocked(options.dir, attempt);
 		return new Response(blockedText(attempt), {
 			status: 403,

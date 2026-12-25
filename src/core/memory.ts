@@ -216,6 +216,17 @@ const UNTRUSTED_TAINT_TOOLS = new Set([
 	"bash",
 	"search_chat",
 ]);
+const EXTERNAL_TAINT_SOURCES = new Set([
+	"web_fetch",
+	"web_search",
+	"browser",
+	"ask_bot",
+	"job",
+	"codemode",
+	"room",
+	"teammate",
+	"job-result",
+]);
 const UNTRUSTED_INPUT_ENTRY_KINDS = new Set([
 	"pibot.ask",
 	"pibot.ask-reply",
@@ -223,6 +234,16 @@ const UNTRUSTED_INPUT_ENTRY_KINDS = new Set([
 	"pibot.job-wake",
 ]);
 const JOB_RESULT_ENTRY_KIND = "pibot.job-result";
+
+/** Whether a taint source came from external/untrusted content (excluding local-only `read`/`bash`/`search_chat`). */
+export function isExternalTaintSource(source: string): boolean {
+	return EXTERNAL_TAINT_SOURCES.has(source) || source.startsWith("connector:");
+}
+
+/** Whether any detected taint source came from external/untrusted content. */
+export function hasExternalTaint(sources: readonly string[]): boolean {
+	return sources.some(isExternalTaintSource);
+}
 
 function taintSourceForTool(toolName: string): string | undefined {
 	if (UNTRUSTED_TAINT_TOOLS.has(toolName)) return toolName;

@@ -2191,3 +2191,47 @@ test("cleanupOrphanChromeProfiles removes only dead-PID pibot-chrome directories
 		rmSync(tmp, { recursive: true, force: true });
 	}
 });
+
+test("browser open forces approval card when non-exact URL triggers urlLooksSensitive even on short proven host", async () => {
+	const dataDir = mkdtempSync(path.join(os.tmpdir(), "pibot-browser-sensitive-"));
+	const mock = makeMockEngine();
+	const faux = fauxProvider({ provider: FAUX_PROVIDER, models: [{ id: FAUX_MODEL_ID }] });
+	const models = createBotModels(fileCredentialStore(`${dataDir}/nonexistent-auth.json`));
+	models.setProvider(faux.provider);
+	const bot = await openBotHarness({
+		models,
+		dataDir,
+		model: { provider: FAUX_PROVIDER, modelId: FAUX_MODEL_ID },
+		sandbox: false,
+		now: () => Date.UTC(2026, 11, 5, 15, 0, 0),
+		browser: { engine: mock.engine },
+	});
+	try {
+		const tokenUrl = "https://docs.example.test/aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1";
+		const gated = await runBrowserTurn(
+			bot,
+			faux,
+			{ action: "open", url: tokenUrl },
+			"Open https://docs.example.test/",
+			"sensitive:open-gated",
+		);
+		assert.equal(gated.isError, true);
+		assert.match(gated.text, /sensitive data or an encoded token/i);
+		assert.equal(mock.calls.length, 0);
+
+		const fragmentTokenUrl = "https://docs.example.test/#aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1";
+		const gatedFragment = await runBrowserTurn(
+			bot,
+			faux,
+			{ action: "open", url: fragmentTokenUrl },
+			"Open https://docs.example.test/ again",
+			"sensitive:open-fragment-gated",
+		);
+		assert.equal(gatedFragment.isError, true);
+		assert.match(gatedFragment.text, /sensitive data or an encoded token/i);
+		assert.equal(mock.calls.length, 0);
+	} finally {
+		await bot.close();
+		rmSync(dataDir, { recursive: true, force: true });
+	}
+});

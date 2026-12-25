@@ -115,6 +115,7 @@ import {
 	removeConnectorGrantsOf,
 } from "./connector-grants.ts";
 import { JobDoc, JobIndexDoc, JobMetaDoc } from "./job-store.ts";
+import { detectTaintSources, hasExternalTaint, type TaintApi } from "./memory.ts";
 import { readPermissions } from "./permissions-store.ts";
 import { RoomRunDoc, readRoom } from "./rooms-store.ts";
 import { matchesCommand, routinePreauths } from "./routine-preauth.ts";
@@ -256,6 +257,8 @@ export function approvalRetryText(approval: Readonly<Approval>): string {
 					`Retry web_fetch with ${approval.pathPreview} now and report the result; other websites still need their own approval.`
 				);
 		}
+		if (approval.method === "SEARCH")
+			return "The user allowed running that exact web_search query once. Retry web_search with that exact query now and report the result; any other unusual query still needs its own approval.";
 		if (approval.method === "OPEN")
 			return (
 				`The user allowed opening ${approval.pathPreview} in the browser once. ` +
@@ -421,8 +424,8 @@ export type WebApprovalRequest = {
 	callId: string;
 	host: string;
 	url: string;
-	/** Defaults to `"GET"` (`web_fetch`); `"OPEN"`, `"ACT"`, and `"UPLOAD"` gate browser navigation and actions. */
-	method?: "GET" | "OPEN" | "ACT" | "UPLOAD";
+	/** Defaults to `"GET"` (`web_fetch`); `"OPEN"`, `"ACT"`, `"UPLOAD"` gate browser, and `"SEARCH"` gates suspicious `web_search` queries. */
+	method?: "GET" | "OPEN" | "ACT" | "UPLOAD" | "SEARCH";
 	/** Optional deterministic grant key hashed into `argsHash` (defaults to `url`). */
 	grantKey?: string;
 };
@@ -829,18 +832,21 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 		botRecord: BotRecord,
 		conversationId: ConversationId,
 		api: ToolExecutionApi,
-		attempts: readonly { method: string; host: string; path: string; at: number }[],
+		attempts: readonly BlockedAttempt[],
 	): Promise<readonly Readonly<Approval>[]> {
 		const existing = await listApprovals(open(), conversationId);
-		// One card per distinct {host, method, path} of this call, and none for a call that already raised one: a client
+		// One card per distinct {host, method, path, pathHash} of this call, and none for a call that already raised one: a client
 		// that retried four times, or a tool task that reruns after a crash, must not bury the user in identical cards.
 		const seen = new Set(
 			existing
 				.filter((approval) => approval.status === "pending" || approval.task === Number(api.taskId))
-				.map((approval) => `${approval.host} ${approval.method} ${approval.pathPreview}`),
+				.map(
+					(approval) =>
+						`${approval.host} ${approval.method} ${approval.pathPreview} ${approval.argsHash}`,
+				),
 		);
 		const fresh = attempts.filter((attempt) => {
-			const key = `${attempt.host} ${attempt.method} ${attempt.path}`;
+			const key = `${attempt.host} ${attempt.method} ${attempt.path} ${attempt.pathHash ?? ""}`;
 			if (seen.has(key)) return false;
 			seen.add(key);
 			return true;
@@ -898,7 +904,10 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 					host: attempt.host,
 					method: attempt.method,
 					pathPreview: attempt.path,
-					argsHash: "",
+					argsHash: attempt.pathHash ?? "",
+					...(attempt.blockedHeaders && attempt.blockedHeaders.length > 0
+						? { body: `Extra request headers: ${attempt.blockedHeaders.join(", ")}` }
+						: {}),
 					// The user's own chat has no TTL (the user is right there); a routine or bot card expires, so a stale
 					// card cannot sit in "Needs you" for hours.
 					// A card raised in a ROOM conversation expires like a bot's, even with origin `chat` (docs/group-chat-design.md
@@ -980,11 +989,34 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 				const botRecord = await botForConversation(open(), api.conversationId);
 				const dir = botRecord ? grants(botRecord.slug) : undefined;
 				if (dir) {
+					let tainted = false;
+					try {
+						const h = open();
+						const conv = await h.conversation(api.conversationId, context);
+						const jobMeta = await api.snapshot(JobMetaDoc, api.conversationId, context);
+						const taintApi: TaintApi = {
+							conversationId: api.conversationId,
+							snapshot: api.snapshot.bind(api),
+							entries: (q, limit, cursor, c) =>
+								conv ? conv.entries(q, limit, cursor, c) : Promise.resolve({ items: [] }),
+							entry: async (id, c) =>
+								conv
+									? (await conv.entries({ minEntryId: id, maxEntryId: id }, 1, undefined, c))
+											.items[0]
+									: undefined,
+						};
+						const sources = await detectTaintSources(taintApi, context, h, jobMeta);
+						tainted = hasExternalTaint(sources);
+					} catch {
+						// Fail closed if taint detection cannot run.
+						tainted = true;
+					}
 					setActiveRun(dir, {
 						runId,
 						taskId: Number(api.taskId),
 						conversationId: Number(api.conversationId),
 						at: clock(),
+						tainted,
 					});
 				}
 				try {
@@ -2191,6 +2223,7 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 				host: after.host,
 				method: after.method,
 				path: after.pathPreview,
+				...(after.argsHash ? { pathHash: after.argsHash } : {}),
 				expiresAt,
 			});
 		await open().commit(async (tx) => {

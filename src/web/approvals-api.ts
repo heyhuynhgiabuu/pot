@@ -91,7 +91,9 @@ export function approvalDto(
 		...(approval.rule ? { rule: approval.rule } : {}),
 		...(approval.kind === "skill" || approval.kind === "app" || approval.kind === "memory"
 			? { body: approval.body ?? "" }
-			: {}),
+			: approval.kind === "egress" && approval.body
+				? { body: approval.body }
+				: {}),
 		status: approval.status,
 		...(approval.grantScope !== undefined ? { grantScope: approval.grantScope } : {}),
 		...(approval.autoDenied

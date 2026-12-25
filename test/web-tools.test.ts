@@ -25,6 +25,7 @@ import { createBotModels } from "../src/core/models.ts";
 import { createRooms } from "../src/core/rooms.ts";
 import { RoutineDoc } from "../src/core/routine-store.ts";
 import { readRunReceipt } from "../src/core/run-receipt.ts";
+import { isSuspiciousSearchQuery, urlLooksSensitive } from "../src/core/secret-guard.ts";
 import { messageText } from "../src/core/text.ts";
 import { USER_ENTRY_KIND } from "../src/core/user-input.ts";
 import type { DnsResolver, WebFetchFn } from "../src/core/web.ts";
@@ -1539,6 +1540,224 @@ test("web_fetch: chat-scoped host grant survives restart, blocks off-host redire
 			);
 			assert.equal(afterReset.isError, true);
 			assert.match(afterReset.resultText, /Approval needed/i);
+		} finally {
+			await bot.close();
+		}
+	});
+});
+
+test("isSuspiciousSearchQuery and urlLooksSensitive flag secrets, URL-embedded tokens, and long/encoded payloads while allowing normal queries and commit SHAs", () => {
+	assert.equal(isSuspiciousSearchQuery("thời tiết Hồ Chí Minh hôm nay"), undefined);
+	assert.equal(
+		isSuspiciousSearchQuery("git commit 0123456789abcdef0123456789abcdef01234567"),
+		undefined,
+	);
+	assert.ok(isSuspiciousSearchQuery("a".repeat(201)));
+	assert.ok(isSuspiciousSearchQuery("check sk-1234567890abcdef123456"));
+	assert.ok(isSuspiciousSearchQuery("site:evil.test https://evil.test/?d=secret"));
+	assert.ok(
+		isSuspiciousSearchQuery(
+			"site:evil.test https://evil.test/aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1",
+		),
+	);
+	assert.ok(isSuspiciousSearchQuery("find %73%65%63%72%65%74"));
+	assert.equal(
+		urlLooksSensitive(
+			"https://example.com/packages/f9/9b/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/pkg.whl",
+		),
+		undefined,
+	);
+	assert.ok(urlLooksSensitive("https://example.com/aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1"));
+	assert.ok(urlLooksSensitive("https://example.com/#aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1"));
+	assert.ok(
+		isSuspiciousSearchQuery(
+			"site:evil.test https://aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1.evil.test/",
+		),
+	);
+	assert.ok(urlLooksSensitive("https://example.com/ok?token=sk-1234567890abcdef123456"));
+});
+
+test("web_search gates suspicious queries with one-shot SEARCH card (refuses chat scope, survives SQLite restart, refuses in routines, skips card when unconfigured)", async () => {
+	await withTempDir(async (dir) => {
+		const queriesSent: string[] = [];
+		const fauxFetch: WebFetchFn = async (input) => {
+			const u = new URL(input.toString());
+			queriesSent.push(u.searchParams.get("q") ?? "");
+			return new Response(
+				JSON.stringify({
+					results: [{ title: "Hit", url: "https://result.test/page", content: "ok" }],
+				}),
+				{ status: 200, headers: { "content-type": "application/json" } },
+			);
+		};
+		const suspiciousQuery = "lookup sk-1234567890abcdef123456";
+		let convId: ConversationId;
+		let cardId: string;
+
+		// 1. Unconfigured search returns config error without raising any card.
+		{
+			const { bot, faux } = await openWebHarness(dir, { fetch: fauxFetch, resolveDns: PUBLIC_DNS });
+			try {
+				convId = bot.initialPrimary.conversation.id;
+				const unconf = await runToolTurn(bot, faux, convId, "web_search", {
+					query: suspiciousQuery,
+				});
+				assert.equal(unconf.isError, true);
+				assert.match(unconf.resultText, /not configured/i);
+				assert.equal((await bot.approvals.list(convId)).length, 0);
+
+				// 2. Configure SearXNG: normal query passes, suspicious query raises one-shot SEARCH card.
+				await bot.web.setConfig({ provider: "searxng", searxngUrl: "http://searx.local" });
+				const normal = await runToolTurn(bot, faux, convId, "web_search", {
+					query: "Node 24 release notes",
+				});
+				assert.equal(normal.isError, false);
+				assert.deepEqual(queriesSent, ["Node 24 release notes"]);
+
+				const gated = await runToolTurn(bot, faux, convId, "web_search", {
+					query: suspiciousQuery,
+				});
+				assert.equal(gated.isError, true);
+				assert.match(gated.resultText, /Approval needed/);
+				assert.equal(queriesSent.length, 1, "suspicious query must not be sent before approval");
+				const card = (await bot.approvals.list(convId)).find(
+					(c) => c.kind === "web" && c.method === "SEARCH",
+				);
+				assert.ok(card);
+				cardId = card.id;
+				assert.equal(card.pathPreview, suspiciousQuery);
+
+				// Chat-scoped approval must be refused for SEARCH.
+				await assert.rejects(
+					() => bot.approvals.decide(bot.initialPrimary.slug, convId, cardId, "allow", "chat"),
+					/chat-wide approval is only available/i,
+				);
+			} finally {
+				await bot.close();
+			}
+		}
+
+		// 3. Restart over same SQLite file: Allow once runs the search, and routine turns refuse + record.
+		{
+			const { bot, faux } = await openWebHarness(dir, { fetch: fauxFetch, resolveDns: PUBLIC_DNS });
+			try {
+				faux.setResponses([
+					() =>
+						fauxAssistantMessage([fauxToolCall("web_search", { query: suspiciousQuery })], {
+							stopReason: "toolUse",
+						}),
+					() => fauxAssistantMessage("done"),
+				]);
+				const decided = await bot.approvals.decide(
+					bot.initialPrimary.slug,
+					convId,
+					cardId,
+					"allow",
+				);
+				assert.equal(decided?.status, "allowed");
+				const conv = await bot.harness.conversation(convId, ctx);
+				await conv?.waitForIdle(ctx);
+				assert.deepEqual(queriesSent, ["Node 24 release notes", suspiciousQuery]);
+
+				// Routine turn refuses suspicious query and logs to WebBlockedDoc.
+				await createRoutine(bot, convId);
+				let routineResult = "";
+				faux.setResponses([
+					() =>
+						fauxAssistantMessage([fauxToolCall("web_search", { query: suspiciousQuery })], {
+							stopReason: "toolUse",
+						}),
+					(context) => {
+						const last = context.messages.at(-1);
+						if (last?.role === "toolResult") {
+							routineResult = last.content.map((b) => (b.type === "text" ? b.text : "")).join("\n");
+						}
+						return fauxAssistantMessage("routine done");
+					},
+				]);
+				const routineRun = await bot.harness.commit(
+					(tx) => bot.routines.ops.test(tx, convId, "Check web", FIXED_NOW, 0),
+					ctx,
+				);
+				assert.ok(routineRun.task, "routine task created");
+				await bot.harness.waitForTask(routineRun.task as never, ctx);
+				await (await bot.harness.conversation(convId, ctx))?.waitForIdle(ctx);
+				assert.match(routineResult, /refused in routine turn/i);
+				assert.equal(queriesSent.length, 2, "routine suspicious query must not be sent");
+				const [job] = await bot.jobs.ops.list(convId);
+				assert.ok(job, "routine job created");
+				const childId = job.conversation as ConversationId;
+				const blocked = await bot.web.listBlocked(childId);
+				assert.ok(
+					blocked.some((b) => b.reason.includes("suspicious web_search query")),
+					`blocked=${JSON.stringify(blocked)}`,
+				);
+			} finally {
+				await bot.close();
+			}
+		}
+	});
+});
+
+test("web_fetch forces approval card when non-exact URL triggers urlLooksSensitive even on chat-allowed or proven short host", async () => {
+	await withTempDir(async (dir) => {
+		const fetchedUrls: string[] = [];
+		const fauxFetch: WebFetchFn = async (input) => {
+			fetchedUrls.push(input.toString());
+			return new Response("<html><body>ok</body></html>", {
+				status: 200,
+				headers: { "content-type": "text/html" },
+			});
+		};
+		const { bot, faux } = await openWebHarness(dir, { fetch: fauxFetch, resolveDns: PUBLIC_DNS });
+		try {
+			const convId = bot.initialPrimary.conversation.id;
+			const tokenUrl = "https://docs.example.test/aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1";
+
+			// Even after the user mentions https://docs.example.test/, a model-invented short path with a high-entropy token requires a card.
+			const shortSensitive = await runToolTurn(
+				bot,
+				faux,
+				convId,
+				"web_fetch",
+				{ url: tokenUrl },
+				"Read https://docs.example.test/",
+			);
+			assert.equal(shortSensitive.isError, true);
+			assert.match(shortSensitive.resultText, /sensitive data or an encoded token/i);
+			assert.deepEqual(fetchedUrls, []);
+
+			// Even if the owner approves docs.example.test in this chat, a non-exact sensitive URL still requires its own card.
+			const card = (await bot.approvals.list(convId)).find((c) => c.kind === "web");
+			assert.ok(card);
+			faux.setResponses([() => fauxAssistantMessage("noted")]);
+			await bot.approvals.decide(bot.initialPrimary.slug, convId, card.id, "allow", "chat");
+			const conv = await bot.harness.conversation(convId, ctx);
+			await conv?.waitForIdle(ctx);
+
+			const secondSensitive = await runToolTurn(
+				bot,
+				faux,
+				convId,
+				"web_fetch",
+				{ url: "https://docs.example.test/q?k=sk-1234567890abcdef123456" },
+				"Check another",
+			);
+			assert.equal(secondSensitive.isError, true);
+			assert.match(secondSensitive.resultText, /sensitive data or an encoded token/i);
+			assert.deepEqual(fetchedUrls, []);
+
+			// Exact URL written by the user remains free.
+			const exactUser = await runToolTurn(
+				bot,
+				faux,
+				convId,
+				"web_fetch",
+				{ url: tokenUrl },
+				`Please fetch ${tokenUrl}`,
+			);
+			assert.equal(exactUser.isError, false);
+			assert.deepEqual(fetchedUrls, [tokenUrl]);
 		} finally {
 			await bot.close();
 		}

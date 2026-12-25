@@ -38,6 +38,7 @@ import { type BrowserSessionStore, createBrowserSessionStore } from "./browser-s
 import { LibraryError, resolveContainedWorkspaceFile } from "./library.ts";
 import { hostMatchesWebsites } from "./registrable-domain.ts";
 import { routinePreauths } from "./routine-preauth.ts";
+import { urlLooksSensitive } from "./secret-guard.ts";
 import { hasVaultGrant, vaultBotKey, vaultGrantsFile } from "./vault-grants.ts";
 import type { VaultItems, VaultLogin } from "./vault-items.ts";
 import {
@@ -472,10 +473,14 @@ export function createBrowser(options: BrowserOptions): Browser {
 
 					// URL-provenance gate matching `web_fetch` (src/core/web.ts).
 					const access = await readProvenanceContext();
-					const { free: freeInChat, exact: exactOrPreauthorized } = access.isUrlFreeInChat(
+					const { free: rawFreeInChat, exact: exactOrPreauthorized } = access.isUrlFreeInChat(
 						rawUrl,
 						parsed,
 					);
+					const sensitiveReason = !exactOrPreauthorized
+						? urlLooksSensitive(rawUrl, parsed)
+						: undefined;
+					const freeInChat = sensitiveReason === undefined && rawFreeInChat;
 					const shapeFree = isShortNoQueryPath(rawUrl, parsed);
 					const initialHost = parsed.hostname.toLowerCase();
 
@@ -532,7 +537,9 @@ export function createBrowser(options: BrowserOptions): Browser {
 								);
 							}
 							return textResult(
-								`Approval needed: opening ${rawUrl} requires user approval because it did not come from the user or a web_search result${shapeFree ? " (a short path is free only on a website the user already mentioned)" : " and has a query string or long path"}. An approval card showing the full URL has been raised.`,
+								sensitiveReason !== undefined
+									? `Approval needed: opening ${rawUrl} requires user approval because the URL may contain sensitive data or an encoded token (${sensitiveReason}). An approval card showing the full URL has been raised.`
+									: `Approval needed: opening ${rawUrl} requires user approval because it did not come from the user or a web_search result${shapeFree ? " (a short path is free only on a website the user already mentioned)" : " and has a query string or long path"}. An approval card showing the full URL has been raised.`,
 								true,
 							);
 						}
