@@ -462,6 +462,16 @@ export const VI_MESSAGES: Record<string, string> = {
 	'Matches your rule: "{text}"': 'Khớp với quy tắc của bạn: "{text}"',
 	"Couldn't check your rules, so this asks first.":
 		"Không kiểm tra được quy tắc của bạn nên hệ thống hỏi trước.",
+	"Paused because the request looks like it includes {detail}.":
+		"Đã tạm dừng vì yêu cầu có vẻ chứa {detail}.",
+	"Paused because the request looks like it shares {detail}.":
+		"Đã tạm dừng vì yêu cầu có vẻ chia sẻ {detail}.",
+	"Paused because the request looks like it involves {detail}.":
+		"Đã tạm dừng vì yêu cầu có vẻ liên quan tới {detail}.",
+	"Paused because typing into this page looks like it includes {detail}.":
+		"Đã tạm dừng vì nội dung gõ vào trang này có vẻ chứa {detail}.",
+	"Paused because this page action looks like {detail}.":
+		"Đã tạm dừng vì thao tác trên trang này có vẻ là {detail}.",
 	"(no command or path)": "(không có lệnh hay đường dẫn)",
 	"{method}: {preview}. Nothing runs until you answer.":
 		"{method}: {preview}. Chưa có gì chạy cho tới khi bạn trả lời.",

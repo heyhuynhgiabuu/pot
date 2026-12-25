@@ -134,6 +134,33 @@ export function approvalRuleLine(approval: ApprovalInfo): string | undefined {
 		: tr("Couldn't check your rules, so this asks first.");
 }
 
+/** The safety-guard reason line a card carries when a built-in guard paused the action; undefined otherwise. */
+export function approvalReasonLine(approval: ApprovalInfo): string | undefined {
+	if (approval.reason === undefined) return undefined;
+	switch (approval.reason.kind) {
+		case "secret":
+			return tr("Paused because the request looks like it includes {detail}.", {
+				detail: approval.reason.detail,
+			});
+		case "outbound-pii":
+			return tr("Paused because the request looks like it shares {detail}.", {
+				detail: approval.reason.detail,
+			});
+		case "outbound-money":
+			return tr("Paused because the request looks like it involves {detail}.", {
+				detail: approval.reason.detail,
+			});
+		case "browser-sensitive-input":
+			return tr("Paused because typing into this page looks like it includes {detail}.", {
+				detail: approval.reason.detail,
+			});
+		case "browser-mutating":
+			return tr("Paused because this page action looks like {detail}.", {
+				detail: approval.reason.detail,
+			});
+	}
+}
+
 /** The one plain line under the question. */
 export function approvalPlain(approval: ApprovalInfo): string {
 	if (approval.kind === "computer")

@@ -6,6 +6,7 @@ import type { ApprovalInfo, NeedsYouItem, NeedsYouList, SnoozedNeedsYou } from "
 import {
 	approvalLine,
 	approvalPlain,
+	approvalReasonLine,
 	approvalRuleLine,
 	approvalTitle,
 	approvalUrl,
@@ -130,6 +131,12 @@ export function itemUrl(item: NeedsYouItem): string | undefined {
 export function itemRule(item: NeedsYouItem): string | undefined {
 	if (item.kind !== "approval") return undefined;
 	return approvalRuleLine(item.approval);
+}
+
+/** The safety-guard reason line the card carries when a built-in guard paused the action, on the row too. */
+export function itemReason(item: NeedsYouItem): string | undefined {
+	if (item.kind !== "approval") return undefined;
+	return approvalReasonLine(item.approval);
 }
 
 /** What the focused card's k/N keys do with one key press; undefined = not ours. Pure, so the guard is testable without a DOM. */

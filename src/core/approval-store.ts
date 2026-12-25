@@ -66,9 +66,19 @@ export type ApprovalKind =
 export type ApprovalStatus =
 	"pending" | "allowed" | "auto-allowed" | "denied" | "expired" | "cancelled";
 
+/** Why a built-in safety guard forced this card (independent of owner plain-language `rule`). */
+export type ApprovalReason =
+	| { kind: "secret"; detail: string }
+	| { kind: "outbound-pii"; detail: string }
+	| { kind: "outbound-money"; detail: string }
+	| { kind: "browser-sensitive-input"; detail: string }
+	| { kind: "browser-mutating"; detail: string };
+
 export type Approval = {
 	/** Why the owner's plain-language rules caused this card. */
 	rule?: { kind: "matched"; text: string } | { kind: "failed" };
+	/** Why a built-in safety guard forced this card (static category detail, never raw secret/PII). */
+	reason?: ApprovalReason;
 	id: string;
 	/** The bot's slug (the prompt and the card name it). */
 	bot: string;

@@ -43,6 +43,7 @@ import {
 	formatUntrustedAppData,
 } from "./app-http.ts";
 import type { AppPackStore, LoadedAppPack } from "./app-packs.ts";
+import { scrubAuthJson, scrubAuthText } from "./auth-content-scrub.ts";
 import { redactWithAll } from "./connector-auth.ts";
 import type { ConnectorSecret } from "./connector-vault.ts";
 import {
@@ -325,16 +326,20 @@ export async function runAppScriptTool(options: RunAppScriptOptions): Promise<Ru
 			const msg = result.error.message || `app pack script failed (${result.error.kind})`;
 			return {
 				ok: false,
-				error: redactWithAll(msg, secrets),
+				error: scrubAuthText(redactWithAll(msg, secrets)),
 				requestCount,
 			};
 		}
 		let serialized: string;
+		let isStructuredJson = false;
 		if (result.value !== undefined) {
-			serialized =
-				typeof result.value === "string"
-					? result.value
-					: (JSON.stringify(result.value, null, 2) ?? "null");
+			if (typeof result.value === "string") {
+				serialized = result.value;
+			} else {
+				isStructuredJson = true;
+				const scrubbedValue = scrubAuthJson(result.value).value;
+				serialized = JSON.stringify(scrubbedValue, null, 2) ?? "null";
+			}
 		} else {
 			serialized = result.output
 				.filter(
@@ -343,9 +348,10 @@ export async function runAppScriptTool(options: RunAppScriptOptions): Promise<Ru
 				.map((item) => item.text)
 				.join("\n");
 		}
+		const vaultRedacted = redactWithAll(serialized, secrets);
 		return {
 			ok: true,
-			text: redactWithAll(serialized, secrets),
+			text: isStructuredJson ? vaultRedacted : scrubAuthText(vaultRedacted),
 			requestCount,
 		};
 	} catch (error) {
@@ -353,7 +359,7 @@ export async function runAppScriptTool(options: RunAppScriptOptions): Promise<Ru
 		const msg = error instanceof Error ? error.message : String(error);
 		return {
 			ok: false,
-			error: redactWithAll(msg, secrets),
+			error: scrubAuthText(redactWithAll(msg, secrets)),
 			requestCount,
 		};
 	} finally {
