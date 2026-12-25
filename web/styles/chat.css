@@ -499,6 +499,10 @@ button.attach-image-btn:hover .attach-image {
 	max-width: 100%;
 }
 
+.generated-media .attach-media-players {
+	align-items: flex-start;
+}
+
 .attach-video-card,
 .attach-audio-card {
 	display: flex;

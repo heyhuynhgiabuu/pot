@@ -87,6 +87,7 @@ import { UsageLedger } from "./usage-ledger.ts";
 import { createVaultItems, type VaultItems } from "./vault-items.ts";
 import { createVaultLogin } from "./vault-login.ts";
 import { createWeb, type Web, type WebOptions } from "./web.ts";
+import { createWorkspaceMediaExtension } from "./workspace-media.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -613,6 +614,19 @@ export async function openBotHarness(options: {
 	});
 	install(imageGen.extension);
 	for (const extension of options.extraExtensions ?? []) install(extension);
+	// Record newly created/updated workspace images and videos inside the bot's exclusive bash window.
+	install(
+		createWorkspaceMediaExtension({
+			rootsFor: (slug) => {
+				const storage = envs.runStorageFor(slug);
+				return {
+					workspace: envs.workspaceFor(slug),
+					runs: runFiles(storage),
+					runStorage: storage,
+				};
+			},
+		}),
+	);
 	// Last bash wrapper: approval-log collection stays inside the bot's exclusive command window.
 	install(createBotBashMutex());
 	// Fit model-visible tool images (MCP tools, codemode `image()`, browser screenshots) before commit

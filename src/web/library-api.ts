@@ -214,11 +214,11 @@ export function parseByteRange(header: string | undefined, size: number): ByteRa
  * with `..`, NUL or a backslash; 404 for an unknown bot, a missing file, a symlink, or anything that resolves outside
  * the workspace; 413 over 20 MiB for non-media/forced-attachment files or 100 MiB for sniffed playable video/audio. Writes its own response.
  *
- * The type comes from the first 64 KiB of BYTES, never the name: PNG/JPEG/GIF/WebP/PDF (<= 5 MiB) and safe video/audio
- * (<= 100 MiB) are served `inline` with their real type, UTF-8 text without NUL in that 64 KiB prefix (<= 5 MiB) as
- * `text/plain; charset=utf-8` inline, everything else as `application/octet-stream` attachment. A name ending
- * `.html`/`.htm`/`.svg`/`.xhtml` is always an attachment (octet-stream). Every response carries the sandbox CSP,
- * `nosniff`, CORP same-origin, `Accept-Ranges: bytes`, `Cache-Control: no-store`, and an ETag from size + mtime
+ * The type comes from the first 64 KiB of BYTES, never the name: PNG/JPEG/GIF/WebP/AVIF (<= 20 MiB), PDF (<= 5 MiB),
+ * and safe video/audio (<= 100 MiB) are served `inline` with their real type, UTF-8 text without NUL in that 64 KiB
+ * prefix (<= 5 MiB) as `text/plain; charset=utf-8` inline, everything else as `application/octet-stream` attachment. A
+ * name ending `.html`/`.htm`/`.svg`/`.xhtml` is always an attachment (octet-stream). Every response carries the sandbox
+ * CSP, `nosniff`, CORP same-origin, `Accept-Ranges: bytes`, `Cache-Control: no-store`, and an ETag from size + mtime
  * (`If-None-Match` → 304, `If-Range` gated).
  */
 export async function libraryFileApi(
@@ -280,7 +280,9 @@ export async function libraryFileApi(
 			!alwaysAttachment &&
 			(isPlayableMedia
 				? handle.size <= LIBRARY_MEDIA_MAX_BYTES
-				: sniffed.kind !== "binary" && handle.size <= LIBRARY_INLINE_MAX_BYTES);
+				: sniffed.kind === "image"
+					? handle.size <= LIBRARY_MAX_FILE_BYTES
+					: sniffed.kind !== "binary" && handle.size <= LIBRARY_INLINE_MAX_BYTES);
 		const type = alwaysAttachment ? "application/octet-stream" : sniffed.type;
 		const ifRange = req.headers["if-range"];
 		const rangeAllowed = typeof ifRange !== "string" || ifRange.trim() === etag;

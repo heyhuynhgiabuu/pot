@@ -5,7 +5,7 @@
 import { isUtf8 } from "node:buffer";
 
 export type SniffedFile =
-	| { kind: "image"; type: "image/png" | "image/jpeg" | "image/gif" | "image/webp" }
+	| { kind: "image"; type: "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" }
 	| { kind: "pdf"; type: "application/pdf" }
 	| { kind: "video"; type: "video/mp4" | "video/quicktime" | "video/webm" | "video/ogg" }
 	| { kind: "audio"; type: "audio/mpeg" | "audio/mp4" | "audio/wav" | "audio/ogg" | "audio/flac" }
@@ -20,20 +20,9 @@ export type SniffOptions = {
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const EBML_SIGNATURE = Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3);
-const IMAGE_FTYP_BRANDS = new Set([
-	"heic",
-	"heix",
-	"hevc",
-	"hevx",
-	"heim",
-	"heis",
-	"hevm",
-	"hevs",
-	"mif1",
-	"msf1",
-	"avif",
-	"avis",
-]);
+const HEIC_FTYP_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs"]);
+const AVIF_FTYP_BRANDS = new Set(["avif", "avis"]);
+const GENERIC_IMAGE_FTYP_BRANDS = new Set(["mif1", "msf1"]);
 const MP4_VIDEO_BRANDS = new Set([
 	"isom",
 	"iso2",
@@ -99,7 +88,7 @@ function readUInt32BE(data: Uint8Array, offset: number): number {
 	);
 }
 
-/** Disambiguate ISO BMFF containers (`ftyp`): HEIC/AVIF stay binary; QuickTime, M4A/M4B, and MP4 video map to their real MIME. */
+/** Disambiguate ISO BMFF containers (`ftyp`): HEIC stays binary; AVIF maps to `image/avif`; QuickTime, M4A/M4B, and MP4 video map to their real MIME. */
 function sniffFtyp(bytes: Uint8Array): SniffedFile | undefined {
 	if (bytes.length < 16 || !startsWith(bytes.subarray(4), ascii("ftyp"))) return undefined;
 	const boxSize = readUInt32BE(bytes, 0);
@@ -108,8 +97,24 @@ function sniffFtyp(bytes: Uint8Array): SniffedFile | undefined {
 	}
 	const boxEnd = boxSize === 0 ? bytes.length : Math.min(boxSize, bytes.length);
 	const majorBrand = asciiSlice(bytes, 8, 12);
-	if (IMAGE_FTYP_BRANDS.has(majorBrand)) {
+	if (HEIC_FTYP_BRANDS.has(majorBrand)) {
 		return { kind: "binary", type: "application/octet-stream" };
+	}
+	if (AVIF_FTYP_BRANDS.has(majorBrand)) {
+		return { kind: "image", type: "image/avif" };
+	}
+	if (GENERIC_IMAGE_FTYP_BRANDS.has(majorBrand)) {
+		let hasAvif = false;
+		for (let offset = 16; offset + 4 <= boxEnd; offset += 4) {
+			const compat = asciiSlice(bytes, offset, offset + 4);
+			if (HEIC_FTYP_BRANDS.has(compat)) {
+				return { kind: "binary", type: "application/octet-stream" };
+			}
+			if (AVIF_FTYP_BRANDS.has(compat)) hasAvif = true;
+		}
+		return hasAvif
+			? { kind: "image", type: "image/avif" }
+			: { kind: "binary", type: "application/octet-stream" };
 	}
 	if (majorBrand === "qt  ") {
 		return { kind: "video", type: "video/quicktime" };
@@ -246,7 +251,7 @@ function isValidUtf8Text(data: Buffer, prefix: boolean): boolean {
 
 /**
  * Sniff file bytes into image, PDF, safe browser-playable video/audio, UTF-8 text, or binary.
- * Never consults filenames; ambiguous containers (HEIC/AVIF/MKV/AVI) fall back to binary.
+ * Never consults filenames; ambiguous containers (HEIC/MKV/AVI) fall back to binary.
  */
 export function sniffFile(bytes: Uint8Array, options?: SniffOptions): SniffedFile {
 	if (startsWith(bytes, PNG_SIGNATURE)) return { kind: "image", type: "image/png" };
