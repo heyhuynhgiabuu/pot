@@ -65,19 +65,29 @@ test("the build bundles every imported file into one stylesheet, in import order
 	}
 });
 
-test("every var(--token) referenced in settings.css is defined in tokens.css or settings.css", () => {
+test("every var(--token) referenced in core chat, markdown, and settings stylesheets is defined", () => {
 	const tokensCss = readFileSync(path.join(web, "styles/tokens.css"), "utf8");
-	const settingsCss = readFileSync(path.join(web, "styles/settings.css"), "utf8");
-	const defined = new Set([
-		...[...tokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]),
-		...[...settingsCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]),
-	]);
+	const tokenDefs = [...tokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1] as string);
 	const missing: string[] = [];
-	settingsCss.split("\n").forEach((line, index) => {
-		for (const match of line.matchAll(/var\((--[a-z0-9-]+)\)/gi)) {
-			const name = match[1] as string;
-			if (!defined.has(name)) missing.push(`settings.css:${index + 1} ${name}`);
-		}
-	});
+	for (const file of [
+		"settings.css",
+		"markdown.css",
+		"chat.css",
+		"header.css",
+		"group-chat.css",
+		"modal.css",
+	]) {
+		const source = readFileSync(path.join(web, "styles", file), "utf8");
+		const defined = new Set([
+			...tokenDefs,
+			...[...source.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1] as string),
+		]);
+		source.split("\n").forEach((line, index) => {
+			for (const match of line.matchAll(/var\((--[a-z0-9-]+)\)/gi)) {
+				const name = match[1] as string;
+				if (!defined.has(name)) missing.push(`${file}:${index + 1} ${name}`);
+			}
+		});
+	}
 	assert.deepEqual(missing, []);
 });

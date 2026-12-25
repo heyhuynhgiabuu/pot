@@ -186,6 +186,9 @@ dialog:modal {
 	border-radius: 10px;
 	border: 1px solid var(--line);
 	background: var(--sheet);
+	color: var(--ink-prose);
+	font-size: 14px;
+	line-height: 1.6;
 }
 
 .library-doc-modes {

@@ -210,7 +210,18 @@ test("contrast: status colours and the link on the sheet and canvas, code colour
 		}
 		const bubble = contrast(tokens["--ink"] as string, tokens["--user-bubble"] as string);
 		assert.ok(bubble >= 4.5, `${theme}: --ink on --user-bubble is ${bubble.toFixed(2)}:1`);
+		for (const surface of ["--sheet", "--user-bubble", "--sunken"]) {
+			const prose = contrast(tokens["--ink-prose"] as string, tokens[surface] as string);
+			assert.ok(prose >= 4.5, `${theme}: --ink-prose on ${surface} is ${prose.toFixed(2)}:1`);
+		}
+		const codeChip = contrast(tokens["--ink"] as string, tokens["--code-bg"] as string);
+		assert.ok(codeChip >= 4.5, `${theme}: --ink on --code-bg is ${codeChip.toFixed(2)}:1`);
 	}
+	assert.ok(
+		contrast(dark["--ink"] as string, dark["--sheet"] as string) >
+			contrast(dark["--ink-prose"] as string, dark["--sheet"] as string),
+		"dark: --ink stays brighter than --ink-prose on --sheet so bold and headings stand out",
+	);
 });
 
 test("contrast: white text on every one of the 8 avatar colours is at least 4.5:1, and avatar.ts picks among exactly those", () => {
@@ -1450,7 +1461,7 @@ test("⌘K palette (SSR): a modal dialog named Search over a combobox and a list
 test("header (css): borderless peeking-notch pill centred in the header with soft top fade; the status words sit beside it; no About/actions rules remain", () => {
 	assert.match(
 		css,
-		/\.chat-head \{[^}]*grid-template-columns: minmax\(0, 1fr\) minmax\(0, auto\) minmax\(0, 1fr\);[^}]*background: linear-gradient\(to bottom, var\(--sheet\) 70%, transparent\);/,
+		/\.chat-head \{[^}]*grid-template-columns: minmax\(0, 1fr\) minmax\(0, auto\) minmax\(0, 1fr\);[^}]*background: linear-gradient\(to bottom, var\(--sheet\) 82%, transparent\);/,
 	);
 	assert.match(css, /\.chat-head h1 \{[^}]*grid-column: 2;/);
 	assert.match(css, /\.status-words \{[^}]*grid-column: 3;/, "beside the pill, outside it");
@@ -3412,6 +3423,14 @@ test("markdown rich formatting css: bounded answer flex item, table card scroll,
 		css,
 		/\.md blockquote \{[^}]*border-left: 3px solid var\(--ink-3\);[^}]*background: var\(--sunken\);/,
 	);
+	assert.match(css, /\.md strong \{[^}]*color: var\(--ink\);[^}]*font-weight: 600;/);
+	assert.match(css, /\.md a strong,\s*\.turn-commentary \.md strong \{[^}]*color: inherit;/);
+	assert.match(
+		css,
+		/\.md code \{[^}]*background: var\(--code-bg\);[^}]*border: 1px solid var\(--code-border\);/,
+	);
+	assert.match(css, /\.md \.code-block code \{[^}]*border: 0;/);
+	assert.match(css, /\.md li::marker \{[^}]*color: var\(--ink-3\);/);
 	const thIdx = css.indexOf(".md th {");
 	const alignRightIdx = css.indexOf(".md th.align-right");
 	assert.ok(thIdx >= 0 && alignRightIdx > thIdx, "table align selectors override th default");

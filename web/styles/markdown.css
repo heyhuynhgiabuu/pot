@@ -12,38 +12,55 @@
 .md ul,
 .md ol,
 .md blockquote {
-	margin: 0.6em 0;
+	margin: 0.75em 0;
+}
+
+.md strong {
+	color: var(--ink);
+	font-weight: 600;
+}
+
+.md a strong,
+.turn-commentary .md strong {
+	color: inherit;
 }
 
 .md h3,
 .md h4,
 .md h5,
 .md h6 {
-	margin: 1em 0 0.35em;
-	font-size: 14px;
-	line-height: 22px;
+	margin: 1.25em 0 0.45em;
+	font-size: 1em;
+	line-height: 1.4;
 	font-weight: 600;
 	color: var(--ink);
+	text-wrap: balance;
 }
 
 .md h3 {
-	margin-top: 1.15em;
-	font-size: 16px;
-	line-height: 24px;
-	letter-spacing: -0.01em;
+	margin-top: 1.45em;
+	font-size: 1.2em;
+	line-height: 1.35;
+	letter-spacing: -0.015em;
 }
 
 .md h4 {
-	font-size: 15px;
-	line-height: 22px;
+	margin-top: 1.3em;
+	font-size: 1.1em;
+	line-height: 1.4;
+	letter-spacing: -0.01em;
 }
 
-.md h5,
+.md h5 {
+	margin-top: 1.15em;
+	font-size: 1em;
+	line-height: 1.45;
+}
+
 .md h6 {
-	font-size: 12px;
-	line-height: 18px;
-	letter-spacing: 0.02em;
-	text-transform: uppercase;
+	margin-top: 1em;
+	font-size: 0.9375em;
+	line-height: 1.45;
 	color: var(--ink-2);
 }
 
@@ -53,7 +70,12 @@
 }
 
 .md li + li {
-	margin-top: 0.25em;
+	margin-top: 0.45em;
+}
+
+.md li::marker {
+	color: var(--ink-3);
+	font-variant-numeric: tabular-nums;
 }
 
 .md li > ul,
@@ -73,10 +95,12 @@
 }
 
 .md code {
-	font-size: 0.9em;
-	background: var(--sunken);
-	border-radius: 4px;
-	padding: 0.1em 0.35em;
+	font-size: 0.875em;
+	color: var(--ink);
+	background: var(--code-bg);
+	border: 1px solid var(--code-border);
+	border-radius: 5px;
+	padding: 0.05em 0.38em;
 }
 
 .md blockquote {
@@ -120,11 +144,11 @@
 }
 
 .sources-head {
-	font-size: 11px;
+	font-size: 12px;
 	line-height: 16px;
 	font-weight: 600;
 	letter-spacing: 0.02em;
-	color: var(--ink-3);
+	color: var(--ink-2);
 	margin-bottom: 6px;
 }
 
@@ -293,7 +317,8 @@
 	text-align: right;
 }
 
-.commentary .md p {
+.commentary .md p,
+.turn-commentary .md p {
 	margin: 0.2em 0;
 }
 
@@ -308,7 +333,8 @@
 }
 
 .code-block {
-	margin: 0.6em 0;
+	margin: 0.85em 0;
+	border: 1px solid var(--code-border);
 	border-radius: 12px;
 	background: var(--sunken);
 	overflow: hidden;
@@ -318,21 +344,25 @@
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	padding: 2px 8px 2px 12px;
-	color: var(--ink-3);
+	padding: 6px 10px 6px 12px;
+	border-bottom: 1px solid var(--code-border);
+	color: var(--ink-2);
 	font-size: 12px;
 	line-height: 16px;
 }
 
 .code-block pre {
-	padding: 4px 12px 12px;
+	padding: 10px 12px 12px;
 	overflow-x: auto;
 	white-space: pre;
 	font: 13px / 20px var(--mono);
 }
 
 .md .code-block code {
+	color: var(--ink);
 	background: none;
+	border: 0;
+	border-radius: 0;
 	padding: 0;
 	font-size: inherit;
 }
