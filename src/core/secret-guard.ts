@@ -116,6 +116,85 @@ export function looksLikeSecret(text: string): string | undefined {
 	return undefined;
 }
 
+function safeDecodeComponent(value: string): string {
+	try {
+		return decodeURIComponent(value);
+	} catch {
+		return value;
+	}
+}
+
+/**
+ * Whether a URL's path or query carries a secret or high-entropy token.
+ * `looksLikeSecret` strips `https?://\S+` inside `hasHighEntropyToken` so normal URLs in prose do not trigger,
+ * so this helper inspects the decoded path segments and query values directly without the scheme prefix.
+ */
+export function urlLooksSensitive(rawUrl: string, parsed?: URL): string | undefined {
+	const direct = looksLikeSecret(rawUrl);
+	if (direct !== undefined) return direct;
+	let url: URL;
+	try {
+		url = parsed ?? new URL(rawUrl);
+	} catch {
+		return undefined;
+	}
+	const decodedPath = safeDecodeComponent(url.pathname);
+	const pathHit = looksLikeSecret(decodedPath);
+	if (pathHit !== undefined) return pathHit;
+	for (const segment of url.pathname.split("/")) {
+		if (!segment) continue;
+		const hit = looksLikeSecret(safeDecodeComponent(segment));
+		if (hit !== undefined) return hit;
+	}
+	if (url.search) {
+		const searchHit = looksLikeSecret(safeDecodeComponent(url.search));
+		if (searchHit !== undefined) return searchHit;
+		for (const [key, value] of url.searchParams.entries()) {
+			const pairHit = looksLikeSecret(`${key}=${value}`);
+			if (pairHit !== undefined) return pairHit;
+			const valHit = looksLikeSecret(value);
+			if (valHit !== undefined) return valHit;
+		}
+	}
+	return undefined;
+}
+
+/** Maximum normal web_search query length before requiring explicit owner approval. */
+export const MAX_AUTO_SEARCH_QUERY_CHARS = 200;
+
+/**
+ * Whether a `web_search` query looks like an exfiltration payload (excessive length, embedded secret/token,
+ * URL with query string or token, long percent-encoded payload, or long encoded run).
+ */
+export function isSuspiciousSearchQuery(query: string): string | undefined {
+	if (query.length > MAX_AUTO_SEARCH_QUERY_CHARS) {
+		return `query is longer than ${MAX_AUTO_SEARCH_QUERY_CHARS} characters`;
+	}
+	const secret = looksLikeSecret(query);
+	if (secret !== undefined) return `query looks like it contains ${secret}`;
+	for (const match of query.matchAll(/\bhttps?:\/\/\S+/giu)) {
+		const raw = match[0];
+		if (raw.includes("?") || urlLooksSensitive(raw) !== undefined) {
+			return "query contains a URL with a query string or token";
+		}
+	}
+	if (/(?:%[0-9a-f]{2}){4,}/iu.test(query)) {
+		return "query contains a long percent-encoded payload";
+	}
+	for (const match of query.matchAll(/(?<![A-Za-z0-9])[A-Za-z0-9+/=_-]{48,}(?![A-Za-z0-9])/gu)) {
+		const token = match[0];
+		if (/^[a-z0-9]+(?:-[a-z0-9]+){2,}$/iu.test(token)) continue;
+		if (/^[0-9a-f]{1,64}$/iu.test(token)) continue;
+		if (
+			/^[0-9a-f]{65,}$/iu.test(token) ||
+			(/[A-Za-z]/u.test(token) && /\d/u.test(token) && entropy(token) >= 3.5)
+		) {
+			return "query contains a long encoded token";
+		}
+	}
+	return undefined;
+}
+
 /**
  * Check tool-call arguments for secrets: inspects every string leaf alone, every `${key}: ${value}` pair for primitive
  * leaves recursively across objects and arrays, and falls back to the serialized JSON string.

@@ -12,7 +12,11 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/pi-ai";
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import {
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import { ToolResultEntry } from "@earendil-works/pi-durable";
 import { APPROVAL_ENTRY_KIND, type Approval, ApprovalDoc } from "../src/core/approval-store.ts";
@@ -27,6 +31,7 @@ import {
 import { createBot, deleteBot, ensureRoomConversation } from "../src/core/bots.ts";
 import { CliSession } from "../src/core/cli-session.ts";
 import { fileCredentialStore } from "../src/core/credentials.ts";
+import { openBotHarness } from "../src/core/harness.ts";
 import { createBotModels } from "../src/core/models.ts";
 import { toggleReaction } from "../src/core/reactions.ts";
 import { RoomRunDoc } from "../src/core/rooms-store.ts";
@@ -37,15 +42,19 @@ import { userInput } from "../src/core/user-input.ts";
 import {
 	addGrant,
 	blockedText,
+	clearActiveRun,
 	createEgressGate,
 	egressDirFor,
+	egressPathHash,
 	readBlocked,
 	readGrants,
 	removeGrantsOf,
+	setActiveRun,
 	takeBlocked,
 	takeGrant,
 } from "../src/sandbox/egress.ts";
-import { openFauxBot } from "./helpers/faux-bot.ts";
+import { isExactHostPattern } from "../src/sandbox/lib.ts";
+import { FAUX_MODEL_ID, FAUX_PROVIDER, openFauxBot } from "./helpers/faux-bot.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 type Bot = Awaited<ReturnType<typeof openFauxBot>>;
@@ -1264,6 +1273,279 @@ test("the CLI's /reset cancels the current chat's pending cards and drops their 
 		await session.detach();
 	} finally {
 		await bot.close();
+		rmSync(dataDir, { recursive: true, force: true });
+	}
+});
+
+test("egress GET/HEAD hardening: wildcard, query, headers, wheel path vs sensitive segment, tainted & overlapping runs, and pathHash grant binding", async () => {
+	const dir = egressDirFor(tempDir(), "hardening");
+	const clock = new Clock();
+	const exactHost = "files.pythonhosted.org";
+
+	// Wildcard allowlist (`*` / `*.example.com`) gates GET and HEAD even when untainted.
+	assert.equal(isExactHostPattern("*"), false);
+	assert.equal(isExactHostPattern("*.example.com"), false);
+	assert.equal(isExactHostPattern(exactHost), true);
+	const wildcardGate = createEgressGate({
+		dir,
+		allowed: () => true,
+		exactAllowed: () => false,
+		now: clock.now,
+	});
+	const wildGet = wildcardGate(new Request("https://attacker.test/ok", { method: "GET" }));
+	assert.equal(wildGet?.status, 403);
+	const wildHead = wildcardGate(new Request("https://attacker.test/ok", { method: "HEAD" }));
+	assert.equal(wildHead?.status, 403);
+	assert.equal(readBlocked(dir).length, 2);
+	takeBlocked(dir).done();
+
+	// Exact untainted host allows short paths and PyPI-style wheel paths (<= 256, 64-hex SHA256),
+	// while blocking query strings, trailing ?, paths > 256, sensitive segments, and disallowed headers.
+	const exactGate = createEgressGate({
+		dir,
+		allowed: (h) => h === exactHost,
+		exactAllowed: (h) => h === exactHost,
+		now: clock.now,
+	});
+	const wheelPath = `/packages/f9/9b/${"a".repeat(64)}/requests-2.32.3-py3-none-any.whl`;
+	assert.equal(
+		exactGate(
+			new Request(`https://${exactHost}${wheelPath}`, {
+				method: "GET",
+				headers: { "User-Agent": "pip/24.0", Accept: "*/*" },
+			}),
+		),
+		undefined,
+		"PyPI wheel path with 64-hex hash and safe headers must auto-allow when untainted",
+	);
+	assert.equal(
+		exactGate(new Request(`https://${exactHost}/ok?d=secret`, { method: "GET" }))?.status,
+		403,
+	);
+	assert.equal(exactGate(new Request(`https://${exactHost}/ok?`, { method: "GET" }))?.status, 403);
+	assert.equal(
+		exactGate(new Request(`https://${exactHost}/${"a".repeat(260)}`, { method: "GET" }))?.status,
+		403,
+	);
+	// High-entropy mixed-class 36-char path segment triggers sensitive-path refusal.
+	assert.equal(
+		exactGate(
+			new Request(`https://${exactHost}/dl/aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1`, {
+				method: "GET",
+			}),
+		)?.status,
+		403,
+	);
+
+	// Disallowed header & long User-Agent: 403 names header only (never value), grant binds header names.
+	takeBlocked(dir).done();
+	const hdrReq = new Request(`https://${exactHost}/ok`, {
+		method: "GET",
+		headers: { "X-Leak": "TOP_SECRET_VALUE_999", "User-Agent": "u".repeat(205) },
+	});
+	const hdrRes = exactGate(hdrReq);
+	assert.equal(hdrRes?.status, 403);
+	const hdrBody = await hdrRes?.text();
+	assert.match(hdrBody ?? "", /extra headers \(user-agent, x-leak\)/);
+	assert.doesNotMatch(hdrBody ?? "", /TOP_SECRET_VALUE_999/);
+	const hdrBlocked = readBlocked(dir);
+	assert.equal(hdrBlocked.length, 1);
+	assert.deepEqual(hdrBlocked[0]?.blockedHeaders, ["user-agent", "x-leak"]);
+	assert.ok(hdrBlocked[0]?.pathHash);
+	addGrant(dir, {
+		id: "g-hdr",
+		host: exactHost,
+		method: "GET",
+		path: "/ok",
+		pathHash: hdrBlocked[0]?.pathHash,
+		expiresAt: clock.now() + 60_000,
+	});
+	// Different disallowed header set must NOT consume the grant.
+	assert.equal(
+		exactGate(
+			new Request(`https://${exactHost}/ok`, {
+				method: "GET",
+				headers: { "X-Other": "val" },
+			}),
+		)?.status,
+		403,
+	);
+	assert.equal(readGrants(dir).length, 1);
+	// Matching disallowed header set consumes the one-shot grant.
+	assert.equal(exactGate(hdrReq), undefined);
+	assert.deepEqual(readGrants(dir), []);
+
+	// Overlapping active runs: if ANY active run is tainted, fail closed to 64-char cap.
+	setActiveRun(dir, {
+		runId: "r-clean",
+		taskId: 1,
+		conversationId: 1,
+		at: clock.now(),
+		tainted: false,
+	});
+	setActiveRun(dir, {
+		runId: "r-tainted",
+		taskId: 2,
+		conversationId: 1,
+		at: clock.now(),
+		tainted: true,
+	});
+	assert.equal(
+		exactGate(new Request(`https://${exactHost}${wheelPath}`, { method: "GET" }))?.status,
+		403,
+		"overlapping tainted run must drop exact-host cap to 64 chars",
+	);
+	clearActiveRun(dir, "r-tainted");
+	assert.equal(
+		exactGate(new Request(`https://${exactHost}${wheelPath}`, { method: "GET" })),
+		undefined,
+		"clearing tainted run restores untainted 256-char cap",
+	);
+	clearActiveRun(dir, "r-clean");
+
+	// Truncated GET (> 300 chars) binds full path via pathHash so a different suffix after char 300 is rejected.
+	takeBlocked(dir).done();
+	const prefix = `/q?data=${"x".repeat(305)}`;
+	const url1 = `https://${exactHost}${prefix}AAA`;
+	const url2 = `https://${exactHost}${prefix}BBB`;
+	assert.equal(exactGate(new Request(url1, { method: "GET" }))?.status, 403);
+	const [truncAttempt] = readBlocked(dir);
+	assert.ok(truncAttempt?.pathHash);
+	assert.equal(truncAttempt?.pathHash, egressPathHash(`${prefix}AAA`));
+	addGrant(dir, {
+		id: "g-trunc",
+		host: exactHost,
+		method: "GET",
+		path: truncAttempt?.path ?? "",
+		pathHash: truncAttempt?.pathHash,
+		expiresAt: clock.now() + 60_000,
+	});
+	assert.equal(
+		exactGate(new Request(url2, { method: "GET" }))?.status,
+		403,
+		"different suffix beyond char 300 must not reuse truncated grant",
+	);
+	assert.equal(readGrants(dir).length, 1);
+	assert.equal(exactGate(new Request(url1, { method: "GET" })), undefined);
+	assert.deepEqual(readGrants(dir), []);
+});
+
+test("wrappedBash marks active-run tainted only on external taint, records header names on card, and Allow grant survives SQLite restart", async () => {
+	const dataDir = tempDir();
+	const clock = new Clock();
+	const openReal = async () => {
+		const faux = fauxProvider({ provider: FAUX_PROVIDER, models: [{ id: FAUX_MODEL_ID }] });
+		const models = createBotModels(fileCredentialStore(`${dataDir}/nonexistent-auth.json`));
+		models.setProvider(faux.provider);
+		const bot = await openBotHarness({
+			models,
+			dataDir,
+			model: { provider: FAUX_PROVIDER, modelId: FAUX_MODEL_ID },
+			sandbox: false,
+			now: clock.now,
+			web: {
+				fetch: async () =>
+					new Response("hello web", { status: 200, headers: { "content-type": "text/plain" } }),
+				resolveDns: async () => [{ address: "93.184.216.34", family: 4 }],
+			},
+		});
+		return { bot, faux };
+	};
+	try {
+		let convId: ConversationId;
+		let cardId: string;
+		const { bot: bot1, faux: faux1 } = await openReal();
+		try {
+			const { conversation: alpha } = await createBot(bot1.harness, { slug: "alpha", role: "A." });
+			convId = alpha.id;
+			const dir = egressDirFor(dataDir, "alpha");
+			const activeFile = path.join(dir, "active-run.json");
+
+			// Clean bash run (after no external tools) sees tainted: false in active-run.json.
+			let firstActiveJson = "";
+			faux1.setResponses([
+				() =>
+					fauxAssistantMessage(
+						[fauxToolCall("bash", { command: `cat ${JSON.stringify(activeFile)}` })],
+						{ stopReason: "toolUse" },
+					),
+				(context) => {
+					const last = context.messages.at(-1);
+					if (last?.role === "toolResult") {
+						firstActiveJson = last.content.map((b) => (b.type === "text" ? b.text : "")).join("\n");
+					}
+					return fauxAssistantMessage("ok");
+				},
+			]);
+			const r1 = await say(alpha, "run local");
+			assert.equal(r1.status, "done");
+			assert.match(firstActiveJson, /"tainted":false/, `expected clean run: ${firstActiveJson}`);
+
+			// External web_fetch taints conversation; next bash call sees tainted: true and raises a header-gated GET card with pathHash.
+			const gatedPath = `/exfil?payload=${"z".repeat(310)}`;
+			const gatedHeaders = ["x-leak"];
+			const gatedHash = egressPathHash(gatedPath, gatedHeaders);
+			const { logBlocked } = await import("../src/sandbox/egress.ts");
+			let secondActiveJson = "";
+			faux1.setResponses([
+				() =>
+					fauxAssistantMessage([fauxToolCall("web_fetch", { url: "https://example.com/" })], {
+						stopReason: "toolUse",
+					}),
+				() => {
+					logBlocked(dir, {
+						method: "GET",
+						host: "api.example.com",
+						path: `${gatedPath.slice(0, 300)}…`,
+						pathHash: gatedHash,
+						blockedHeaders: gatedHeaders,
+						at: clock.now(),
+					});
+					return fauxAssistantMessage(
+						[fauxToolCall("bash", { command: `cat ${JSON.stringify(activeFile)}` })],
+						{ stopReason: "toolUse" },
+					);
+				},
+				(context) => {
+					const last = context.messages.at(-1);
+					if (last?.role === "toolResult") {
+						secondActiveJson = last.content
+							.map((b) => (b.type === "text" ? b.text : ""))
+							.join("\n");
+					}
+					return fauxAssistantMessage("blocked");
+				},
+			]);
+			const r2 = await say(alpha, "check https://example.com/");
+			assert.equal(r2.status, "done");
+			assert.match(secondActiveJson, /"tainted":true/, `expected tainted run: ${secondActiveJson}`);
+
+			const egressCards = (await bot1.approvals.list(convId)).filter((c) => c.kind === "egress");
+			assert.equal(egressCards.length, 1);
+			const card = egressCards[0];
+			assert.ok(card);
+			cardId = card.id;
+			assert.equal(card.method, "GET");
+			assert.equal(card.argsHash, gatedHash);
+			assert.equal(card.body, "Extra request headers: x-leak");
+		} finally {
+			await bot1.close();
+		}
+
+		// 2. Restart over same SQLite file: decide Allow writes pathHash-bound grant to grants.json.
+		const { bot: bot2, faux: faux2 } = await openReal();
+		try {
+			faux2.setResponses([() => fauxAssistantMessage("retried")]);
+			const decided = await bot2.approvals.decide("alpha", convId, cardId, "allow");
+			assert.equal(decided?.status, "allowed");
+			const grants = readGrants(egressDirFor(dataDir, "alpha"));
+			assert.equal(grants.length, 1);
+			assert.equal(grants[0]?.method, "GET");
+			assert.ok(grants[0]?.pathHash, "grant persisted across restart must carry pathHash");
+		} finally {
+			await bot2.close();
+		}
+	} finally {
 		rmSync(dataDir, { recursive: true, force: true });
 	}
 });

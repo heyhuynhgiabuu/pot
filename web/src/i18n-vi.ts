@@ -441,6 +441,7 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Make a new bot: {name}?": "Tạo trợ lý mới: {name}?",
 	"Update app pack {name}?": "Cập nhật gói ứng dụng {name}?",
 	"Install app pack {name}?": "Cài đặt gói ứng dụng {name}?",
+	"Allow {bot} to run this web search?": "Cho phép {bot} chạy tìm kiếm web này?",
 	"Allow {bot} to act on {host}?": "Cho phép {bot} thao tác trên {host}?",
 	"Allow {bot} to upload a file to {host}?": "Cho phép {bot} tải tệp lên {host}?",
 	"Allow {bot} to open a page on {host}?": "Cho phép {bot} mở trang trên {host}?",
@@ -470,6 +471,8 @@ export const VI_MESSAGES: Record<string, string> = {
 		"{preview} Chưa cài đặt gì cho tới khi bạn trả lời.",
 	"{summary} This action has not run.": "{summary} Thao tác này chưa chạy.",
 	"This action has not run.": "Thao tác này chưa chạy.",
+	"It wants to send the search text below to {provider}. Nothing is searched until you answer.":
+		"Trợ lý muốn gửi nội dung tìm kiếm bên dưới tới {provider}. Chưa có gì được tìm cho tới khi bạn trả lời.",
 	"It wants to take the browser action below. Nothing runs until you answer.":
 		"Trợ lý muốn thực hiện thao tác trình duyệt bên dưới. Chưa có gì chạy cho tới khi bạn trả lời.",
 	"It wants to upload a file to the page below. Nothing is sent until you answer.":
@@ -509,6 +512,11 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Denied: the login for {site} was not used": "Đã từ chối: chưa dùng tài khoản cho {site}",
 	"Expired: the login was not used": "Đã hết hạn: chưa dùng tài khoản đăng nhập",
 	"Cancelled: the login was not used": "Đã huỷ: chưa dùng tài khoản đăng nhập",
+	"Allowed once: web search on {provider}": "Đã cho phép 1 lần: tìm kiếm web trên {provider}",
+	"Denied: web search on {provider} did not run":
+		"Đã từ chối: tìm kiếm web trên {provider} không chạy",
+	"Expired: the web search did not run": "Đã hết hạn: tìm kiếm web không chạy",
+	"Cancelled: the web search did not run": "Đã huỷ: tìm kiếm web không chạy",
 	"Allowed once: browser action on {host}": "Đã cho phép 1 lần: thao tác trình duyệt trên {host}",
 	"Allowed once: uploading to {host}": "Đã cho phép 1 lần: tải tệp lên {host}",
 	"Allowed once: opening {host} this time": "Đã cho phép 1 lần: mở {host} lần này",

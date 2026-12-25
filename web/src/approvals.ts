@@ -62,6 +62,8 @@ export function approvalTitle(
 			? tr("Update app pack {name}?", { name: approval.host })
 			: tr("Install app pack {name}?", { name: approval.host });
 	if (approval.kind === "web") {
+		if (approval.method === "SEARCH")
+			return tr("Allow {bot} to run this web search?", { bot: botName });
 		if (approval.method === "ACT")
 			return tr("Allow {bot} to act on {host}?", { bot: botName, host: approval.host });
 		if (approval.method === "UPLOAD")
@@ -153,6 +155,11 @@ export function approvalPlain(approval: ApprovalInfo): string {
 			? tr("{summary} This action has not run.", { summary: approval.appApproval.summary })
 			: tr("This action has not run.");
 	if (approval.kind === "web") {
+		if (approval.method === "SEARCH")
+			return tr(
+				"It wants to send the search text below to {provider}. Nothing is searched until you answer.",
+				{ provider: approval.host },
+			);
 		if (approval.method === "ACT")
 			return tr("It wants to take the browser action below. Nothing runs until you answer.");
 		if (approval.method === "UPLOAD")
@@ -269,35 +276,44 @@ export function approvalLine(approval: ApprovalInfo): string {
 		}
 	}
 	if (approval.kind === "web") {
+		const isSearch = approval.method === "SEARCH";
 		const isAct = approval.method === "ACT";
 		const isUpload = approval.method === "UPLOAD";
 		switch (approval.status) {
 			case "allowed":
 				if (approval.grantScope === "chat")
 					return tr("Allowed {host} in this chat", { host: approval.host });
-				return isAct
-					? tr("Allowed once: browser action on {host}", { host: approval.host })
-					: isUpload
-						? tr("Allowed once: uploading to {host}", { host: approval.host })
-						: tr("Allowed once: opening {host} this time", { host: approval.host });
+				return isSearch
+					? tr("Allowed once: web search on {provider}", { provider: approval.host })
+					: isAct
+						? tr("Allowed once: browser action on {host}", { host: approval.host })
+						: isUpload
+							? tr("Allowed once: uploading to {host}", { host: approval.host })
+							: tr("Allowed once: opening {host} this time", { host: approval.host });
 			case "denied":
-				return isAct
-					? tr("Denied: browser action on {host} did not run", { host: approval.host })
-					: isUpload
-						? tr("Denied: nothing was uploaded to {host}", { host: approval.host })
-						: tr("Denied: {host} was not opened", { host: approval.host });
+				return isSearch
+					? tr("Denied: web search on {provider} did not run", { provider: approval.host })
+					: isAct
+						? tr("Denied: browser action on {host} did not run", { host: approval.host })
+						: isUpload
+							? tr("Denied: nothing was uploaded to {host}", { host: approval.host })
+							: tr("Denied: {host} was not opened", { host: approval.host });
 			case "expired":
-				return isAct
-					? tr("Expired: the browser action did not run")
-					: isUpload
-						? tr("Expired: nothing was uploaded")
-						: tr("Expired: the page was not opened");
+				return isSearch
+					? tr("Expired: the web search did not run")
+					: isAct
+						? tr("Expired: the browser action did not run")
+						: isUpload
+							? tr("Expired: nothing was uploaded")
+							: tr("Expired: the page was not opened");
 			case "cancelled":
-				return isAct
-					? tr("Cancelled: the browser action did not run")
-					: isUpload
-						? tr("Cancelled: nothing was uploaded")
-						: tr("Cancelled: the page was not opened");
+				return isSearch
+					? tr("Cancelled: the web search did not run")
+					: isAct
+						? tr("Cancelled: the browser action did not run")
+						: isUpload
+							? tr("Cancelled: nothing was uploaded")
+							: tr("Cancelled: the page was not opened");
 			default:
 				return "";
 		}

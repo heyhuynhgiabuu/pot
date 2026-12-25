@@ -140,6 +140,12 @@ export function hostMatches(pattern: string, hostname: string): boolean {
 	return true;
 }
 
+/** Whether an allowlist pattern names one exact host (no wildcard `*`). */
+export function isExactHostPattern(pattern: string): boolean {
+	const wanted = pattern.trim();
+	return wanted !== "" && !wanted.includes("*");
+}
+
 /** Longest DNS name; longer guest-supplied names are refused before matching. */
 const MAX_HOSTNAME_LENGTH = 253;
 
@@ -248,6 +254,8 @@ export async function vmOptions({
 			? createEgressGate({
 					dir: egressDir,
 					allowed: (host) => allowHosts.some((raw) => hostMatches(raw, host)),
+					exactAllowed: (host) =>
+						allowHosts.some((raw) => isExactHostPattern(raw) && hostMatches(raw, host)),
 					now,
 				})
 			: undefined,
