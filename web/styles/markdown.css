@@ -20,8 +20,8 @@
 	font-weight: 600;
 }
 
-.md a strong,
-.turn-commentary .md strong {
+:where(.turn-commentary) .md strong,
+.md a strong {
 	color: inherit;
 }
 
@@ -101,6 +101,11 @@
 	border: 1px solid var(--code-border);
 	border-radius: 5px;
 	padding: 0.05em 0.38em;
+}
+
+:where(.turn-commentary) .md code,
+.md a code {
+	color: inherit;
 }
 
 .md blockquote {
@@ -317,8 +322,8 @@
 	text-align: right;
 }
 
-.commentary .md p,
-.turn-commentary .md p {
+:where(.turn-commentary) .md p,
+.commentary .md p {
 	margin: 0.2em 0;
 }
 

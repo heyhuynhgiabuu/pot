@@ -216,6 +216,10 @@ test("contrast: status colours and the link on the sheet and canvas, code colour
 		}
 		const codeChip = contrast(tokens["--ink"] as string, tokens["--code-bg"] as string);
 		assert.ok(codeChip >= 4.5, `${theme}: --ink on --code-bg is ${codeChip.toFixed(2)}:1`);
+		const codeLink = contrast(tokens["--link"] as string, tokens["--code-bg"] as string);
+		assert.ok(codeLink >= 4.5, `${theme}: --link on --code-bg is ${codeLink.toFixed(2)}:1`);
+		const codeMuted = contrast(tokens["--ink-2"] as string, tokens["--code-bg"] as string);
+		assert.ok(codeMuted >= 4.5, `${theme}: --ink-2 on --code-bg is ${codeMuted.toFixed(2)}:1`);
 	}
 	assert.ok(
 		contrast(dark["--ink"] as string, dark["--sheet"] as string) >
@@ -3424,10 +3428,24 @@ test("markdown rich formatting css: bounded answer flex item, table card scroll,
 		/\.md blockquote \{[^}]*border-left: 3px solid var\(--ink-3\);[^}]*background: var\(--sunken\);/,
 	);
 	assert.match(css, /\.md strong \{[^}]*color: var\(--ink\);[^}]*font-weight: 600;/);
-	assert.match(css, /\.md a strong,\s*\.turn-commentary \.md strong \{[^}]*color: inherit;/);
+	assert.match(
+		css,
+		/:where\(\.turn-commentary\) \.md strong,\s*\.md a strong \{[^}]*color: inherit;/,
+	);
 	assert.match(
 		css,
 		/\.md code \{[^}]*background: var\(--code-bg\);[^}]*border: 1px solid var\(--code-border\);/,
+	);
+	assert.match(css, /:where\(\.turn-commentary\) \.md code,\s*\.md a code \{[^}]*color: inherit;/);
+	const codeIdx = css.indexOf(".md code {");
+	const codeInheritIdx = css.indexOf(":where(.turn-commentary) .md code");
+	assert.ok(
+		codeIdx >= 0 && codeInheritIdx > codeIdx,
+		"commentary/link code inherits after .md code",
+	);
+	assert.match(
+		css,
+		/:where\(\.turn-commentary\) \.md p,\s*\.commentary \.md p \{[^}]*margin: 0\.2em 0;/,
 	);
 	assert.match(css, /\.md \.code-block code \{[^}]*border: 0;/);
 	assert.match(css, /\.md li::marker \{[^}]*color: var\(--ink-3\);/);

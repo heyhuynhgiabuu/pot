@@ -66,7 +66,8 @@ test("the build bundles every imported file into one stylesheet, in import order
 });
 
 test("every var(--token) referenced in core chat, markdown, and settings stylesheets is defined", () => {
-	const tokensCss = readFileSync(path.join(web, "styles/tokens.css"), "utf8");
+	const stripComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "");
+	const tokensCss = stripComments(readFileSync(path.join(web, "styles/tokens.css"), "utf8"));
 	const tokenDefs = [...tokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1] as string);
 	const missing: string[] = [];
 	for (const file of [
@@ -77,7 +78,7 @@ test("every var(--token) referenced in core chat, markdown, and settings stylesh
 		"group-chat.css",
 		"modal.css",
 	]) {
-		const source = readFileSync(path.join(web, "styles", file), "utf8");
+		const source = stripComments(readFileSync(path.join(web, "styles", file), "utf8"));
 		const defined = new Set([
 			...tokenDefs,
 			...[...source.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1] as string),
