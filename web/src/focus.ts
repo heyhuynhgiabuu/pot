@@ -4,7 +4,7 @@
 
 /** Everything the focus may land on inside a dialog (a `tabindex="-1"` heading takes the focus but is not a stop). */
 export const FOCUSABLE =
-	'button:not(:disabled):not([tabindex="-1"]), a[href], input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
+	'button:not(:disabled):not([tabindex="-1"]), a[href], input:not(:disabled), textarea:not(:disabled), select:not(:disabled), video[controls], audio[controls], [tabindex]:not([tabindex="-1"])';
 
 /**
  * Where Tab (`shift` for Shift+Tab) goes among `count` focusable items when the focus is on index `active`: from the last

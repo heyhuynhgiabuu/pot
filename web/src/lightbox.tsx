@@ -100,7 +100,7 @@ export function LightboxDialog({ state }: { state: LightboxState }) {
 			stepLightbox(event.key === "ArrowLeft" ? -1 : 1);
 			return;
 		}
-		if (!isVideo && !markup) {
+		if (!isVideo && !markup && !event.metaKey && !event.ctrlKey && !event.altKey) {
 			if (event.key === "+" || event.key === "=") {
 				event.preventDefault();
 				setZoomIndex((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1));
@@ -117,16 +117,29 @@ export function LightboxDialog({ state }: { state: LightboxState }) {
 				return;
 			}
 		}
+		if (event.target instanceof HTMLVideoElement) return;
 		trapTab(event, dialog.current);
 	};
 
-	// A click on the scrim (the overlay itself, or empty space inside a zoomed stage) closes it.
-	const onScrim = (event: { target: EventTarget; currentTarget: EventTarget }): void => {
+	// A click on the scrim (the overlay itself, or empty space inside a zoomed stage — ignoring scrollbar clicks) closes it.
+	const onScrim = (event: {
+		target: EventTarget;
+		currentTarget: EventTarget;
+		clientX: number;
+		clientY: number;
+	}): void => {
 		if (event.target === event.currentTarget) closeLightbox();
 		else if (
 			event.target instanceof HTMLElement &&
 			event.target.classList.contains("lightbox-stage")
 		) {
+			const rect = event.target.getBoundingClientRect();
+			if (
+				event.clientX - rect.left > event.target.clientWidth ||
+				event.clientY - rect.top > event.target.clientHeight
+			) {
+				return;
+			}
 			closeLightbox();
 		}
 	};
@@ -153,8 +166,10 @@ export function LightboxDialog({ state }: { state: LightboxState }) {
 									type="button"
 									className="ghost icon-btn lightbox-zoom-btn"
 									aria-label={tr("Zoom out")}
-									disabled={zoomIndex <= 0}
-									onClick={() => setZoomIndex((i) => Math.max(0, i - 1))}
+									aria-disabled={zoomIndex <= 0 ? "true" : undefined}
+									onClick={() => {
+										if (zoomIndex > 0) setZoomIndex((i) => Math.max(0, i - 1));
+									}}
 								>
 									<Icon name="minus" size={14} />
 								</button>
@@ -170,8 +185,12 @@ export function LightboxDialog({ state }: { state: LightboxState }) {
 									type="button"
 									className="ghost icon-btn lightbox-zoom-btn"
 									aria-label={tr("Zoom in")}
-									disabled={zoomIndex >= ZOOM_LEVELS.length - 1}
-									onClick={() => setZoomIndex((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1))}
+									aria-disabled={zoomIndex >= ZOOM_LEVELS.length - 1 ? "true" : undefined}
+									onClick={() => {
+										if (zoomIndex < ZOOM_LEVELS.length - 1) {
+											setZoomIndex((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1));
+										}
+									}}
 								>
 									<Icon name="plus" size={14} />
 								</button>
