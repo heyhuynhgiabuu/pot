@@ -38,6 +38,7 @@ export const APPROVAL_LOG_MAX = 200;
  */
 export type ApprovalDto = {
 	rule?: Approval["rule"];
+	reason?: Approval["reason"];
 	id: string;
 	bot: string;
 	conversation: number;
@@ -89,6 +90,7 @@ export function approvalDto(
 		...presentation,
 		...(approval.kind === "tool" && approval.callId ? { toolCallId: approval.callId } : {}),
 		...(approval.rule ? { rule: approval.rule } : {}),
+		...(approval.reason ? { reason: approval.reason } : {}),
 		...(approval.kind === "skill" || approval.kind === "app" || approval.kind === "memory"
 			? { body: approval.body ?? "" }
 			: approval.kind === "egress" && approval.body

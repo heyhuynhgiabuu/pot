@@ -308,6 +308,7 @@ function approvalRetryDraft(
 /** One connector tool call a bot wants to make, as `raiseTool` records it (connectors.ts, decision D3). */
 export type ToolApprovalRequest = {
 	rule?: Approval["rule"];
+	reason?: Approval["reason"];
 	bot: BotRecord;
 	conversationId: ConversationId;
 	/** The tool task that made the call (a rerun of it raises no second card). */
@@ -428,6 +429,8 @@ export type WebApprovalRequest = {
 	method?: "GET" | "OPEN" | "ACT" | "UPLOAD" | "SEARCH";
 	/** Optional deterministic grant key hashed into `argsHash` (defaults to `url`). */
 	grantKey?: string;
+	/** Optional built-in safety guard reason shown on the card. */
+	reason?: Approval["reason"];
 };
 
 /** A bot's first use of one Vault login (vault-login.ts): the card names the site, never the username or password. */
@@ -1259,6 +1262,7 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			method: string;
 			pathPreview: string;
 			argsHash: string;
+			reason?: Approval["reason"];
 		},
 	): Promise<{ kind: "raised"; approval: Readonly<Approval> }> {
 		const origin = await originOf(request.conversationId, request.bot);
@@ -1348,6 +1352,7 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			method,
 			pathPreview: request.url,
 			argsHash: hash,
+			...(request.reason ? { reason: request.reason } : {}),
 		});
 	}
 
@@ -1440,6 +1445,7 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 				pathPreview: request.argsText,
 				argsHash: request.argsHash,
 				...(request.rule ? { rule: request.rule } : {}),
+				...(request.reason ? { reason: request.reason } : {}),
 				...(request.parkedSignal ? { parkedSignals: [request.parkedSignal] } : {}),
 				expiresAt:
 					cardOrigin === "chat" &&

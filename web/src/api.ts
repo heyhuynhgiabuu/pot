@@ -609,6 +609,15 @@ export type UsageState = {
  */
 export type ApprovalInfo = {
 	rule?: { kind: "matched"; text: string } | { kind: "failed" };
+	reason?: {
+		kind:
+			| "secret"
+			| "outbound-pii"
+			| "outbound-money"
+			| "browser-sensitive-input"
+			| "browser-mutating";
+		detail: string;
+	};
 	id: string;
 	bot: string;
 	conversation: number;

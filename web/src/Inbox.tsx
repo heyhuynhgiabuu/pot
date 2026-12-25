@@ -19,6 +19,7 @@ import {
 	itemKey,
 	itemMeta,
 	itemPlain,
+	itemReason,
 	itemRule,
 	itemTitle,
 	itemUrl,
@@ -179,6 +180,7 @@ export function Inbox(props: {
 						const problem = props.problems[key];
 						const url = itemUrl(item);
 						const rule = itemRule(item);
+						const reason = itemReason(item);
 						const title = itemTitle(item, name);
 						return (
 							<li className="inbox-item" key={key}>
@@ -203,6 +205,7 @@ export function Inbox(props: {
 										<span className="inbox-plain">{itemPlain(item)}</span>
 										{url !== undefined ? <span className="inbox-url">{url}</span> : null}
 										{rule !== undefined ? <span className="inbox-rule">{rule}</span> : null}
+										{reason !== undefined ? <span className="inbox-rule">{reason}</span> : null}
 										<span className="inbox-meta">{itemMeta(item, now)}</span>
 									</span>
 								</button>

@@ -111,6 +111,7 @@ import { buildScriptAppExtension, createAppWorkerPool } from "./app-script.ts";
 import { checkDenialBreaker, denialBreakerBlockText } from "./approval-breaker.ts";
 import { type Approval, ApprovalDecisionSignal, listApprovals } from "./approval-store.ts";
 import type { Approvals } from "./approvals.ts";
+import { scrubAuthJson, scrubAuthText } from "./auth-content-scrub.ts";
 import {
 	type BotRecord,
 	botBySlug,
@@ -662,6 +663,7 @@ function mcpTool(
 			const result = await callRedacted(connection, tool.name, (args ?? {}) as JsonObject, redact);
 			// Redacted again at the LAST step, so whatever `toLlmContent` synthesises (a placeholder naming a resource's
 			// URI, the JSON of `structuredContent`) is covered too (review MAJOR 1), then wrapped as untrusted app data.
+			// Auth scrubbing already ran per-field in `callRedacted` (`scrubCallToolResult`) so JSON `structuredContent` is never corrupted.
 			const content = redactLlmContent(toLlmContent(result), redact);
 			const isError = result.isError === true;
 			return {
@@ -741,9 +743,50 @@ async function callRedacted(
 	try {
 		result = await connection.client.callTool(tool, args);
 	} catch (error) {
-		throw new Error(redact(errorText(error)));
+		throw new Error(scrubAuthText(redact(errorText(error))));
 	}
-	return redactResult(result, redact);
+	return scrubCallToolResult(redactResult(result, redact));
+}
+
+function scrubCallToolResult(result: CallToolResult): CallToolResult {
+	const block = (value: ContentBlock): ContentBlock => {
+		switch (value.type) {
+			case "text":
+				return { ...value, text: scrubAuthText(value.text) };
+			case "resource_link":
+				return {
+					...value,
+					name: scrubAuthText(value.name),
+					uri: scrubAuthText(value.uri),
+					...(value.title === undefined ? {} : { title: scrubAuthText(value.title) }),
+					...(value.description === undefined
+						? {}
+						: { description: scrubAuthText(value.description) }),
+				};
+			case "resource": {
+				const resource = value.resource;
+				if ("text" in resource)
+					return {
+						...value,
+						resource: {
+							...resource,
+							text: scrubAuthText(resource.text),
+							uri: scrubAuthText(resource.uri),
+						},
+					};
+				return { ...value, resource: { ...resource, uri: scrubAuthText(resource.uri) } };
+			}
+			default:
+				return value;
+		}
+	};
+	return {
+		...result,
+		content: result.content.map(block),
+		...(result.structuredContent === undefined
+			? {}
+			: { structuredContent: scrubAuthJson(result.structuredContent).value }),
+	};
 }
 
 /**
@@ -1739,16 +1782,17 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			if (breaker.tripped) {
 				return blocking(denialBreakerBlockText(breaker.label, breaker.count));
 			}
+			// "off" never resolves to a tool (the conversation filters it out), so it cannot reach here; if it ever did, it must
+			// not fall through as a write or skip via baselineRun.
+			if (target.mode === "off") return blocking(connectorUnknownText(call.name));
 			const permissions = await readPermissions(api);
 			const skippable = target.mode === "read" || target.mode === "allow";
 			const baselineRun = skippable && permissions.mode !== "ask";
 			const relevant =
 				skippable &&
 				(permissions.askRules.length > 0 || (!baselineRun && permissions.allowRules.length > 0));
-			if (baselineRun && !relevant) return undefined;
-			// "off" never resolves to a tool (the conversation filters it out), so it cannot reach here; if it ever did, it must
-			// not fall through as a write.
-			if (target.mode === "off") return blocking(connectorUnknownText(call.name));
+			const rawSecretKind = argsLookLikeSecret(call.arguments);
+			if (baselineRun && !relevant && rawSecretKind === undefined) return undefined;
 			// Both the hash and the text walk the arguments: a structure nested too deeply to walk is refused, because a card
 			// the user cannot read is not an approval (fail closed, review MINOR 3).
 			const shown = describeArguments(call.arguments);
@@ -1766,7 +1810,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			// Always redact secret-looking arguments before persisting any approval card or auto-allow record
 			// (for every mode, not only `review`). `hash` stays on the raw arguments so `takeConnectorGrant` matches on retry.
 			let cardArgsText = argsText;
-			const secretKind = argsLookLikeSecret(call.arguments) ?? looksLikeSecret(argsText);
+			const secretKind = rawSecretKind ?? looksLikeSecret(argsText);
 			if (secretKind !== undefined) {
 				try {
 					const redacted = redactSecretArgs(call.arguments);
@@ -1779,6 +1823,8 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 					cardArgsText = `[redacted: arguments look like ${secretKind}]`;
 				}
 			}
+			const reason: Approval["reason"] =
+				secretKind !== undefined ? { kind: "secret", detail: secretKind } : undefined;
 			let rule: Approval["rule"];
 			if (target.mode === "review") {
 				let argsJson: string | undefined;
@@ -1841,7 +1887,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				});
 				if (decision.kind === "allow") return undefined;
 				if (decision.rule) rule = decision.rule;
-			} else if (relevant) {
+			} else if (relevant && secretKind === undefined) {
 				const verdict = options.judge
 					? await options.judge(api, {
 							tool: target.tool,
@@ -1868,6 +1914,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				argsHash: hash,
 				parkedSignal: { taskId: Number(api.taskId), key: sigKey },
 				...(rule ? { rule } : {}),
+				...(reason ? { reason } : {}),
 			});
 			if (outcome.kind === "capped")
 				return blocking(
@@ -2260,6 +2307,9 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				throw new Error(
 					`poll triggers can only call a read tool, but "${server}.${tool}" is set to "${target.mode}"`,
 				);
+			}
+			if (argsLookLikeSecret(args) !== undefined) {
+				throw new ConnectorPollApprovalError("the request looks like it includes a secret");
 			}
 			if (permissions.askRules.length > 0) {
 				const verdict = options.judge

@@ -10,6 +10,7 @@ import {
 	approvalCardId,
 	approvalLine,
 	approvalPlain,
+	approvalReasonLine,
 	approvalRuleLine,
 	approvalSkillBody,
 	approvalTitle,
@@ -77,6 +78,7 @@ export function ApprovalCard(props: {
 
 	const expiry = expiryText(shown, props.now ?? Date.now());
 	const ruleLine = approvalRuleLine(shown);
+	const reasonLine = approvalReasonLine(shown);
 	// The full text of a `kind: "skill"` card, ON the card (plain text in a scrollable block): the owner approves what they read.
 	const skillBody = approvalSkillBody(shown);
 	const botProposal = approvalBotProposal(shown);
@@ -96,6 +98,7 @@ export function ApprovalCard(props: {
 								{approvalTitle(botName, shown)}
 							</p>
 							{ruleLine !== undefined ? <p className="quiet">{ruleLine}</p> : null}
+							{reasonLine !== undefined ? <p className="quiet">{reasonLine}</p> : null}
 							{shown.jobTitle !== undefined ? (
 								<p className="quiet">
 									{tr("From the background job “{title}”.", { title: shown.jobTitle })}
@@ -184,6 +187,7 @@ export function ApprovalAskBody(props: {
 }) {
 	const { approval, botName, expiry, titleId, titleRef } = props;
 	const ruleLine = approvalRuleLine(approval);
+	const reasonLine = approvalReasonLine(approval);
 	const skillBody = approvalSkillBody(approval);
 	const botProposal = approvalBotProposal(approval);
 	const Title = titleRef === undefined ? "p" : "h2";
@@ -204,6 +208,7 @@ export function ApprovalAskBody(props: {
 				{approvalTitle(botName, approval)}
 			</Title>
 			{ruleLine !== undefined ? <p className="quiet">{ruleLine}</p> : null}
+			{reasonLine !== undefined ? <p className="quiet">{reasonLine}</p> : null}
 			{approval.jobTitle !== undefined ? (
 				<p className="quiet">
 					{tr("From the background job “{title}”.", { title: approval.jobTitle })}

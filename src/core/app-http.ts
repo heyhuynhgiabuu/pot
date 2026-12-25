@@ -28,6 +28,7 @@ import type {
 	HttpDeclarativeToolSpec,
 } from "../shared/app-pack-types.ts";
 import type { AppPackStore, LoadedAppPack } from "./app-packs.ts";
+import { scrubAuthHeaders, scrubAuthJson, scrubAuthText } from "./auth-content-scrub.ts";
 import { needsCredentialText, redactWithAll } from "./connector-auth.ts";
 import type { ConnectorSecret } from "./connector-vault.ts";
 import {
@@ -459,7 +460,9 @@ export async function executeAppHttpRequest(
 			);
 		}
 	} catch (error) {
-		const msg = await redactAll(error instanceof Error ? error.message : String(error));
+		const msg = scrubAuthText(
+			await redactAll(error instanceof Error ? error.message : String(error)),
+		);
 		if (error instanceof SsrfError) throw new AppHttpError(msg, "ssrf");
 		throw new AppHttpError(msg, "http");
 	} finally {
@@ -476,14 +479,15 @@ export async function executeAppHttpRequest(
 		);
 	}
 
-	// 9. Read capped body and redact
+	// 9. Read capped body, redact vault secrets, then scrub auth headers / OTPs / auth links safely
 	const maxBytes = Math.min(options.maxBytes ?? APP_HTTP_MAX_BODY_BYTES, APP_HTTP_MAX_BODY_BYTES);
 	const raw = await readBodyCapped(response, maxBytes);
 	const text = await redactAll(raw.text);
-	const respHeaders: Record<string, string> = {};
+	const rawRespHeaders: Record<string, string> = {};
 	for (const [k, v] of response.headers.entries()) {
-		respHeaders[k.toLowerCase()] = await redactAll(v);
+		rawRespHeaders[k.toLowerCase()] = await redactAll(v);
 	}
+	const respHeaders = scrubAuthHeaders(rawRespHeaders);
 
 	let json: unknown;
 	const ct = respHeaders["content-type"] ?? "";
@@ -496,10 +500,19 @@ export async function executeAppHttpRequest(
 		}
 	}
 
+	let finalText: string;
+	if (json !== undefined) {
+		const scrubbed = scrubAuthJson(json);
+		json = scrubbed.value;
+		finalText = scrubbed.changed ? (JSON.stringify(scrubbed.value) ?? text) : text;
+	} else {
+		finalText = scrubAuthText(text);
+	}
+
 	return {
 		status: response.status,
 		headers: respHeaders,
-		text,
+		text: finalText,
 		...(json !== undefined ? { json } : {}),
 		truncated: raw.truncated,
 	};
@@ -618,7 +631,9 @@ export function buildDeclarativeAppExtension(
 							bodyText = JSON.stringify(picked, null, 2) ?? "null";
 						}
 						const secrets = await options.getRedactionSecrets();
-						const redacted = redactWithAll(bodyText, secrets);
+						const vaultRedacted = redactWithAll(bodyText, secrets);
+						// When `res.json !== undefined`, `executeAppHttpRequest` already scrubbed it via JSON-safe `scrubAuthJson`.
+						const redacted = res.json === undefined ? scrubAuthText(vaultRedacted) : vaultRedacted;
 						const wrapped = formatUntrustedAppData(
 							{ app: pack.id, tool: tool.name, status: res.status },
 							redacted,
@@ -631,7 +646,9 @@ export function buildDeclarativeAppExtension(
 						const secrets = await options.getRedactionSecrets();
 						const rawMsg = error instanceof Error ? error.message : String(error);
 						return {
-							output: [{ type: "text" as const, text: redactWithAll(rawMsg, secrets) }],
+							output: [
+								{ type: "text" as const, text: scrubAuthText(redactWithAll(rawMsg, secrets)) },
+							],
 							isError: true,
 						};
 					}
