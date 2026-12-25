@@ -32,7 +32,12 @@ export function computeWebSocketAccept(key: string): string {
 }
 
 /** Reject an HTTP upgrade request cleanly before switching protocols, then destroy the socket. */
-export function rejectWebSocketUpgrade(socket: Duplex, status: number, message: string): void {
+export function rejectWebSocketUpgrade(
+	socket: Duplex,
+	status: number,
+	message: string,
+	headers?: Record<string, string>,
+): void {
 	if (socket.destroyed) return;
 	const reason =
 		status === 400
@@ -45,14 +50,25 @@ export function rejectWebSocketUpgrade(socket: Duplex, status: number, message: 
 						? "Not Found"
 						: status === 409
 							? "Conflict"
-							: status === 503
-								? "Service Unavailable"
-								: "Error";
+							: status === 429
+								? "Too Many Requests"
+								: status === 503
+									? "Service Unavailable"
+									: "Error";
 	const body = JSON.stringify({ error: message });
+	let extraHeaders = "";
+	if (headers) {
+		for (const [key, value] of Object.entries(headers)) {
+			if (/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) && !/[\r\n]/.test(value)) {
+				extraHeaders += `${key}: ${value}\r\n`;
+			}
+		}
+	}
 	const response =
 		`HTTP/1.1 ${status} ${reason}\r\n` +
 		"Content-Type: application/json; charset=utf-8\r\n" +
 		`Content-Length: ${Buffer.byteLength(body)}\r\n` +
+		extraHeaders +
 		"Connection: close\r\n\r\n" +
 		body;
 	socket.end(response, () => {
