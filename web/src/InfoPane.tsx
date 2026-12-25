@@ -68,7 +68,7 @@ import {
 	saveLibraryFilter,
 	splitPath,
 } from "./library.ts";
-import { openFileOrLightbox } from "./lightbox-state.ts";
+import { lightboxPreviewable, openFileOrLightbox } from "./lightbox-state.ts";
 import { Modal } from "./Modal.tsx";
 import type { Loaded } from "./Panels.tsx";
 import { StackedAvatar } from "./RoomStack.tsx";
@@ -362,12 +362,12 @@ export function LibraryPanel(props: {
 	const { slug, state } = props;
 	const now = props.now ?? Date.now();
 	const files = state.list?.files ?? [];
-	// A row's click: a previewable image opens the app's lightbox (slice 9); `.md`/`.csv`/`.tsv` open the lazy document
-	// viewer (Phase A+ Slice 4); every other file keeps the new tab it always had.
+	// A row's click: previewable images and videos open the unified lightbox; audio opens LibraryMediaModal;
+	// `.md`/`.csv`/`.tsv` open the lazy document viewer; `.html`/`.htm` open the widget modal; the rest open a new tab.
 	const open =
 		props.onOpen ??
 		((path: string) => {
-			if (filePreviewable(path)) props.onDismissOverlay?.();
+			if (lightboxPreviewable(path)) props.onDismissOverlay?.();
 			openFileOrLightbox(
 				slug,
 				path,

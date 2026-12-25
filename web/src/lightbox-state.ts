@@ -3,7 +3,12 @@
 // inside its own column (Chat.tsx), so nothing has to thread a callback through the pane or the transcript. No React, no
 // DOM: the overlay subscribes (lightbox.tsx) and a node test drives open / step / close directly.
 import { displayName } from "./attachments.ts";
-import { filePreviewable, splitPath } from "./library.ts";
+import { filePreviewable, mediaKind, splitPath } from "./library.ts";
+
+/** Whether `path` opens inside the unified Media Lightbox (previewable raster images and browser-playable videos; audio stays in its own player). */
+export function lightboxPreviewable(path: string): boolean {
+	return filePreviewable(path) || mediaKind(path) === "video";
+}
 
 /** The filename to show for a file of the strip (the save stamp stripped, as everywhere in the UI). */
 export function lightboxFileName(path: string): string {
@@ -35,25 +40,25 @@ export function lightboxPlaceholder(
  */
 export type LightboxState = { slug: string; files: readonly string[]; index: number };
 
-/** The images of `paths` a lightbox may show: svg and anything else the server serves as an attachment stays out, and a path given twice is one thumbnail. */
+/** The images and videos of `paths` a lightbox may show: svg, audio, and anything else stay out, and a path given twice is one thumbnail. */
 export function previewablePaths(paths: readonly string[]): string[] {
-	return [...new Set(paths)].filter((path) => filePreviewable(path));
+	return [...new Set(paths)].filter((path) => lightboxPreviewable(path));
 }
 
 /**
- * The lightbox a click on `path` opens, or undefined when `path` is no previewable image (nothing opens: the file goes to a
- * new tab as before). `files` is the set the filmstrip steps through — only its previewable images are kept; a caller that
- * handed over no set (or one without `path`) still shows its own image, alone.
+ * The lightbox a click on `path` opens, or undefined when `path` is no previewable image or video (nothing opens: the
+ * file goes to its own viewer or a new tab). `files` is the set the filmstrip steps through — only its previewable
+ * images and videos are kept; a caller that handed over no set (or one without `path`) still shows its own item, alone.
  */
 export function lightboxFor(
 	slug: string,
 	path: string,
 	files: readonly string[] = [],
 ): LightboxState | undefined {
-	if (!filePreviewable(path)) return undefined;
-	const images = previewablePaths(files);
-	if (!images.includes(path)) images.unshift(path);
-	return { slug, files: images, index: images.indexOf(path) };
+	if (!lightboxPreviewable(path)) return undefined;
+	const items = previewablePaths(files);
+	if (!items.includes(path)) items.unshift(path);
+	return { slug, files: items, index: items.indexOf(path) };
 }
 
 /**
@@ -75,15 +80,14 @@ export function attachmentForLightbox(state: LightboxState | undefined): string 
 	return state.files[state.index] ?? state.files[0];
 }
 
-/** What a click on a file does (a Library row): a previewable image opens the lightbox over `files`; anything else goes to
- * `openInTab` — the file route in a new tab, exactly as before. */
+/** What a click on a file does (a Library row): a previewable image or video opens the lightbox over `files`; anything else goes to `openInTab`. */
 export function openFileOrLightbox(
 	slug: string,
 	path: string,
 	files: readonly string[],
 	openInTab: (path: string) => void,
 ): void {
-	if (filePreviewable(path)) openLightbox(slug, path, files);
+	if (lightboxPreviewable(path)) openLightbox(slug, path, files);
 	else openInTab(path);
 }
 

@@ -31,6 +31,8 @@ export type IconName =
 	| "spinner"
 	| "alert"
 	| "plus"
+	| "minus"
+	| "expand"
 	| "x"
 	| "send"
 	| "stop"
@@ -141,6 +143,8 @@ const PATHS: Record<IconName, string> = {
 	"live-voice": "M3 6.5v3 M6.25 4v8 M9.75 2.5v11 M13 5.5v5",
 	keyboard:
 		"M2 4h12a1 1 0 011 1v6a1 1 0 01-1 1H2a1 1 0 01-1-1V5a1 1 0 011-1z M4 7h.01 M6.5 7h.01 M9 7h.01 M11.5 7h.01 M5 9.5h6",
+	minus: "M3.5 8h9",
+	expand: "M2.5 6V2.5H6 M10 2.5h3.5V6 M13.5 10v3.5H10 M6 13.5H2.5V10",
 };
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: 12 | 14 | 16 | 20 }) {
