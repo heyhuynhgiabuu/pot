@@ -143,6 +143,9 @@ export const SAFE_EGRESS_READ_HEADERS = new Set([
 	"te",
 ]);
 
+const ETAG_READ_HEADERS = new Set(["if-match", "if-none-match", "if-range"]);
+const STANDARD_HASH_HEX_LENGTHS = new Set([32, 40, 64]);
+
 const EGRESS_KEY_SHAPES: readonly RegExp[] = [
 	/\bsk-[A-Za-z0-9_-]{16,}/u,
 	/\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}/u,
@@ -163,11 +166,17 @@ function shannonEntropy(token: string): number {
 	return bits;
 }
 
-function hasSensitiveEgressToken(text: string): boolean {
+function hasSensitiveEgressToken(text: string, allowHashHex: boolean): boolean {
 	if (EGRESS_KEY_SHAPES.some((shape) => shape.test(text))) return true;
 	for (const match of text.matchAll(/[A-Za-z0-9_+=]{32,}/gu)) {
 		const token = match[0];
-		if (token.length <= 64 && /^[0-9a-f]+$/iu.test(token)) continue;
+		if (
+			allowHashHex &&
+			STANDARD_HASH_HEX_LENGTHS.has(token.length) &&
+			/^[0-9a-f]+$/iu.test(token)
+		) {
+			continue;
+		}
 		if (/[A-Za-z]/u.test(token) && /\d/u.test(token) && shannonEntropy(token) >= 3.5) return true;
 	}
 	return false;
@@ -203,7 +212,7 @@ export function inspectReadRequest(
 		if (
 			!SAFE_EGRESS_READ_HEADERS.has(name) ||
 			value.length > MAX_SAFE_HEADER_VALUE_CHARS ||
-			hasSensitiveEgressToken(value)
+			hasSensitiveEgressToken(value, ETAG_READ_HEADERS.has(name))
 		) {
 			disallowed.add(name);
 		}
@@ -225,7 +234,9 @@ export function inspectReadRequest(
 		} catch {
 			// keep raw segment
 		}
-		if (hasSensitiveEgressToken(decoded)) return { allow: false, reason: "sensitive-path" };
+		if (hasSensitiveEgressToken(decoded, !options.tainted)) {
+			return { allow: false, reason: "sensitive-path" };
+		}
 	}
 	return { allow: true };
 }

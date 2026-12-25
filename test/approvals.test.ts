@@ -46,6 +46,7 @@ import {
 	createEgressGate,
 	egressDirFor,
 	egressPathHash,
+	inspectReadRequest,
 	readBlocked,
 	readGrants,
 	removeGrantsOf,
@@ -1336,6 +1337,49 @@ test("egress GET/HEAD hardening: wildcard, query, headers, wheel path vs sensiti
 			}),
 		)?.status,
 		403,
+	);
+	// Hex-encoded secrets: blocked in non-ETag headers (e.g. User-Agent), non-hash widths (48 hex), and tainted paths;
+	// standard 64-hex ETag in If-None-Match and untainted 64-hex package hash paths remain allowed.
+	const hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+	const hex40 = "0123456789abcdef0123456789abcdef01234567";
+	const hex48 = "0123456789abcdef0123456789abcdef0123456789abcdef";
+	assert.deepEqual(
+		inspectReadRequest(
+			new Request(`https://${exactHost}/ok`, { method: "GET", headers: { "User-Agent": hex64 } }),
+			{ exactHost: true, tainted: false },
+		),
+		{ allow: false, reason: "headers", blockedHeaders: ["user-agent"] },
+	);
+	assert.deepEqual(
+		inspectReadRequest(
+			new Request(`https://${exactHost}/ok`, {
+				method: "GET",
+				headers: { "If-None-Match": `"${hex64}"` },
+			}),
+			{ exactHost: true, tainted: false },
+		),
+		{ allow: true },
+	);
+	assert.deepEqual(
+		inspectReadRequest(new Request(`https://${exactHost}/a/${hex64}`, { method: "GET" }), {
+			exactHost: true,
+			tainted: false,
+		}),
+		{ allow: true },
+	);
+	assert.deepEqual(
+		inspectReadRequest(new Request(`https://${exactHost}/a/${hex48}`, { method: "GET" }), {
+			exactHost: true,
+			tainted: false,
+		}),
+		{ allow: false, reason: "sensitive-path" },
+	);
+	assert.deepEqual(
+		inspectReadRequest(new Request(`https://${exactHost}/a/${hex40}`, { method: "GET" }), {
+			exactHost: true,
+			tainted: true,
+		}),
+		{ allow: false, reason: "sensitive-path" },
 	);
 
 	// Disallowed header & long User-Agent: 403 names header only (never value), grant binds header names.
