@@ -126,6 +126,9 @@ export const MAX_TAINTED_EGRESS_GET_PATH = 64;
 /** Maximum length for an auto-allowed read header value before gating. */
 export const MAX_SAFE_HEADER_VALUE_CHARS = 200;
 
+/** Longest untainted User-Agent value allowed automatically (`pip` JSON UAs are ~300–400 chars). */
+export const MAX_UNTAINTED_USER_AGENT_CHARS = 512;
+
 /** Lowercase header names allowed on auto-allowed bash GET/HEAD requests when values are bounded and non-secret. */
 export const SAFE_EGRESS_READ_HEADERS = new Set([
 	"host",
@@ -209,9 +212,13 @@ export function inspectReadRequest(
 	const disallowed = new Set<string>();
 	request.headers.forEach((value, rawName) => {
 		const name = rawName.toLowerCase();
+		const maxHeaderChars =
+			!options.tainted && name === "user-agent"
+				? MAX_UNTAINTED_USER_AGENT_CHARS
+				: MAX_SAFE_HEADER_VALUE_CHARS;
 		if (
 			!SAFE_EGRESS_READ_HEADERS.has(name) ||
-			value.length > MAX_SAFE_HEADER_VALUE_CHARS ||
+			value.length > maxHeaderChars ||
 			hasSensitiveEgressToken(value, ETAG_READ_HEADERS.has(name) && !options.tainted)
 		) {
 			disallowed.add(name);

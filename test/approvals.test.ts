@@ -1403,11 +1403,46 @@ test("egress GET/HEAD hardening: wildcard, query, headers, wheel path vs sensiti
 		{ allow: false, reason: "sensitive-path" },
 	);
 
+	// Realistic 303-char Alpine pip JSON User-Agent auto-allows when untainted, blocks when tainted;
+	// non-User-Agent safe headers remain capped at 200 chars even when untainted.
+	const pipUa =
+		'pip/25.0.1 {"ci":null,"cpu":"aarch64","distro":{"name":"Alpine Linux","version":"3.23.7"},"implementation":{"name":"CPython","version":"3.12.16"},"installer":{"name":"pip","version":"25.0.1"},"openssl_version":"OpenSSL 3.5.10 1 Dec 2026","python":"3.12.16","system":{"name":"Linux","release":"6.12.68"}}';
+	assert.deepEqual(
+		inspectReadRequest(
+			new Request(`https://${exactHost}/simple/requests/`, {
+				method: "GET",
+				headers: { "User-Agent": pipUa },
+			}),
+			{ exactHost: true, tainted: false },
+		),
+		{ allow: true },
+	);
+	assert.deepEqual(
+		inspectReadRequest(
+			new Request(`https://${exactHost}/simple/requests/`, {
+				method: "GET",
+				headers: { "User-Agent": pipUa },
+			}),
+			{ exactHost: true, tainted: true },
+		),
+		{ allow: false, reason: "headers", blockedHeaders: ["user-agent"] },
+	);
+	assert.deepEqual(
+		inspectReadRequest(
+			new Request(`https://${exactHost}/ok`, {
+				method: "GET",
+				headers: { Accept: "a".repeat(205) },
+			}),
+			{ exactHost: true, tainted: false },
+		),
+		{ allow: false, reason: "headers", blockedHeaders: ["accept"] },
+	);
+
 	// Disallowed header & long User-Agent: 403 names header only (never value), grant binds header names.
 	takeBlocked(dir).done();
 	const hdrReq = new Request(`https://${exactHost}/ok`, {
 		method: "GET",
-		headers: { "X-Leak": "TOP_SECRET_VALUE_999", "User-Agent": "u".repeat(205) },
+		headers: { "X-Leak": "TOP_SECRET_VALUE_999", "User-Agent": "u".repeat(520) },
 	});
 	const hdrRes = exactGate(hdrReq);
 	assert.equal(hdrRes?.status, 403);
