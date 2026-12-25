@@ -100,7 +100,7 @@ npm start            # REPL; plain lines go to the current bot, /quit exits
 ```
 
 State lives in `./data` (override `PI_BOT_DATA`): `state/pibot.sqlite` (0700), `state/model-auth.json` (0600,
-override `PI_BOT_AUTH`; `~/.pi/agent/auth.json` is untouched), `state/vault.json` (0600, stores connector credentials and OAuth tokens in plain JSON with no extra encryption at rest — exclude it from unencrypted backups of `state/`), `state/passkeys.json` (0600, included in encrypted `pot backup --include-secrets`), `state/device.id` (0600), and `workspace/<bot>/`,
+override `PI_BOT_AUTH`; `~/.pi/agent/auth.json` is untouched), `state/vault.json` (0600, stores connector credentials and OAuth tokens in plain JSON with no extra encryption at rest — exclude it from unencrypted backups of `state/`), `state/passkeys.json` (0600, included in encrypted `pot backup --include-secrets`), `state/devices.json` (0600, SHA-256 device Bearer tokens, included in encrypted `pot backup --include-secrets`), `state/device.id` (0600), and `workspace/<bot>/`,
 which is where that bot's coding tools run.
 
 ## Bots
@@ -447,6 +447,23 @@ SIGINT/SIGTERM end every stream, close the harness and VMs, and exit 0.
   surfaced on both the 401 sign-in page (`/signin.js` + `/signin.css`) and the React signed-out screen while keeping
   the no-JS `<form method="post" action="/signin">` fallback. `revokeAll()` clears pending passkey challenges while
   keeping saved passkeys registered.
+  **Device tokens (`devices.json`):** scoped non-browser Bearer tokens (`pot_dev_…`, stored as SHA-256 hashes at
+  `data/state/devices.json`, mode `0600`, max `32`; corrupt files fail closed and never overwrite) kept strictly
+  separate from browser `sessions.json`. Available scopes: `sync:read` (`GET /api/bots`, `/api/jobs`, `/api/rooms`,
+  `/api/needs-you`, `/api/desk`, `/api/sync/stream`), `share:send` (`GET /api/bots`, `POST /api/bots/:slug/messages`,
+  `POST /api/bots/:slug/uploads`), `approval:decide` (`GET /api/approvals`, `/api/needs-you`,
+  `POST /api/bots/:slug/approvals/:id`), and `voice:live` (`GET /api/bots`, `/api/voice`, `GET /api/voice/live/ws`
+  upgrade, closing on revoke or expiry). Management routes (`GET /api/devices`, `POST /api/devices`,
+  `DELETE /api/devices/:id`) are cookie-only
+  and surfaced in Settings › General › Device tokens; `POST /api/sessions/revoke-all` revokes all device tokens too.
+  Requests carrying `Authorization` use strict Bearer-only auth with no cookie fallback and a dedicated failed-auth
+  rate limiter. **Apple Shortcut recipe:** create a token with scope `share:send`, then add a Shortcut action
+  sending `POST https://<your-host>/api/bots/<slug>/messages` with header `Authorization: Bearer <token>`,
+  `Content-Type: application/json`, and JSON body `{"text": "<Shortcut Input>", "requestId": "shortcut-<uuid>"}`.
+  **Ephemeral sync stream (`GET /api/sync/stream`):** control-plane SSE emitting `{ bootId, seq, topics }` topic
+  invalidations (`event: reset` on `bootId` change or gap, 15 s heartbeat, `skipSessionRefresh`), replacing periodic
+  polling across bots, rooms, inbox, job count, and browser status with `BroadcastChannel` leader election across
+  same-origin windows.
 - **Requests:** every `/api` call needs the cookie (401 otherwise). Non-GET requests also need an `Origin` equal to
   `Host` and `Content-Type: application/json` (403 / 415), bodies are limited to 64 KB (413), bad JSON is 400
   (the one exception is the avatar upload below: an image body, 512 KiB).
@@ -501,12 +518,22 @@ SIGINT/SIGTERM end every stream, close the harness and VMs, and exit 0.
   - `GET /api/bots/:slug/library/widget?path=<relative path>` (also HEAD) — serve an `.html`/`.htm` workspace file
     (capped at 1 MiB, UTF-8 text sniffed, `Sec-Fetch-Site: cross-site` → 403, path/extension validated before open) as
     `text/html; charset=utf-8` `inline` with strict opaque-origin `WIDGET_CSP` (`connect-src 'none'`,
-    `sandbox allow-scripts`, `frame-ancestors 'self'`, no `allow-same-origin`; parent registers no `window` `message`
-    listener), `X-Frame-Options: SAMEORIGIN`, `nosniff`, `CORP: same-origin`,
-    `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Permissions-Policy`, and `ETag`/`304`. Authenticated
-    `GET /` uses `APP_CSP` (identical to `HTML_CSP` except adding `frame-src 'self'`); `/signin`, 401/429 pages,
-    `/offline.html`, `/import`, and OAuth callbacks keep `HTML_CSP` unchanged. `/library/file` continues to serve `.html`/`.htm`
-    as `application/octet-stream` attachments
+    `sandbox allow-scripts`, `frame-ancestors 'self'`, no `allow-same-origin`), `X-Frame-Options: SAMEORIGIN`,
+    `nosniff`, `CORP: same-origin`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Permissions-Policy`,
+    and `ETag`/`304`. Bare requests stay byte-identical; passing `?bridge=1` (used by `LibraryWidgetModal`, ETag
+    suffixed `-b1`) injects a self-contained frozen `window.pi` (`version: 1`, `load()`, `save(data)`, `send(text)`)
+    after optional UTF-8 BOM, leading comments, and `<!doctype>`. The host modal enforces `event.source` +
+    `event.origin === "null"`, serializes bridge I/O, rate-limits `save` to 10/10 s, gates `send` behind a confirmation
+    banner (never auto-sends), and offers **Ask {bot} to fix** for captured runtime errors. Bundled author guidance
+    ships in `skills/html-widgets/SKILL.md`. Authenticated `GET /` uses `APP_CSP` (identical to `HTML_CSP` except
+    adding `frame-src 'self'`); `/signin`, 401/429 pages, `/offline.html`, `/import`, and OAuth callbacks keep
+    `HTML_CSP` unchanged. `/library/file` continues to serve `.html`/`.htm` as `application/octet-stream` attachments
+  - `GET /api/bots/:slug/library/widget/data?path=<html path>` (also HEAD) and `PUT …/library/widget/data {data}` —
+    cookie-only read/write for the sibling `<dir>/<stem>.json` sidecar of an existing `.html`/`.htm` widget (compact
+    JSON capped at 1 MiB, mode `0644`, `runs/`/dot/traversal/symlink/FIFO refused, Linux `/proc/self/fd` dirfd
+    chaining on create). Uses strong SHA-256 ETags (`If-None-Match: *` → `201` create, strong `If-Match` → `200`
+    update via `O_RDWR` write-before-truncate, structured `409` on conflict, `422` on invalid UTF-8/JSON, `413` over
+    1 MiB)
   - `GET /api/search?q=<query>&scope=<all|bot:slug|room:id>&limit=<1..50>` → `{query, results, indexing?}` — full-text
     Vietnamese-folded search across 1:1 bot chats and group chats (skips empty/quiet/`error`/`aborted`/`toolUse`
     assistant entries and internal room worker logs)

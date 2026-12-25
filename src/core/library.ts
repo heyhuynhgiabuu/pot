@@ -993,6 +993,7 @@ async function createWidgetSidecarExclusive(
 			fd = undefined;
 		}
 		if (verified && opened) unlinkIfSameInode(target, opened);
+		if (verified) throw error;
 		throw error instanceof LibraryError ? error : notFound();
 	} finally {
 		if (fd !== undefined) {

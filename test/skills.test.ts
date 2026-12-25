@@ -460,6 +460,7 @@ const DEFAULTS = [
 	"daily-brief",
 	"tracker-files",
 	"media-tools",
+	"html-widgets",
 ];
 
 test("skills: default skills ship in the bundled tier, listed with scope bundled and readable", async () => {
@@ -504,6 +505,13 @@ test("skills: default skills ship in the bundled tier, listed with scope bundled
 		assert.match(mediaTools?.body ?? "", /ffprobe/);
 		assert.match(mediaTools?.body ?? "", /\/workspace\/\.tmp/);
 		assert.match(mediaTools?.body ?? "", /pdftoppm/);
+		const htmlWidgets = readSkillForBot(dir, "alpha", "html-widgets");
+		assert.equal(htmlWidgets?.scope, "bundled");
+		assert.match(htmlWidgets?.body ?? "", /window\.pi/);
+		assert.match(htmlWidgets?.body ?? "", /localStorage/);
+		assert.match(htmlWidgets?.body ?? "", /\.json/);
+		assert.match(htmlWidgets?.body ?? "", /conflict/);
+		assert.match(htmlWidgets?.body ?? "", /rate-limited/);
 	} finally {
 		process.chdir(cwd);
 		rmSync(dir, { recursive: true, force: true });

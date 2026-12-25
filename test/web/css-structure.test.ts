@@ -64,3 +64,20 @@ test("the build bundles every imported file into one stylesheet, in import order
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("every var(--token) referenced in settings.css is defined in tokens.css or settings.css", () => {
+	const tokensCss = readFileSync(path.join(web, "styles/tokens.css"), "utf8");
+	const settingsCss = readFileSync(path.join(web, "styles/settings.css"), "utf8");
+	const defined = new Set([
+		...[...tokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]),
+		...[...settingsCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]),
+	]);
+	const missing: string[] = [];
+	settingsCss.split("\n").forEach((line, index) => {
+		for (const match of line.matchAll(/var\((--[a-z0-9-]+)\)/gi)) {
+			const name = match[1] as string;
+			if (!defined.has(name)) missing.push(`settings.css:${index + 1} ${name}`);
+		}
+	});
+	assert.deepEqual(missing, []);
+});

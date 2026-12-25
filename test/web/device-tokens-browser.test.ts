@@ -70,15 +70,24 @@ void (async () => {
 		const container = document.querySelector("#root");
 		let root = createRoot(container);
 		const render = () => flushSync(() => root.render(createElement(
-			"div",
-			{ className: "settings-modal" },
+			"dialog",
+			{ className: "settings-modal", open: true },
 			createElement(
 				"div",
-				{ className: "settings-main" },
-				createElement(AccountGroup, {
-					onSignOutEverywhere: async () => undefined,
-					onUnauthorized: () => { unauthorized += 1; },
-				}),
+				{ className: "settings" },
+				createElement("div", { className: "settings-nav" }),
+				createElement(
+					"div",
+					{ className: "settings-page" },
+					createElement(
+						"div",
+						{ className: "settings-column" },
+						createElement(AccountGroup, {
+							onSignOutEverywhere: async () => undefined,
+							onUnauthorized: () => { unauthorized += 1; },
+						}),
+					),
+				),
 			),
 		)));
 		render();
@@ -87,6 +96,7 @@ void (async () => {
 		btn("Create token").click();
 		await wait(() => Boolean(document.querySelector(".device-token-form")));
 		const form = document.querySelector(".device-token-form");
+		const grid = document.querySelector(".device-token-scopes-grid");
 		const scopeLabels = [...document.querySelectorAll(".device-token-scope-check")];
 		const layoutChecks = scopeLabels.map((labelEl) => {
 			const box = labelEl.querySelector("input[type='checkbox']");
@@ -103,37 +113,40 @@ void (async () => {
 		const checksSizedOk = layoutChecks.length === 4 && layoutChecks.every((c) => c.boxOk);
 		const labelsSingleLineOk = layoutChecks.length === 4 && layoutChecks.every((c) => c.lineOk && c.gapOk);
 		const textInput = document.querySelector(".device-token-form input[type='text']");
+		const expirySelect = document.querySelector(".device-token-form select");
 		const scopeCard = scopeLabels[0];
-		const darkCardBg = getComputedStyle(scopeCard).backgroundColor;
-		const darkInputBg = getComputedStyle(textInput).backgroundColor;
-		document.documentElement.dataset.theme = "light";
-		const lightCardBg = getComputedStyle(scopeCard).backgroundColor;
-		const lightInputBg = getComputedStyle(textInput).backgroundColor;
-		document.documentElement.dataset.theme = "dark";
-		const surfacesThemedOk =
-			darkCardBg !== "rgba(0, 0, 0, 0)" &&
-			lightCardBg !== "rgba(0, 0, 0, 0)" &&
-			darkInputBg !== "rgba(0, 0, 0, 0)" &&
-			lightInputBg !== "rgba(0, 0, 0, 0)" &&
-			darkCardBg !== lightCardBg &&
-			darkInputBg !== lightInputBg;
-		note("surfaces=" + JSON.stringify({ darkCardBg, lightCardBg, darkInputBg, lightInputBg }));
+		const isThemedPair = (el) => {
+			document.documentElement.dataset.theme = "dark";
+			const darkBg = getComputedStyle(el).backgroundColor;
+			document.documentElement.dataset.theme = "light";
+			const lightBg = getComputedStyle(el).backgroundColor;
+			document.documentElement.dataset.theme = "dark";
+			return darkBg !== "rgba(0, 0, 0, 0)" && lightBg !== "rgba(0, 0, 0, 0)" && darkBg !== lightBg;
+		};
+		const surfacesThemedOk = isThemedPair(scopeCard) && isThemedPair(textInput);
+		const selectThemedOk = isThemedPair(expirySelect);
 		const noOverflow =
 			form.scrollWidth <= form.clientWidth + 1 &&
+			grid.scrollWidth <= grid.clientWidth + 1 &&
 			document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1;
 		note("checksSizedOk=" + checksSizedOk);
 		note("labelsSingleLineOk=" + labelsSingleLineOk);
 		note("surfacesThemedOk=" + surfacesThemedOk);
+		note("selectThemedOk=" + selectThemedOk);
 		note("noOverflow=" + noOverflow);
 		const input = document.querySelector(".device-token-form input[type='text']");
 		const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
 		setter.call(input, "My iPhone");
 		input.dispatchEvent(new Event("input", { bubbles: true }));
-		const approveBox = [...document.querySelectorAll(".device-token-scope-check")].find((el) => /Approve requests/.test(el.textContent ?? ""))?.querySelector("input");
+		const approveLabel = [...document.querySelectorAll(".device-token-scope-check")].find((el) => /Approve requests/.test(el.textContent ?? ""));
+		const approveBox = approveLabel?.querySelector("input");
 		approveBox?.click();
+		await wait(() => Boolean(approveLabel?.classList.contains("checked")));
+		note("checkedThemedOk=" + isThemedPair(approveLabel));
 		btn("Create").click();
 
 		note("revealed=" + (await wait(() => document.querySelector(".device-token-value")?.textContent === secretToken)));
+		note("revealThemedOk=" + isThemedPair(document.querySelector(".device-token-value")));
 		note("noIdLeak=" + !document.body.innerHTML.includes(deviceId));
 		note("rowShown=" + /My iPhone/.test(document.body.textContent ?? ""));
 		note("hideFocused=" + (document.activeElement === btn("Hide")));
@@ -205,6 +218,9 @@ test("DeviceTokensSection: create, one-time reveal/hide, no id leak, 409 limit, 
 		assert.match(report, /checksSizedOk=true/);
 		assert.match(report, /labelsSingleLineOk=true/);
 		assert.match(report, /surfacesThemedOk=true/);
+		assert.match(report, /selectThemedOk=true/);
+		assert.match(report, /checkedThemedOk=true/);
+		assert.match(report, /revealThemedOk=true/);
 		assert.match(report, /noOverflow=true/);
 		assert.match(report, /revealed=true/);
 		assert.match(report, /noIdLeak=true/);

@@ -43,6 +43,7 @@ function rawUpgrade(
 	status: number;
 	headers: http.IncomingHttpHeaders;
 	body: string;
+	ready?: Promise<boolean>;
 	closed?: Promise<void>;
 	sendText?: (text: string) => void;
 }> {
@@ -71,12 +72,37 @@ function rawUpgrade(
 				}),
 			);
 		});
-		req.on("upgrade", (res, socket) => {
+		req.on("upgrade", (res, socket, head) => {
+			let readyDone = false;
+			let resolveReady!: (ok: boolean) => void;
+			const ready = new Promise<boolean>((resReady) => {
+				resolveReady = resReady;
+			});
+			let seen = head.toString("latin1");
+			const checkReady = () => {
+				if (!readyDone && seen.includes('"type":"ready"')) {
+					readyDone = true;
+					resolveReady(true);
+				}
+			};
+			checkReady();
+			socket.on("data", (chunk: Buffer) => {
+				if (readyDone) return;
+				seen += chunk.toString("latin1");
+				checkReady();
+			});
 			const closed = new Promise<void>((done) => {
-				socket.once("close", () => done());
+				const finish = () => {
+					if (!readyDone) {
+						readyDone = true;
+						resolveReady(false);
+					}
+					done();
+				};
+				socket.once("close", finish);
 				socket.once("end", () => {
 					socket.destroy();
-					done();
+					finish();
 				});
 			});
 			socket.on("error", () => {});
@@ -85,6 +111,7 @@ function rawUpgrade(
 				status: 101,
 				headers: res.headers,
 				body: "",
+				ready,
 				closed,
 				sendText: (text: string) => {
 					socket.write(encodeMaskedTextFrame(text));
@@ -198,6 +225,7 @@ test("HTTP/SSE/WS: Bearer isolation, exact scope allowlist, dedicated limiter, O
 	const auth = new Auth(loadOwnerKey(bot.stateDir), new SessionStore(bot.stateDir), () => clock);
 	const deviceTokenStore = new DeviceTokenStore(bot.stateDir, () => {});
 	const upstreamClosed: string[] = [];
+	const upstreamSent: string[] = [];
 	const web = await startWebServer({
 		bot,
 		rooms: bot.rooms,
@@ -214,6 +242,7 @@ test("HTTP/SSE/WS: Bearer isolation, exact scope allowlist, dedicated limiter, O
 				let onMessage: ((data: string) => void) | undefined;
 				const sock: LiveSocketLike = {
 					send(data: string) {
+						upstreamSent.push(data);
 						const parsed = JSON.parse(data) as { setup?: unknown };
 						if (parsed.setup) onMessage?.(JSON.stringify({ setupComplete: {} }));
 					},
@@ -443,9 +472,18 @@ test("HTTP/SSE/WS: Bearer isolation, exact scope allowlist, dedicated limiter, O
 			Authorization: `Bearer ${shortVoice.token}`,
 		});
 		assert.equal(expWs.status, 101);
+		assert.ok(expWs.ready, "expected ready promise");
+		const gotReady = await Promise.race([
+			expWs.ready,
+			new Promise<boolean>((_, reject) =>
+				setTimeout(() => reject(new Error("live voice WS never sent ready frame")), 1000),
+			),
+		]);
+		assert.equal(gotReady, true, "live voice WS closed before sending ready frame");
 		assert.ok(expWs.sendText, "expected upgrade socket writer");
+		const sentBeforeExpiry = upstreamSent.length;
 		clock += 2_000;
-		expWs.sendText("{}");
+		expWs.sendText(JSON.stringify({ type: "text", text: "after expiry" }));
 		await Promise.race([
 			expWs.closed,
 			new Promise((_, reject) =>
@@ -453,8 +491,13 @@ test("HTTP/SSE/WS: Bearer isolation, exact scope allowlist, dedicated limiter, O
 			),
 		]);
 		assert.ok(
-			upstreamClosed.length > closedBeforeExpiry,
-			"expired device token must close live voice bridge on message",
+			upstreamClosed.slice(closedBeforeExpiry).includes("1000:token expired"),
+			`expected token expired close reason, got ${JSON.stringify(upstreamClosed.slice(closedBeforeExpiry))}`,
+		);
+		assert.equal(
+			upstreamSent.length,
+			sentBeforeExpiry,
+			"post-expiry client frame must not be forwarded upstream",
 		);
 
 		// Invalid Bearer never falls back to valid Cookie and charges dedicated deviceAuthLimiter (not /signin authLimiter).
