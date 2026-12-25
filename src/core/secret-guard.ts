@@ -125,9 +125,9 @@ function safeDecodeComponent(value: string): string {
 }
 
 /**
- * Whether a URL's path or query carries a secret or high-entropy token.
+ * Whether a URL's hostname labels, path, query, or fragment carry a secret or high-entropy token.
  * `looksLikeSecret` strips `https?://\S+` inside `hasHighEntropyToken` so normal URLs in prose do not trigger,
- * so this helper inspects the decoded path segments and query values directly without the scheme prefix.
+ * so this helper inspects hostname labels, decoded path segments, query values, and fragment directly without the scheme prefix.
  */
 export function urlLooksSensitive(rawUrl: string, parsed?: URL): string | undefined {
 	const direct = looksLikeSecret(rawUrl);
@@ -137,6 +137,11 @@ export function urlLooksSensitive(rawUrl: string, parsed?: URL): string | undefi
 		url = parsed ?? new URL(rawUrl);
 	} catch {
 		return undefined;
+	}
+	for (const label of url.hostname.split(".")) {
+		if (!label) continue;
+		const hit = looksLikeSecret(label);
+		if (hit !== undefined) return hit;
 	}
 	const decodedPath = safeDecodeComponent(url.pathname);
 	const pathHit = looksLikeSecret(decodedPath);
@@ -155,6 +160,10 @@ export function urlLooksSensitive(rawUrl: string, parsed?: URL): string | undefi
 			const valHit = looksLikeSecret(value);
 			if (valHit !== undefined) return valHit;
 		}
+	}
+	if (url.hash.length > 1) {
+		const hashHit = looksLikeSecret(safeDecodeComponent(url.hash.slice(1)));
+		if (hashHit !== undefined) return hashHit;
 	}
 	return undefined;
 }

@@ -330,6 +330,7 @@ export function ApprovalAskDetails(props: {
 		return (
 			<>
 				<p className="approval-url">{`${approval.method} ${approval.host}${approval.pathPreview || "/"}`}</p>
+				{approval.body ? <p className="quiet">{approval.body}</p> : null}
 				{expiry ? (
 					<p className="quiet approval-expiry">{tr("Expires {expiry}", { expiry })}</p>
 				) : null}

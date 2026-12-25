@@ -1568,6 +1568,12 @@ test("isSuspiciousSearchQuery and urlLooksSensitive flag secrets, URL-embedded t
 		undefined,
 	);
 	assert.ok(urlLooksSensitive("https://example.com/aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1"));
+	assert.ok(urlLooksSensitive("https://example.com/#aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1"));
+	assert.ok(
+		isSuspiciousSearchQuery(
+			"site:evil.test https://aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1.evil.test/",
+		),
+	);
 	assert.ok(urlLooksSensitive("https://example.com/ok?token=sk-1234567890abcdef123456"));
 });
 

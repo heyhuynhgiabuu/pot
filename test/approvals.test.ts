@@ -54,6 +54,7 @@ import {
 	takeGrant,
 } from "../src/sandbox/egress.ts";
 import { isExactHostPattern } from "../src/sandbox/lib.ts";
+import { approvalDto } from "../src/web/approvals-api.ts";
 import { FAUX_MODEL_ID, FAUX_PROVIDER, openFauxBot } from "./helpers/faux-bot.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -1528,6 +1529,7 @@ test("wrappedBash marks active-run tainted only on external taint, records heade
 			assert.equal(card.method, "GET");
 			assert.equal(card.argsHash, gatedHash);
 			assert.equal(card.body, "Extra request headers: x-leak");
+			assert.equal(approvalDto(card).body, "Extra request headers: x-leak");
 		} finally {
 			await bot1.close();
 		}

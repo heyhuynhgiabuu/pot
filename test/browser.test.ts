@@ -2218,6 +2218,18 @@ test("browser open forces approval card when non-exact URL triggers urlLooksSens
 		assert.equal(gated.isError, true);
 		assert.match(gated.text, /sensitive data or an encoded token/i);
 		assert.equal(mock.calls.length, 0);
+
+		const fragmentTokenUrl = "https://docs.example.test/#aB3dE9fG2hJ7kL4mN8pQ1rS6tU0vW5xY9zA1";
+		const gatedFragment = await runBrowserTurn(
+			bot,
+			faux,
+			{ action: "open", url: fragmentTokenUrl },
+			"Open https://docs.example.test/ again",
+			"sensitive:open-fragment-gated",
+		);
+		assert.equal(gatedFragment.isError, true);
+		assert.match(gatedFragment.text, /sensitive data or an encoded token/i);
+		assert.equal(mock.calls.length, 0);
 	} finally {
 		await bot.close();
 		rmSync(dataDir, { recursive: true, force: true });
