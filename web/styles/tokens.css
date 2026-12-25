@@ -13,6 +13,7 @@
 	--ink: #1c1a17;
 	--ink-2: #5c5852;
 	--ink-3: #69645d;
+	--ink-prose: #26231f;
 	/* controls and links */
 	--line: #e2dfda;
 	--link: #2f4f7f;
@@ -68,6 +69,8 @@
 	--pal-11: #aacb45;
 	/* how much of the bot's colour the user bubble takes: a wash over the sheet, ink on it stays ≥ 4.5:1 (test-checked) */
 	--tint-amount: 22%;
+	--code-bg: #ece9e3;
+	--code-border: #d5d1c9;
 	/* code (on --sunken) */
 	--hl-comment: #5f6872;
 	--hl-keyword: #c22b3a;
@@ -111,6 +114,7 @@
 	--ink: #f2f0ec;
 	--ink-2: #b8b4ad;
 	--ink-3: #a09c95;
+	--ink-prose: #d8d5cf;
 	--line: #33312e;
 	--link: #7c9ccb;
 	--ok: #4cc38a;
@@ -126,6 +130,8 @@
 	--scrim: rgb(0 0 0 / 55%);
 	--lightbox-scrim: rgb(0 0 0 / 92%);
 	--shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 24px -12px rgb(0 0 0 / 60%);
+	--code-bg: #2d2b28;
+	--code-border: #46433e;
 	--hl-comment: #8b949e;
 	--hl-keyword: #ff7b72;
 	--hl-string: #7ee787;
@@ -146,6 +152,7 @@
 		--ink: #f2f0ec;
 		--ink-2: #b8b4ad;
 		--ink-3: #a09c95;
+		--ink-prose: #d8d5cf;
 		--line: #33312e;
 		--link: #7c9ccb;
 		--ok: #4cc38a;
@@ -161,6 +168,8 @@
 		--scrim: rgb(0 0 0 / 55%);
 		--lightbox-scrim: rgb(0 0 0 / 92%);
 		--shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 24px -12px rgb(0 0 0 / 60%);
+		--code-bg: #2d2b28;
+		--code-border: #46433e;
 		--hl-comment: #8b949e;
 		--hl-keyword: #ff7b72;
 		--hl-string: #7ee787;

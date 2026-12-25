@@ -218,6 +218,8 @@
 .bubble.bot {
 	min-width: 0;
 	background: var(--user-bubble);
+	color: var(--ink-prose);
+	line-height: 1.65;
 	border-bottom-left-radius: 6px;
 	white-space: normal;
 }

@@ -611,8 +611,9 @@ button.picker-emoji:focus-visible {
 .answer {
 	max-width: 100%;
 	min-width: 0;
+	color: var(--ink-prose);
 	font-size: 15px;
-	line-height: 24px;
+	line-height: 1.65;
 	overflow-wrap: anywhere;
 }
 
@@ -873,7 +874,7 @@ button.choices-done {
 }
 
 .turn-work.scrollable:focus-visible {
-	outline: 2px solid var(--focus);
+	outline: 2px solid var(--ink-3);
 	outline-offset: 2px;
 	border-radius: 8px;
 }

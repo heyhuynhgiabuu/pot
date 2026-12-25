@@ -11,9 +11,9 @@
 	grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
 	align-items: center;
 	gap: 12px;
-	padding: 14px 16px 12px;
+	padding: 14px 16px 16px;
 	margin-bottom: -12px;
-	background: linear-gradient(to bottom, var(--sheet) 70%, transparent);
+	background: linear-gradient(to bottom, var(--sheet) 82%, transparent);
 }
 
 /* With Share (a bot's own chat) the right-hand cell holds the status words and the button side by side, so the grid
@@ -248,7 +248,7 @@
 
 @media (max-width: 767px) {
 	.chat-head {
-		padding: 14px 12px 12px;
+		padding: 14px 12px 16px;
 		gap: 8px;
 		grid-template-columns: minmax(44px, 1fr) minmax(0, auto) minmax(44px, 1fr);
 	}
@@ -284,7 +284,7 @@
 	.chat-head.with-share {
 		display: flex;
 		gap: 8px;
-		padding: 14px 12px 12px;
+		padding: 14px 12px 16px;
 	}
 
 	.chat-head.with-share .nav-toggle {
