@@ -332,7 +332,7 @@
 	display: block;
 	padding: 8px 10px;
 	border-radius: 6px;
-	background: var(--surface);
+	background: var(--sheet);
 	border: 1px solid var(--line);
 	font-family: var(--mono);
 	font-size: 12px;
@@ -366,7 +366,7 @@
 	padding: 6px 10px;
 	border: 1px solid var(--line);
 	border-radius: 8px;
-	background: var(--surface);
+	background: var(--sheet);
 	color: var(--ink);
 	font-size: 14px;
 }
@@ -375,9 +375,7 @@
 	border: 0;
 	margin: 0;
 	padding: 0;
-	display: flex;
-	flex-wrap: wrap;
-	gap: 8px 14px;
+	min-width: 0;
 }
 
 .device-token-scopes legend {
@@ -387,14 +385,74 @@
 	color: var(--ink-2);
 }
 
+.device-token-scopes-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
+}
+
 .device-token-scope-check {
-	display: inline-flex;
+	display: flex;
 	align-items: center;
-	gap: 6px;
-	min-height: 32px;
+	gap: 8px;
+	min-height: 36px;
+	padding: 6px 10px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--sheet);
 	font-size: 13px;
+	line-height: 18px;
 	color: var(--ink);
 	cursor: pointer;
+	transition:
+		border-color 120ms var(--ease),
+		background-color 120ms var(--ease);
+}
+
+.device-token-scope-check:hover {
+	border-color: var(--ink-3);
+}
+
+.device-token-scope-check.checked {
+	border-color: var(--ink-3);
+	background: var(--raised);
+}
+
+.device-token-scope-check span {
+	min-width: 0;
+}
+
+/* Override base.css full-width input reset so checkboxes stay 16x16 next to their label. */
+.device-token-scope-check input[type="checkbox"] {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	min-width: 16px;
+	min-height: 16px;
+	padding: 0;
+	margin: 0;
+	background: transparent;
+	border: 0;
+	border-radius: 4px;
+	accent-color: var(--ink);
+	cursor: pointer;
+}
+
+.device-token-scope-check input[type="checkbox"]:focus-visible {
+	outline: 2px solid var(--ink-3);
+	outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+	.device-token-scopes-grid {
+		grid-template-columns: 1fr;
+	}
+}
+
+@media (hover: none), (max-width: 767px) {
+	.device-token-scope-check {
+		min-height: 44px;
+	}
 }
 
 .device-token-scope-list {
