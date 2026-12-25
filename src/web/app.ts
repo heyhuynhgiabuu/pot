@@ -1908,6 +1908,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			return;
 		}
 		let deviceTokenId: string | undefined;
+		let deviceTokenExpiresAt: number | undefined;
 		let isStillAuthorized: (() => boolean) | undefined;
 		if (req.headers.authorization !== undefined) {
 			if (requiresOriginCheckForBearer(req)) {
@@ -1955,6 +1956,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 				return;
 			}
 			deviceTokenId = principal.id;
+			deviceTokenExpiresAt = principal.expiresAt;
 			isStillAuthorized = () => deviceTokens.isLive(principal.id, bot.now());
 		} else {
 			try {
@@ -1978,6 +1980,7 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			url,
 			activeBridges: activeLiveVoice,
 			deviceTokenId,
+			deviceTokenExpiresAt,
 			isStillAuthorized,
 			liveDeps: options.liveVoiceDeps,
 		}).catch((error: unknown) => {

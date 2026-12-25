@@ -1120,7 +1120,7 @@ button.chip-x:hover:not(:disabled) {
 }
 
 .context-summary:focus-visible {
-	outline: 2px solid var(--focus);
+	outline: 2px solid var(--ink-3);
 	outline-offset: -2px;
 }
 
@@ -1220,7 +1220,7 @@ button.chip-x:hover:not(:disabled) {
 }
 
 .trace-summary:focus-visible {
-	outline: 2px solid var(--focus);
+	outline: 2px solid var(--ink-3);
 	outline-offset: -2px;
 }
 
@@ -1301,8 +1301,8 @@ button.chip-x:hover:not(:disabled) {
 
 .trace-row {
 	border: 1px solid var(--line);
-	border-radius: var(--r-sm);
-	background: var(--bg);
+	border-radius: var(--radius-field);
+	background: var(--sheet);
 }
 
 .trace-row-btn {
@@ -1321,7 +1321,7 @@ button.chip-x:hover:not(:disabled) {
 }
 
 .trace-row-btn:focus-visible {
-	outline: 2px solid var(--focus);
+	outline: 2px solid var(--ink-3);
 	outline-offset: -2px;
 }
 
@@ -1355,7 +1355,7 @@ button.chip-x:hover:not(:disabled) {
 }
 
 .trace-outcome-error {
-	color: var(--danger);
+	color: var(--bad);
 }
 
 .trace-detail {
@@ -1379,7 +1379,7 @@ button.chip-x:hover:not(:disabled) {
 
 .trace-chip {
 	padding: 4px 10px;
-	border-radius: var(--r-pill);
+	border-radius: 999px;
 	border: 1px solid var(--line);
 	background: var(--sunken);
 	color: var(--ink);
@@ -1388,7 +1388,7 @@ button.chip-x:hover:not(:disabled) {
 }
 
 .trace-chip:hover {
-	border-color: var(--line-strong);
+	border-color: var(--ink-3);
 }
 
 .trace-steps {
@@ -1452,7 +1452,7 @@ button.chip-x:hover:not(:disabled) {
 }
 
 .trace-bar-error {
-	fill: var(--danger);
+	fill: var(--bad);
 }
 
 .trace-step-meta {

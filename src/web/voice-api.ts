@@ -360,11 +360,22 @@ export async function handleLiveVoiceUpgrade(options: {
 	url: URL;
 	activeBridges: Map<LiveVoiceBridgeHandle, string | undefined>;
 	deviceTokenId?: string;
+	deviceTokenExpiresAt?: number;
 	isStillAuthorized?: () => boolean;
 	liveDeps?: LiveVoiceDeps;
 }): Promise<void> {
-	const { bot, req, socket, head, url, activeBridges, deviceTokenId, isStillAuthorized, liveDeps } =
-		options;
+	const {
+		bot,
+		req,
+		socket,
+		head,
+		url,
+		activeBridges,
+		deviceTokenId,
+		deviceTokenExpiresAt,
+		isStillAuthorized,
+		liveDeps,
+	} = options;
 	const slug = url.searchParams.get("bot")?.trim() ?? "";
 	if (!slug) {
 		rejectWebSocketUpgrade(socket, 400, '"bot" query parameter is required');
@@ -415,7 +426,12 @@ export async function handleLiveVoiceUpgrade(options: {
 
 	if (socket.destroyed) return;
 	if (isStillAuthorized && !isStillAuthorized()) {
-		rejectWebSocketUpgrade(socket, 401, "sign in required");
+		rejectWebSocketUpgrade(
+			socket,
+			401,
+			deviceTokenId !== undefined ? "invalid or revoked device token" : "sign in required",
+			deviceTokenId !== undefined ? { "WWW-Authenticate": "Bearer" } : {},
+		);
 		return;
 	}
 	const ws = acceptWebSocket(req, socket, head);
@@ -432,7 +448,8 @@ export async function handleLiveVoiceUpgrade(options: {
 				sendJson: (msg) => ws.sendJson(msg),
 				onMessage: (cb) =>
 					ws.onMessage((data) => {
-						if (isStillAuthorized && !isStillAuthorized()) {
+						// Check immutable expiry in memory per frame; the 15s timer checks devices.json for edits/idle expiry.
+						if (deviceTokenExpiresAt !== undefined && bot.now() >= deviceTokenExpiresAt) {
 							if (bridge) bridge.close("token expired");
 							else ws.close(1008, "token expired");
 							return;
