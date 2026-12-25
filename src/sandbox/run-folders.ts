@@ -60,6 +60,11 @@ function active(storage: string): string {
 	}
 }
 
+/** The active `<group>/<run>` key for a bot's run storage, or `""` when no run folder is writable. */
+export function activeRunKey(storage: string): string {
+	return active(storage).trim();
+}
+
 /** Create and select a run directory, returning the previous retained routine run if there is one. */
 export function prepareRunFolder(storage: string, group: string, run: string): string | undefined {
 	const selected = key(group, run);

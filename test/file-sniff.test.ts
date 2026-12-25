@@ -68,7 +68,22 @@ test("sniffFile: ISO BMFF disambiguates MP4, QuickTime MOV, M4A, and rejects HEI
 		kind: "audio",
 		type: "audio/mp4",
 	});
-	for (const brand of ["heic", "heix", "avif", "avis", "mif1", "msf1"]) {
+	for (const brand of ["avif", "avis"]) {
+		assert.deepEqual(sniffFile(ftyp(brand, ["mif1", "miaf"])), {
+			kind: "image",
+			type: "image/avif",
+		});
+	}
+	assert.deepEqual(sniffFile(ftyp("mif1", ["miaf", "avif"])), {
+		kind: "image",
+		type: "image/avif",
+	});
+	// HEIC and HEIC+AVIF hybrid containers stay binary (never misclassified as AVIF or MP4).
+	assert.deepEqual(sniffFile(ftyp("mif1", ["heic", "avif"])), {
+		kind: "binary",
+		type: "application/octet-stream",
+	});
+	for (const brand of ["heic", "heix", "hevc", "mif1", "msf1"]) {
 		assert.deepEqual(sniffFile(ftyp(brand, ["isom", "mp41"])), {
 			kind: "binary",
 			type: "application/octet-stream",

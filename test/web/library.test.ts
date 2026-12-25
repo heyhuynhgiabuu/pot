@@ -321,23 +321,44 @@ test("serve: .html/.htm/.svg/.xhtml names are always attachments (octet-stream);
 	});
 });
 
-test("serve: inline only up to 5 MiB — a bigger text or image is an attachment, exactly 5 MiB is inline", async () => {
+test("serve: text/PDF inline up to 5 MiB, sniffed images inline up to 20 MiB", async () => {
 	await withBot(async (h) => {
 		const ws = workspace(h);
 		const five = 5 * 1024 * 1024;
 		ws.write("exact.txt", Buffer.alloc(five, 0x61));
 		ws.write("big.txt", Buffer.alloc(five + 1, 0x61));
+		ws.write("big.pdf", Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.alloc(five, 0x20)]));
 		ws.write("big.png", Buffer.concat([png(2, 2), Buffer.alloc(five, 1)]));
+		const avif = Buffer.concat([
+			Buffer.from([0, 0, 0, 24]),
+			Buffer.from("ftypavif", "latin1"),
+			Buffer.alloc(4),
+			Buffer.from("mif1miaf", "latin1"),
+		]);
+		ws.write("photo.avif", avif);
+
 		const exact = await getFile(h, "exact.txt");
 		assert.equal(exact.status, 200);
 		assert.match(String(exact.headers["content-disposition"]), /^inline; /);
 		assert.equal(exact.body.length, five);
-		for (const name of ["big.txt", "big.png"]) {
+
+		for (const name of ["big.txt", "big.pdf"]) {
 			const reply = await getFile(h, name);
 			assert.equal(reply.status, 200, name);
 			assert.match(String(reply.headers["content-disposition"]), /^attachment; /, name);
 			assert.ok(reply.body.length > five);
 		}
+
+		const bigPng = await getFile(h, "big.png");
+		assert.equal(bigPng.status, 200);
+		assert.equal(bigPng.headers["content-type"], "image/png");
+		assert.match(String(bigPng.headers["content-disposition"]), /^inline; /);
+		assert.ok(bigPng.body.length > five);
+
+		const avifReply = await getFile(h, "photo.avif");
+		assert.equal(avifReply.status, 200);
+		assert.equal(avifReply.headers["content-type"], "image/avif");
+		assert.match(String(avifReply.headers["content-disposition"]), /^inline; /);
 	});
 });
 

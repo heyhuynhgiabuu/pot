@@ -51,6 +51,15 @@ import {
 } from "../core/usage.ts";
 import { type MessageAttachment, USER_ENTRY_KIND, userEntryText } from "../core/user-input.ts";
 import type { WebSourceItem } from "../core/web.ts";
+import {
+	isCandidateWorkspaceMediaName,
+	WORKSPACE_MEDIA_MAX_FILES,
+} from "../core/workspace-media.ts";
+import {
+	LIBRARY_MAX_FILE_BYTES,
+	LIBRARY_MEDIA_MAX_BYTES,
+	playableMediaKind,
+} from "../shared/media-limits.ts";
 import type { WebSourceDto } from "../shared/web-sources.ts";
 import { normalizeWebSources, sanitizeWebSourceUrl } from "../shared/web-sources.ts";
 
@@ -633,10 +642,13 @@ export function entryDto(
 		const appSteps = script
 			? storedAppCalls(message.toolCallId, message.details, connectors, output)
 			: undefined;
-		const images =
-			!message.isError && message.toolName === "generate_image"
+		const images = !message.isError
+			? message.toolName === "generate_image"
 				? storedGeneratedImages(message.details)
-				: undefined;
+				: message.toolName === "bash"
+					? storedWorkspaceMedia(message.details)
+					: undefined
+			: undefined;
 		const text = message.isError ? resultFailureText(entry.data.diagnostics ?? [], output) : output;
 		const durationMs =
 			typeof message.durationMs === "number" &&
@@ -708,6 +720,53 @@ function storedGeneratedImages(details: unknown): MessageAttachment[] | undefine
 		images.push({ path: relPath, name, size });
 	}
 	return images.length > 0 ? images : undefined;
+}
+
+function isSafeWorkspaceRelativePath(relPath: string): boolean {
+	if (!relPath || relPath.length > 4096) return false;
+	if (relPath.includes("\0") || relPath.includes("\\") || relPath.startsWith("/")) return false;
+	const segments = relPath.split("/");
+	if (segments.some((s) => s === "" || s === ".." || s.startsWith("."))) return false;
+	return true;
+}
+
+function storedWorkspaceMedia(details: unknown): MessageAttachment[] | undefined {
+	const raw = (details as { workspaceMedia?: unknown } | undefined)?.workspaceMedia;
+	if (!Array.isArray(raw)) return undefined;
+	const media: MessageAttachment[] = [];
+	const seen = new Set<string>();
+	for (const item of raw) {
+		if (media.length >= WORKSPACE_MEDIA_MAX_FILES) break;
+		if (!item || typeof item !== "object") continue;
+		const {
+			path: relPath,
+			name,
+			size,
+		} = item as {
+			path?: unknown;
+			name?: unknown;
+			size?: unknown;
+		};
+		if (typeof relPath !== "string" || !isSafeWorkspaceRelativePath(relPath)) continue;
+		const expectedName = relPath.slice(relPath.lastIndexOf("/") + 1);
+		if (
+			typeof name !== "string" ||
+			name.length > 200 ||
+			name !== expectedName ||
+			!isCandidateWorkspaceMediaName(name)
+		) {
+			continue;
+		}
+		const maxSize =
+			playableMediaKind(relPath) === "video" ? LIBRARY_MEDIA_MAX_BYTES : LIBRARY_MAX_FILE_BYTES;
+		if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0 || size > maxSize) {
+			continue;
+		}
+		if (seen.has(relPath)) continue;
+		seen.add(relPath);
+		media.push({ path: relPath, name, size });
+	}
+	return media.length > 0 ? media : undefined;
 }
 
 function storedAppCalls(
