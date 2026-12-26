@@ -41,7 +41,7 @@ adding an event) stays off.
    no unverified-app screen, **no 100-user cap and no 7-day token expiry**. One page ("Quick setup for personal use")
    creates the project, enables the APIs and MCP services and makes the client. Works for a personal account: the spike (§9) signed in and
    listed tools on all four servers with one; whether that account is @gmail.com was not recorded.
-4. **Refresh tokens** (`access_type=offline`, `prompt=consent`): stop working after 6 months unused, when the password
+4. **Refresh tokens** (`access_type=offline`, `prompt=select_account consent`): stop working after 6 months unused, when the password
    changes (Gmail scopes), or when an account holds more than 100 for one client (the oldest dies silently). A client
    unused for 6 months is deleted by Google. A client secret is shown **once**, at creation.
 5. **Read scopes:** `gmail.readonly` (restricted), `calendar.readonly` or `calendar.events.readonly` (sensitive, by
@@ -168,7 +168,7 @@ and the downloaded file's shape.
 - **Static-client OAuth** (`src/core/connector-oauth.ts`): a preset with `auth: { kind: "static-oauth", issuer }` skips
   discovery and registration. It uses pi-mcp's public `startAuthorization`, `exchangeAuthorizationCode` and
   `refreshAuthorization` with fixed Google metadata and the owner's client (`pi-mcp/dist/oauth/flow.d.ts:72-98`,
-  1.7.0). `access_type=offline` and `prompt=consent` are added to the authorize URL. Everything else is kept: PKCE
+  1.7.0). `access_type=offline` and `prompt=select_account consent` are added to the authorize URL. Everything else is kept: PKCE
   S256, state, the attempt map, the refresh lock, `replaceOAuth`, and the exact-origin fetch (`accounts.google.com`,
   `oauth2.googleapis.com`). The client secret joins the redaction secrets, so slice A's canary covers it. The callback
   stays one whole path per app (`src/web/static.ts` `OAUTH_CALLBACK_FILES`, and `finish` refuses another app's

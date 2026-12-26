@@ -235,9 +235,13 @@ export function presetNote(preset: ConnectorPresetInfo): string {
 		: "This connection is read-only.";
 }
 
-/** The plain question before an app is disconnected. */
-export function disconnectQuestion(preset: ConnectorPresetInfo): string {
-	return `Disconnect ${preset.label}? Your bots keep their choices, and you can connect again. Also remove access in ${preset.label}'s own settings.`;
+/** The plain question before an app (or a specific non-default account of it) is disconnected. */
+export function disconnectQuestion(preset: ConnectorPresetInfo, account?: string): string {
+	const name =
+		account !== undefined && account !== DEFAULT_ACCOUNT
+			? `${preset.label} (${accountLabel(account)})`
+			: preset.label;
+	return `Disconnect ${name}? Your bots keep their choices, and you can connect again. Also remove access in ${preset.label}'s own settings.`;
 }
 
 /**

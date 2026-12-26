@@ -212,9 +212,9 @@ export type BrowserEngine = {
 	): Promise<void>;
 	closeBot(botKey: string): Promise<void>;
 	clearBotData(botKey: string): Promise<boolean>;
-	/** Evict cookies matching `websites` from persisted sessions and (if already running) live Chrome contexts. */
+	/** Evict cookies and site storage matching `websites` from persisted sessions and (if already running) live Chrome contexts. */
 	forgetWebsites?(websites: readonly string[]): Promise<void>;
-	/** Evict cookies matching `websites` for one bot only (persisted session and live Chrome context if running). */
+	/** Evict cookies and site storage matching `websites` for one bot only (persisted session and live Chrome context if running). */
 	forgetBotWebsites?(botKey: string, websites: readonly string[]): Promise<boolean>;
 	activeBots(): number;
 	close(): Promise<void>;
@@ -506,6 +506,8 @@ type BotContextState = {
 	downloadStagingDir?: string;
 	uploadStagingDir?: string;
 	uploadEntries: { dir: string; bytes: number }[];
+	/** Distinct http(s) origins visited in this bot context so navigated-away subdomains/ports are cleared too. */
+	visitedOrigins: Set<string>;
 };
 
 type RunningChrome = {
@@ -946,12 +948,63 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 		}
 	};
 
-	const evictContextCookies = async (
+	const MAX_VISITED_ORIGINS = 500;
+	const ORIGIN_STORAGE_TYPES = "local_storage,indexeddb,cache_storage,service_workers,file_systems";
+
+	const parseHttpOrigin = (rawUrl: string): { origin: string; hostname: string } | undefined => {
+		try {
+			const parsed = new URL(rawUrl);
+			if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+			const hostname = parsed.hostname.toLowerCase();
+			if (!hostname) return undefined;
+			return { origin: parsed.origin, hostname };
+		} catch {
+			return undefined;
+		}
+	};
+
+	const recordVisitedOrigin = (state: BotContextState, rawUrl: string): void => {
+		const parsed = parseHttpOrigin(rawUrl);
+		if (!parsed) return;
+		if (
+			state.visitedOrigins.size < MAX_VISITED_ORIGINS ||
+			state.visitedOrigins.has(parsed.origin)
+		) {
+			state.visitedOrigins.add(parsed.origin);
+		}
+	};
+
+	const collectFrameOrigins = (node: unknown, out: Set<string>): void => {
+		if (!node || typeof node !== "object") return;
+		const tree = node as {
+			frame?: { securityOrigin?: unknown; url?: unknown };
+			childFrames?: unknown;
+		};
+		const frame = tree.frame;
+		if (frame) {
+			const candidate =
+				typeof frame.securityOrigin === "string" && frame.securityOrigin !== "null"
+					? frame.securityOrigin
+					: typeof frame.url === "string"
+						? frame.url
+						: "";
+			const parsed = parseHttpOrigin(candidate);
+			if (parsed) out.add(parsed.origin);
+		}
+		if (Array.isArray(tree.childFrames)) {
+			for (const child of tree.childFrames) collectFrameOrigins(child, out);
+		}
+	};
+
+	const evictContextSiteData = async (
 		chrome: RunningChrome,
 		botKey: string,
 		state: BotContextState,
 		websites: readonly string[],
 	): Promise<boolean> => {
+		let cleared = false;
+
+		// Step A: cookies (isolated so a storage/DOMStorage error never skips cookie eviction or disk persistence).
 		try {
 			const res = await chrome.client.send("Storage.getCookies", {
 				browserContextId: state.browserContextId,
@@ -964,39 +1017,131 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 				if (host && hostMatchesWebsites(host, websites)) matching.push(cookie);
 				else kept.push(cookie);
 			}
-			if (matching.length === 0) return false;
-			const firstTab = state.tabs[0];
-			if (firstTab) {
-				for (const cookie of matching) {
-					await chrome.client
-						.send(
-							"Network.deleteCookies",
-							{
-								name: cookie.name,
-								domain: cookie.domain,
-								...(cookie.path ? { path: cookie.path } : {}),
-							},
-							firstTab.sessionId,
-						)
-						.catch(() => {});
-				}
-			} else {
-				// No open tab session to issue Network.deleteCookies: clear the browser context and restore non-matching cookies.
-				await chrome.client.send("Storage.clearCookies", {
-					browserContextId: state.browserContextId,
-				});
-				if (kept.length > 0) {
-					await chrome.client.send("Storage.setCookies", {
+			if (matching.length > 0) {
+				const firstTab = state.tabs[0];
+				if (firstTab) {
+					for (const cookie of matching) {
+						await chrome.client
+							.send(
+								"Network.deleteCookies",
+								{
+									name: cookie.name,
+									domain: cookie.domain,
+									...(cookie.path ? { path: cookie.path } : {}),
+								},
+								firstTab.sessionId,
+							)
+							.catch(() => {});
+					}
+				} else {
+					// No open tab session to issue Network.deleteCookies: clear the browser context and restore non-matching cookies.
+					await chrome.client.send("Storage.clearCookies", {
 						browserContextId: state.browserContextId,
-						cookies: kept,
 					});
+					if (kept.length > 0) {
+						await chrome.client.send("Storage.setCookies", {
+							browserContextId: state.browserContextId,
+							cookies: kept,
+						});
+					}
+				}
+				await persistBotCookies(chrome, botKey, state);
+				cleared = true;
+			}
+		} catch {
+			// Best-effort cookie eviction; continue to origin storage eviction.
+		}
+
+		// Step B: origin storage (localStorage, sessionStorage, IndexedDB, cache_storage, service_workers, file_systems).
+		// Only runs with an existing tab sessionId bound to `state.browserContextId` (never browser-level undefined, and
+		// never spawns a temp target during startup/teardown races).
+		const firstTab = state.tabs[0];
+		if (!firstTab) return cleared;
+
+		const targetOrigins = new Set<string>();
+		for (const raw of websites) {
+			const host = raw.trim().toLowerCase().replace(/^\.+/, "");
+			if (!host) continue;
+			const httpsOrigin = parseHttpOrigin(`https://${host}`);
+			if (httpsOrigin) targetOrigins.add(httpsOrigin.origin);
+			const httpOrigin = parseHttpOrigin(`http://${host}`);
+			if (httpOrigin) targetOrigins.add(httpOrigin.origin);
+		}
+		for (const origin of state.visitedOrigins) {
+			const parsed = parseHttpOrigin(origin);
+			if (parsed && hostMatchesWebsites(parsed.hostname, websites))
+				targetOrigins.add(parsed.origin);
+		}
+
+		const openTabOrigins = new Set<string>();
+		const tabMatchingOrigins = new Map<TabState, Set<string>>();
+		for (const tab of state.tabs) {
+			const tabOrigins = new Set<string>();
+			const topParsed = parseHttpOrigin(tab.url);
+			if (topParsed) {
+				openTabOrigins.add(topParsed.origin);
+				if (hostMatchesWebsites(topParsed.hostname, websites)) {
+					tabOrigins.add(topParsed.origin);
+					targetOrigins.add(topParsed.origin);
 				}
 			}
-			await persistBotCookies(chrome, botKey, state);
-			return true;
-		} catch {
-			return false;
+			try {
+				const frameRes = await chrome.client.send("Page.getFrameTree", undefined, tab.sessionId);
+				const frameOrigins = new Set<string>();
+				collectFrameOrigins(frameRes.frameTree, frameOrigins);
+				for (const origin of frameOrigins) {
+					const parsed = parseHttpOrigin(origin);
+					if (parsed && hostMatchesWebsites(parsed.hostname, websites)) {
+						tabOrigins.add(parsed.origin);
+						targetOrigins.add(parsed.origin);
+					}
+				}
+			} catch {
+				// Best-effort frame tree inspection.
+			}
+			if (tabOrigins.size > 0) tabMatchingOrigins.set(tab, tabOrigins);
 		}
+
+		// Probe and clear DOMStorage (sessionStorage & localStorage) via CDP directly — never Runtime.evaluate on untrusted pages.
+		for (const [tab, origins] of tabMatchingOrigins) {
+			try {
+				await chrome.client.send("DOMStorage.enable", undefined, tab.sessionId);
+				for (const origin of origins) {
+					for (const isLocalStorage of [true, false]) {
+						const storageId = { securityOrigin: origin, isLocalStorage };
+						const items = await chrome.client
+							.send("DOMStorage.getDOMStorageItems", { storageId }, tab.sessionId)
+							.catch(() => undefined);
+						if (Array.isArray(items?.entries) && items.entries.length > 0) cleared = true;
+						await chrome.client
+							.send("DOMStorage.clear", { storageId }, tab.sessionId)
+							.catch(() => {});
+					}
+				}
+			} catch {
+				// Best-effort DOMStorage eviction for this tab.
+			} finally {
+				await chrome.client.send("DOMStorage.disable", undefined, tab.sessionId).catch(() => {});
+			}
+		}
+
+		// Probe quota usage and clear persistent origin storage scoped strictly to `firstTab.sessionId` (this bot's context).
+		for (const origin of targetOrigins) {
+			const quota = await chrome.client
+				.send("Storage.getUsageAndQuota", { origin }, firstTab.sessionId)
+				.catch(() => undefined);
+			if (typeof quota?.usage === "number" && quota.usage > 0) cleared = true;
+			await chrome.client
+				.send(
+					"Storage.clearDataForOrigin",
+					{ origin, storageTypes: ORIGIN_STORAGE_TYPES },
+					firstTab.sessionId,
+				)
+				.catch(() => {});
+			if (!openTabOrigins.has(origin)) state.visitedOrigins.delete(origin);
+		}
+
+		return cleared;
 	};
 
 	const stopChrome = async (): Promise<void> => {
@@ -1328,6 +1473,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			frameSeq: 0,
 			...(downloadStagingDir ? { downloadStagingDir } : {}),
 			uploadEntries: [],
+			visitedOrigins: new Set(),
 		};
 		bots.set(botKey, state);
 		try {
@@ -1358,7 +1504,15 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 		try {
 			const info = await chrome.client.send("Target.getTargetInfo", { targetId: tab.targetId });
 			const targetInfo = info.targetInfo as { url?: unknown; title?: unknown } | undefined;
-			if (typeof targetInfo?.url === "string") tab.url = targetInfo.url;
+			if (typeof targetInfo?.url === "string") {
+				tab.url = targetInfo.url;
+				for (const botState of bots.values()) {
+					if (botState.tabs.includes(tab)) {
+						recordVisitedOrigin(botState, tab.url);
+						break;
+					}
+				}
+			}
 			if (typeof targetInfo?.title === "string") tab.title = targetInfo.title;
 		} catch {
 			// Best-effort metadata refresh.
@@ -2753,7 +2907,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			// Only touch live Chrome if it is already running — never launch Chrome on a Vault delete/update.
 			if (!running || running.child.exitCode !== null) return;
 			for (const [botKey, state] of bots) {
-				await evictContextCookies(running, botKey, state, websites);
+				await evictContextSiteData(running, botKey, state, websites);
 			}
 		},
 
@@ -2764,7 +2918,7 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			if (!running || running.child.exitCode !== null) return removedDisk;
 			const state = bots.get(botKey);
 			if (!state) return removedDisk;
-			const removedLive = await evictContextCookies(running, botKey, state, websites);
+			const removedLive = await evictContextSiteData(running, botKey, state, websites);
 			return removedDisk || removedLive;
 		},
 

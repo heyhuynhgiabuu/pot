@@ -66,8 +66,8 @@ export type AppGoogle = {
 
 /**
  * One catalog app's page: its mark, name and one line, its state, the one button (Connect, Reconnect or Disconnect — the
- * last behind a plain question), Accounts (there is only "Default"), Tool permissions (when connected; Read tools preview
- * before connecting), Information, and the honest note about what the connection can do.
+ * last behind a plain question), Accounts (default plus any additional accounts), Tool permissions (when connected; Read
+ * tools preview before connecting), Information, and the honest note about what the connection can do.
  */
 export function AppDetail(
 	props: {
@@ -296,7 +296,11 @@ export function AppDetail(
 				<div
 					className="confirm"
 					role="alertdialog"
-					aria-label={`Disconnect ${preset.label}?`}
+					aria-label={
+						account === DEFAULT_ACCOUNT
+							? `Disconnect ${preset.label}?`
+							: `Disconnect ${preset.label} (${accountLabel(account)})?`
+					}
 					onKeyDown={(event) => {
 						if (event.key !== "Escape") return;
 						event.preventDefault();
@@ -304,7 +308,7 @@ export function AppDetail(
 						if (!busy) closeQuestion();
 					}}
 				>
-					<p>{disconnectQuestion(preset)}</p>
+					<p>{disconnectQuestion(preset, account)}</p>
 					<div className="card-actions">
 						<button
 							type="button"

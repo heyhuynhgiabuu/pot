@@ -407,7 +407,7 @@ test("sign-in: the owner's client, Google's fixed metadata, offline+consent, PKC
 		assert.equal(url.searchParams.get("client_id"), CLIENT_ID);
 		// Google issues a refresh token only for an offline grant, and asks again for consent each time (§2 point 4, §9).
 		assert.equal(url.searchParams.get("access_type"), "offline");
-		assert.equal(url.searchParams.get("prompt"), "consent");
+		assert.equal(url.searchParams.get("prompt"), "select_account consent");
 		// Everything the catalog's flow kept (§5): PKCE S256, a state, the exact redirect, the scope.
 		assert.equal(url.searchParams.get("response_type"), "code");
 		assert.equal(url.searchParams.get("code_challenge_method"), "S256");

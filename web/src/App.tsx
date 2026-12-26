@@ -853,7 +853,7 @@ export function App() {
 		| {
 				server?: string;
 				bot?: { slug: string; name: string };
-				returned?: { presetId: string; outcome: string };
+				returned?: { presetId: string; outcome: string; account?: string };
 				/** The bot whose chat was open as the dialog opened: an app page's per-tool switches are its (undefined: read-only). */
 				openBot?: string;
 		  }

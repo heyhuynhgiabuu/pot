@@ -11,9 +11,10 @@
 // Both are also the two origins the OAuth fetch may reach (§5: "the exact-origin fetch (accounts.google.com,
 // oauth2.googleapis.com)").
 //
-// `access_type=offline` and `prompt=consent` are added to the authorize URL by the flow (connector-oauth.ts): Google issues
-// a refresh token only for an offline grant, and asks again for consent each time so a re-sign-in really returns one
-// (design §2 point 4, §9: every app got a refresh token in the spike).
+// `access_type=offline` and `prompt=select_account consent` are added to the authorize URL by the flow
+// (connector-oauth.ts): Google issues a refresh token only for an offline grant, and asking for both account selection
+// and consent guarantees multi-account sign-in never silently re-grants an active Chrome session's old account while
+// still returning a refresh token (design §2 point 4, §9).
 //
 // The issuer and the two origins a sign-in may reach live in `google-oauth-origins.ts`, a pure module with no `node:*`
 // import, because the browser bundle reads them through `connector-presets.ts`; this file adds the endpoints, the authorize
@@ -26,10 +27,10 @@ export const GOOGLE_AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oaut
 /** Google's token endpoint (§8, read 2026-12-01; the spike's exchange and refresh used it). */
 export const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 
-/** What a Google authorize URL carries so the grant comes back with a refresh token (§2 point 4). */
+/** What a Google authorize URL carries so the owner can pick the right account and always get a refresh token (§2 point 4). */
 export const GOOGLE_AUTHORIZE_PARAMS: readonly (readonly [string, string])[] = [
 	["access_type", "offline"],
-	["prompt", "consent"],
+	["prompt", "select_account consent"],
 ];
 
 /**
