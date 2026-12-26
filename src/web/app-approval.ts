@@ -5,6 +5,11 @@ import {
 	connectorSubject,
 	knownConnectorAction,
 } from "../core/connector-words.ts";
+import {
+	argsOutboundSensitive,
+	detectOutboundSensitive,
+	redactOutboundArgs,
+} from "../core/outbound-pii.ts";
 import { argsLookLikeSecret, looksLikeSecret, redactSecretArgs } from "../core/secret-guard.ts";
 import { presetByServerName } from "../shared/connector-presets.ts";
 
@@ -50,16 +55,13 @@ function previewForCard(
 	text: string,
 	surface: "card" | "history",
 ): { args?: unknown; text: string; complete?: true } {
-	if (
-		/^\[redacted: arguments look like (?:a private key|an API key or token|a password|a card number|a key or token)\]$/.test(
-			text,
-		)
-	)
-		return { text };
+	if (/^\[redacted: arguments look like [^\]]+\]$/.test(text)) return { text };
 	try {
 		const args: unknown = JSON.parse(text);
 		if (argsLookLikeSecret(args) || looksLikeSecret(text) || hasCredentialField(args))
 			return { args: redactSecretArgs(args), text: "", complete: true };
+		if (argsOutboundSensitive(args) || detectOutboundSensitive(text))
+			return { args: redactOutboundArgs(args), text: "", complete: true };
 		return { args, text: surface === "history" ? text : "", complete: true };
 	} catch {
 		return { args: completeFields(text), text: "" };
@@ -78,7 +80,7 @@ function completeFields(text: string): unknown {
 			if (!/… \(\d+ more characters?\)$/.test(pair)) return undefined;
 		}
 	}
-	return redactSecretArgs(complete);
+	return redactOutboundArgs(redactSecretArgs(complete));
 }
 
 function hasCredentialField(value: unknown): boolean {
@@ -138,7 +140,12 @@ function requestSummary(
 
 function safeSubject(server: string, tool: string, args: unknown): string | undefined {
 	const subject = connectorSubject(server, tool, args);
-	return subject && !looksLikeSecret(subject) && !hasCredentialField(subject) ? subject : undefined;
+	return subject &&
+		!looksLikeSecret(subject) &&
+		!hasCredentialField(subject) &&
+		!detectOutboundSensitive(subject)
+		? subject
+		: undefined;
 }
 
 function field(value: unknown, key: string): unknown {
