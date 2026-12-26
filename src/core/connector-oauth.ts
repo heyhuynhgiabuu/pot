@@ -11,7 +11,7 @@
 //    (`google-oauth.ts`), and the client the OWNER created, kept once in the vault (`google-client`) rather than copied
 //    into each grant. `startAuthorization`, `exchangeAuthorizationCode` and `refreshAuthorization` are called directly
 //    (`pi-mcp/dist/oauth/flow.d.ts:72-82` start, `:90-94` exchange, `:95-97` refresh; pi-mcp 1.7.0), with
-//    `access_type=offline` and `prompt=consent` added to the authorize URL so Google returns a refresh token.
+//    `access_type=offline` and `prompt=select_account consent` added to the authorize URL so Google shows the account chooser and returns a refresh token.
 //
 // What this guarantees, and why each part exists:
 //  - The flow state (PKCE verifier, `state`, the half-made client) lives in ONE in-memory store per attempt and dies with
@@ -421,8 +421,8 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 
 	/**
 	 * A `static-oauth` start (docs/google-design.md §5, slice A): the owner's client and Google's FIXED metadata, so
-	 * nothing is discovered and nothing is registered. `access_type=offline` and `prompt=consent` are what make Google
-	 * return a refresh token (§2 point 4, §9).
+	 * nothing is discovered and nothing is registered. `access_type=offline` and `prompt=select_account consent` let the
+	 * owner pick the right account (multi-account sign-in) and make Google return a refresh token (§2 point 4, §9).
 	 */
 	async function startStatic(
 		preset: ConnectorPreset,

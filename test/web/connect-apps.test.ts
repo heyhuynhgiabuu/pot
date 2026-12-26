@@ -3327,6 +3327,8 @@ test("the app page asks plainly before it disconnects, then calls DELETE and rel
 	);
 	assert.match(dialog, /navigate: \(url\) => window\.location\.assign\(url\)/);
 	assert.equal(disconnectQuestion(NOTION).startsWith("Disconnect Notion?"), true);
+	assert.equal(disconnectQuestion(NOTION, "default").startsWith("Disconnect Notion?"), true);
+	assert.equal(disconnectQuestion(NOTION, "work").startsWith("Disconnect Notion (work)?"), true);
 });
 
 test("the stored return is read once by the app and cleared (source); the dialog keeps the button busy, labels and refocuses (source)", () => {

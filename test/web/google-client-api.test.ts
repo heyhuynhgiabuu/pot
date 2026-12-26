@@ -690,7 +690,7 @@ test("each app signs in over its own callback path; a bot then sees only that ap
 			const preset = CONNECTOR_PRESETS.find((one) => one.id === id);
 			assert.equal(url.searchParams.get("scope"), preset?.scope);
 			assert.equal(url.searchParams.get("access_type"), "offline");
-			assert.equal(url.searchParams.get("prompt"), "consent");
+			assert.equal(url.searchParams.get("prompt"), "select_account consent");
 			r.issuer.challenge(started.json.authorizeUrl);
 			const state = url.searchParams.get("state") as string;
 			const done = await r.secure("POST", "/api/connectors/oauth/finish", {
