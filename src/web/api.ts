@@ -71,6 +71,7 @@ import {
 	getOwnerLocation,
 	getOwnerTimezone,
 	getQuietHours,
+	getRoutinesPaused,
 	listRoutines,
 	OwnerDoc,
 	RoutineDoc,
@@ -79,7 +80,7 @@ import {
 	saveOwnerLocation,
 	saveQuietHours,
 } from "../core/routine-store.ts";
-import { ONCE_DONE, TEST_RUNNING } from "../core/routines.ts";
+import { ALL_ROUTINES_PAUSED, ONCE_DONE, TEST_RUNNING } from "../core/routines.ts";
 import { readRunReceipt } from "../core/run-receipt.ts";
 import {
 	defaultTimeZone,
@@ -1310,7 +1311,8 @@ async function routineDto(
  */
 export async function routinesApi(bot: BotHarness, slug: string): Promise<ApiResult> {
 	const { record } = await resolveBot(bot, slug);
-	const stored = (await bot.harness.snapshot(OwnerDoc, ctx))?.timezone ?? "";
+	const owner = await bot.harness.snapshot(OwnerDoc, ctx);
+	const stored = owner?.timezone ?? "";
 	const zone = stored || defaultTimeZone();
 	const now = bot.now();
 	const routines = await listRoutines(bot.harness, record.conversationId);
@@ -1319,6 +1321,8 @@ export async function routinesApi(bot: BotHarness, slug: string): Promise<ApiRes
 		json: {
 			timezone: zone,
 			autoDetected: stored === "",
+			allPaused: Boolean(owner?.routinesPaused),
+			allPausedAt: owner?.routinesPaused?.at ?? null,
 			now,
 			routines: await Promise.all(
 				routines.map(async (routine) =>
@@ -1408,6 +1412,7 @@ export async function testRoutineApi(
 	);
 	await bot.routines.cancel(result.cancel);
 	// One test at a time per routine, the same rule the bot's own `routine` tool obeys (routines.ts `test`).
+	if (result.globallyPaused) throw new HttpError(409, ALL_ROUTINES_PAUSED);
 	if (result.testRunning) throw new HttpError(409, TEST_RUNNING);
 	if (result.error) throw new HttpError(404, result.text);
 	return { status: 202, json: { ok: true, text: result.text } };
@@ -1423,6 +1428,9 @@ export async function missedRoutineApi(
 	const record = await routineOf(bot, slug, id);
 	if (typeof body.run !== "boolean") throw new HttpError(400, '"run" must be true or false');
 	const run = body.run;
+	if (run && (await getRoutinesPaused(bot.harness))) {
+		throw new HttpError(409, ALL_ROUTINES_PAUSED);
+	}
 	const resolved = await bot.harness.commit(
 		(tx) => bot.routines.ops.missed(tx, record.conversationId, id, run),
 		ctx,
@@ -1448,6 +1456,49 @@ export async function deleteRoutineApi(
 	await bot.routines.cancel(result.cancel);
 	if (result.error) throw new HttpError(404, result.text);
 	return { status: 200, json: { ok: true } };
+}
+
+/** `GET /api/settings/routines`: whether the owner has globally paused all routines across every bot. */
+export async function routinesPauseApi(bot: BotHarness): Promise<ApiResult> {
+	const paused = await getRoutinesPaused(bot.harness);
+	return {
+		status: 200,
+		json: {
+			paused: Boolean(paused),
+			pausedAt: paused?.at ?? null,
+			...(paused?.reason ? { reason: paused.reason } : {}),
+		},
+	};
+}
+
+/** `PUT /api/settings/routines { paused: boolean, reason?: string }`: toggle the global routine kill switch. */
+export async function setRoutinesPauseApi(
+	bot: BotHarness,
+	body: Record<string, unknown>,
+): Promise<ApiResult> {
+	if (typeof body.paused !== "boolean") {
+		throw new HttpError(400, '"paused" must be true or false');
+	}
+	let reason: string | undefined;
+	if (body.reason !== undefined) {
+		if (typeof body.reason !== "string") throw new HttpError(400, '"reason" must be text');
+		const trimmed = body.reason.trim();
+		if (trimmed.length > 200) throw new HttpError(400, '"reason" must be 200 characters or fewer');
+		if (trimmed.length > 0) reason = trimmed;
+	}
+	if (body.paused) {
+		const saved = await bot.pauseAllRoutines(reason);
+		return {
+			status: 200,
+			json: {
+				paused: true,
+				pausedAt: saved.at,
+				...(saved.reason ? { reason: saved.reason } : {}),
+			},
+		};
+	}
+	await bot.resumeAllRoutines();
+	return { status: 200, json: { paused: false, pausedAt: null } };
 }
 
 /** `GET /api/settings/quiet-hours`: the owner's quiet hours toggle and HH:MM window in the owner's timezone. */

@@ -45,6 +45,8 @@ export type BrowserSessionStore = {
 	hasData(slug: string): boolean;
 	/** Remove all saved cookies matching any host in `websites` across every bot session file on disk. */
 	forgetWebsites(websites: readonly string[]): void;
+	/** Remove saved cookies matching any host in `websites` for one bot only; returns `true` iff any cookie was removed. */
+	forgetBotWebsites(slug: string, websites: readonly string[]): boolean;
 };
 
 const VALID_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -150,6 +152,19 @@ export function createBrowserSessionStore(
 			return existsSync(fileFor(slug));
 		},
 
+		forgetBotWebsites(slug, websites) {
+			if (websites.length === 0 || !VALID_SLUG_RE.test(slug)) return false;
+			const loaded = this.load(slug);
+			if (!loaded) return false;
+			const kept = loaded.cookies.filter((cookie) => {
+				const host = cookie.domain.replace(/^\.+/, "").toLowerCase();
+				return !host || !hostMatchesWebsites(host, websites);
+			});
+			if (kept.length === loaded.cookies.length) return false;
+			this.save(slug, kept);
+			return true;
+		},
+
 		forgetWebsites(websites) {
 			if (websites.length === 0) return;
 			let entries: string[];
@@ -161,16 +176,7 @@ export function createBrowserSessionStore(
 			for (const name of entries) {
 				if (!name.endsWith(".json")) continue;
 				const slug = name.slice(0, -".json".length);
-				if (!VALID_SLUG_RE.test(slug)) continue;
-				const loaded = this.load(slug);
-				if (!loaded) continue;
-				const kept = loaded.cookies.filter((cookie) => {
-					const host = cookie.domain.replace(/^\.+/, "").toLowerCase();
-					return !host || !hostMatchesWebsites(host, websites);
-				});
-				if (kept.length !== loaded.cookies.length) {
-					this.save(slug, kept);
-				}
+				this.forgetBotWebsites(slug, websites);
 			}
 		},
 	};

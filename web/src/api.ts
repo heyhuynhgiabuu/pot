@@ -431,11 +431,21 @@ export type QuietHoursInfo = {
 	timezone: string;
 };
 
+export type RoutinesPauseInfo = {
+	paused: boolean;
+	pausedAt: number | null;
+	reason?: string;
+};
+
 export type RoutinesInfo = {
 	/** The owner's time zone: every time above is already in it. */
 	timezone: string;
 	/** Nobody has chosen one: it is the server's own zone. */
 	autoDetected: boolean;
+	/** Whether the owner has globally paused all routines across every bot. */
+	allPaused?: boolean;
+	/** Epoch ms when global routine pause was enabled, or null when active. */
+	allPausedAt?: number | null;
 	/** The server clock the next-run sentences were made against. */
 	now: number;
 	routines: RoutineInfo[];
@@ -1172,6 +1182,11 @@ export const api = {
 		call("PUT", "/api/settings/location", patch),
 	/** Quiet hours setting (OFF by default; defers external phone alerts). */
 	quietHours: (): Promise<QuietHoursInfo> => call("GET", "/api/settings/quiet-hours"),
+	/** Global routine kill switch state across all bots. */
+	routinesPause: (): Promise<RoutinesPauseInfo> => call("GET", "/api/settings/routines"),
+	/** Toggle global routine pause across all bots without modifying individual switches. */
+	setRoutinesPause: (paused: boolean): Promise<RoutinesPauseInfo> =>
+		call("PUT", "/api/settings/routines", { paused }),
 	/** Save quiet hours toggle or HH:MM window. */
 	setQuietHours: (patch: {
 		enabled?: boolean;

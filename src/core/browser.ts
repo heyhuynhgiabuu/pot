@@ -132,6 +132,8 @@ export type Browser = {
 	clearData(botKey: string): Promise<boolean>;
 	/** Evict saved and live browser cookies matching `websites` (never launches Chrome if not already running). */
 	forgetWebsites(websites: readonly string[]): Promise<void>;
+	/** Evict saved and live browser cookies matching `websites` for one bot only. */
+	forgetBotWebsites(botKey: string, websites: readonly string[]): Promise<boolean>;
 	close(): Promise<void>;
 };
 
@@ -1600,6 +1602,12 @@ export function createBrowser(options: BrowserOptions): Browser {
 			} else {
 				sessionStore.forgetWebsites(websites);
 			}
+		},
+		async forgetBotWebsites(botKey, websites) {
+			if (engine.forgetBotWebsites) {
+				return engine.forgetBotWebsites(botKey, websites);
+			}
+			return sessionStore.forgetBotWebsites(botKey, websites);
 		},
 		async close() {
 			lastSnapshots.clear();

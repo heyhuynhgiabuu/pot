@@ -265,6 +265,19 @@
 	font-size: var(--text-meta);
 }
 
+.browser-notice {
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 12px;
+	background: var(--raised);
+	border-bottom: 1px solid var(--line);
+	color: var(--ink-2);
+	font-size: var(--text-meta);
+}
+
 .browser-popover {
 	position: absolute;
 	top: calc(100% + 4px);

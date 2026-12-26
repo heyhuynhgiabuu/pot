@@ -49,10 +49,12 @@ import {
 	resetApi,
 	resolveBot,
 	routinesApi,
+	routinesPauseApi,
 	setBotSpendLimitApi,
 	setHostsApi,
 	setLocationApi,
 	setPrimaryApi,
+	setRoutinesPauseApi,
 	setSpendLimitApi,
 	setTimezoneApi,
 	spendLimitApi,
@@ -91,6 +93,7 @@ import {
 import { getAvatarApi, putAvatarApi } from "./avatar-api.ts";
 import {
 	browserControlApi,
+	browserForgetSiteApi,
 	browserFrameApi,
 	browserHandoffApi,
 	browserInputApi,
@@ -967,6 +970,12 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			handler: ({ params, body }) => browserHandoffApi(bot, params[0] as string, body),
 		},
 		{
+			method: "POST",
+			pattern: new RegExp(`^/api/bots/${SLUG}/browser/forget-site$`),
+			body: true,
+			handler: ({ params, body }) => browserForgetSiteApi(bot, params[0] as string, body),
+		},
+		{
 			method: "PUT",
 			pattern: new RegExp(`^/api/bots/${SLUG}/hosts$`),
 			body: true,
@@ -1416,6 +1425,17 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
 			pattern: /^\/api\/settings\/location$/,
 			body: true,
 			handler: ({ body }) => setLocationApi(bot, body),
+		},
+		{
+			method: "GET",
+			pattern: /^\/api\/settings\/routines$/,
+			handler: () => routinesPauseApi(bot),
+		},
+		{
+			method: "PUT",
+			pattern: /^\/api\/settings\/routines$/,
+			body: true,
+			handler: ({ body }) => setRoutinesPauseApi(bot, body),
 		},
 		{
 			method: "GET",

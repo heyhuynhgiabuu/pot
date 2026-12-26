@@ -214,6 +214,8 @@ export type BrowserEngine = {
 	clearBotData(botKey: string): Promise<boolean>;
 	/** Evict cookies matching `websites` from persisted sessions and (if already running) live Chrome contexts. */
 	forgetWebsites?(websites: readonly string[]): Promise<void>;
+	/** Evict cookies matching `websites` for one bot only (persisted session and live Chrome context if running). */
+	forgetBotWebsites?(botKey: string, websites: readonly string[]): Promise<boolean>;
 	activeBots(): number;
 	close(): Promise<void>;
 };
@@ -941,6 +943,59 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			});
 		} catch {
 			// Ignore individual cookie restore failures.
+		}
+	};
+
+	const evictContextCookies = async (
+		chrome: RunningChrome,
+		botKey: string,
+		state: BotContextState,
+		websites: readonly string[],
+	): Promise<boolean> => {
+		try {
+			const res = await chrome.client.send("Storage.getCookies", {
+				browserContextId: state.browserContextId,
+			});
+			const cookies = mapCdpCookies(res.cookies);
+			const matching: typeof cookies = [];
+			const kept: typeof cookies = [];
+			for (const cookie of cookies) {
+				const host = cookie.domain.replace(/^\.+/, "").toLowerCase();
+				if (host && hostMatchesWebsites(host, websites)) matching.push(cookie);
+				else kept.push(cookie);
+			}
+			if (matching.length === 0) return false;
+			const firstTab = state.tabs[0];
+			if (firstTab) {
+				for (const cookie of matching) {
+					await chrome.client
+						.send(
+							"Network.deleteCookies",
+							{
+								name: cookie.name,
+								domain: cookie.domain,
+								...(cookie.path ? { path: cookie.path } : {}),
+							},
+							firstTab.sessionId,
+						)
+						.catch(() => {});
+				}
+			} else {
+				// No open tab session to issue Network.deleteCookies: clear the browser context and restore non-matching cookies.
+				await chrome.client.send("Storage.clearCookies", {
+					browserContextId: state.browserContextId,
+				});
+				if (kept.length > 0) {
+					await chrome.client.send("Storage.setCookies", {
+						browserContextId: state.browserContextId,
+						cookies: kept,
+					});
+				}
+			}
+			await persistBotCookies(chrome, botKey, state);
+			return true;
+		} catch {
+			return false;
 		}
 	};
 
@@ -2698,37 +2753,19 @@ export function createCdpBrowserEngine(options: CdpEngineOptions = {}): BrowserE
 			// Only touch live Chrome if it is already running — never launch Chrome on a Vault delete/update.
 			if (!running || running.child.exitCode !== null) return;
 			for (const [botKey, state] of bots) {
-				try {
-					const res = await running.client.send("Storage.getCookies", {
-						browserContextId: state.browserContextId,
-					});
-					const cookies = mapCdpCookies(res.cookies);
-					const matching = cookies.filter((cookie) => {
-						const host = cookie.domain.replace(/^\.+/, "").toLowerCase();
-						return Boolean(host && hostMatchesWebsites(host, websites));
-					});
-					if (matching.length === 0) continue;
-					const firstTab = state.tabs[0];
-					if (firstTab) {
-						for (const cookie of matching) {
-							await running.client
-								.send(
-									"Network.deleteCookies",
-									{
-										name: cookie.name,
-										domain: cookie.domain,
-										...(cookie.path ? { path: cookie.path } : {}),
-									},
-									firstTab.sessionId,
-								)
-								.catch(() => {});
-						}
-					}
-					await persistBotCookies(running, botKey, state);
-				} catch {
-					// Best-effort live cookie eviction.
-				}
+				await evictContextCookies(running, botKey, state, websites);
 			}
+		},
+
+		async forgetBotWebsites(botKey, websites) {
+			if (websites.length === 0) return false;
+			const removedDisk = sessionStore ? sessionStore.forgetBotWebsites(botKey, websites) : false;
+			// Never launch Chrome if it is not already running.
+			if (!running || running.child.exitCode !== null) return removedDisk;
+			const state = bots.get(botKey);
+			if (!state) return removedDisk;
+			const removedLive = await evictContextCookies(running, botKey, state, websites);
+			return removedDisk || removedLive;
 		},
 
 		activeBots() {
