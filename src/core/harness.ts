@@ -73,6 +73,7 @@ import {
 import { Reactions } from "./reactions.ts";
 import { logHarnessReports } from "./report-log.ts";
 import { Responsibility } from "./responsibility.ts";
+import type { RoutinesPausedState } from "./routine-store.ts";
 import { getDefaultModel } from "./routine-store.ts";
 import type { Routines } from "./routines.ts";
 import { createRoutines } from "./routines.ts";
@@ -176,6 +177,10 @@ export type BotHarness = {
 	}>;
 	/** Change the owner's time zone (IANA name); every enabled routine of every bot is rescheduled in it (routines.ts). */
 	setOwnerTimezone(zone: string): Promise<string>;
+	/** Pause all routines across all bots without modifying individual `enabled` flags. */
+	pauseAllRoutines(reason?: string): Promise<RoutinesPausedState>;
+	/** Resume all routines that remain individually enabled across all bots. */
+	resumeAllRoutines(): Promise<number>;
 	/** Whether this run records a trace right now (run-trace.ts): false when the switch is off, and false again once a write failure stopped the recorder mid-run. */
 	traceActive(): boolean;
 	/** True when the switch was on at startup and the recorder failed to open or stopped due to a write failure. */
@@ -922,6 +927,8 @@ export async function openBotHarness(options: {
 			push,
 			search: messageSearch,
 			setOwnerTimezone: (zone) => routines.setOwnerTimezone(zone),
+			pauseAllRoutines: (reason) => routines.pauseAllRoutines(reason),
+			resumeAllRoutines: () => routines.resumeAllRoutines(),
 			traceActive: () => runTrace?.active() ?? false,
 			traceStopped: () => traceEnabledAtStart && !(runTrace?.active() ?? false),
 			traceTools,

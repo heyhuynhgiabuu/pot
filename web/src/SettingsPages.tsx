@@ -14,6 +14,7 @@ import {
 	type ModelGroup,
 	type ProviderRow,
 	type QuietHoursInfo,
+	type RoutinesPauseInfo,
 	type SpendLimitInfo,
 	type TimezoneInfo,
 	UnauthorizedError,
@@ -89,6 +90,70 @@ function SendKeyRow() {
 }
 
 const CLOCK_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+/** Global kill switch for every bot's scheduled routines in Settings › General › Bots. */
+export function PauseAllRoutinesRow({ onUnauthorized }: { onUnauthorized: () => void }) {
+	const state = useLoad<RoutinesPauseInfo>(api.routinesPause, onUnauthorized);
+	const [override, setOverride] = useState<RoutinesPauseInfo>();
+	const current = override ?? state.data;
+	const [saving, setSaving] = useState(false);
+	const [notice, setNotice] = useState("");
+	const [error, setError] = useState("");
+
+	const toggle = async () => {
+		if (saving || !current) return;
+		const nextPaused = !current.paused;
+		setSaving(true);
+		setError("");
+		setNotice("");
+		try {
+			const saved = await api.setRoutinesPause(nextPaused);
+			setOverride(saved);
+			setNotice(saved.paused ? tr("All routines paused.") : tr("All routines resumed."));
+		} catch (cause) {
+			if (cause instanceof UnauthorizedError) onUnauthorized();
+			else setError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	const paused = current?.paused === true;
+	return (
+		<>
+			<SettingRow label={tr("Pause all routines")}>
+				{state.error ? <Alert message={state.error} live /> : null}
+				{!current && !state.error ? <div className="skeleton line" /> : null}
+				{current ? (
+					<button
+						type="button"
+						role="switch"
+						className={paused ? "switch on bare" : "switch bare"}
+						aria-checked={paused}
+						aria-label={tr("Pause all routines")}
+						aria-busy={saving}
+						onClick={() => void toggle()}
+					>
+						<span className="switch-track" aria-hidden="true">
+							<span className="switch-knob" />
+						</span>
+					</button>
+				) : null}
+			</SettingRow>
+			<p className="hint">
+				{tr(
+					"Stops every bot's scheduled routines without changing their individual switches. Resume anytime.",
+				)}
+			</p>
+			{error ? <Alert message={error} live /> : null}
+			{notice ? (
+				<p className="quiet" role="status">
+					{notice}
+				</p>
+			) : null}
+		</>
+	);
+}
 
 /** Quiet hours toggle and start/end window in Settings › General › On your phone. */
 export function QuietHoursRow({
@@ -327,6 +392,7 @@ export function GeneralPage({
 					) : null}
 				</SettingRow>
 				<LocationRow onUnauthorized={onUnauthorized} />
+				<PauseAllRoutinesRow onUnauthorized={onUnauthorized} />
 				<ImportMemoryRows onUnauthorized={onUnauthorized} />
 			</SettingGroup>
 			<SettingGroup id="phone" title={tr("On your phone")}>

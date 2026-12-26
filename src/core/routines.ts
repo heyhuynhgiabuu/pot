@@ -49,12 +49,13 @@ import {
 	splitSelfCheck,
 	weeklyReview,
 } from "./routine-feedback.ts";
-import type { Routine, RoutineNotify, RunRecord } from "./routine-store.ts";
+import type { Routine, RoutineNotify, RoutinesPausedState, RunRecord } from "./routine-store.ts";
 import {
 	DEFAULT_COALESCE_MS,
 	DEFAULT_MAX_RUNS_PER_HOUR,
 	getOwnerLocation,
 	getOwnerTimezone,
+	getRoutinesPaused,
 	listRoutines,
 	MAX_FAILURES,
 	MAX_NAME_CHARS,
@@ -485,7 +486,9 @@ async function reviveRoutines(
 ): Promise<number> {
 	const { docs } = await draftsOf(tx, conversationId);
 	let revived = 0;
-	const zone = (await tx.doc(OwnerDoc)).timezone || defaultTimeZone();
+	const owner = await tx.doc(OwnerDoc);
+	const globallyPaused = Boolean(owner.routinesPaused);
+	const zone = owner.timezone || defaultTimeZone();
 	for (const doc of docs) {
 		doc.missedPolicy ??= "catch-up";
 		doc.preauth ??= [];
@@ -532,6 +535,7 @@ async function reviveRoutines(
 				continue;
 			}
 		}
+		if (globallyPaused) continue;
 		if (
 			doc.pending &&
 			now - doc.pending.at > lateWindow(doc.schedule, zone, doc.pending.at) &&
@@ -661,7 +665,9 @@ async function record(
 		return;
 	}
 	if (!doc.enabled) return;
-	const zone = (await tx.doc(OwnerDoc)).timezone || defaultTimeZone();
+	const owner = await tx.doc(OwnerDoc);
+	if (owner.routinesPaused) return;
+	const zone = owner.timezone || defaultTimeZone();
 	const now = runtime.now();
 	const isInterval = doc.schedule.kind === "every" || doc.schedule.kind === "poll";
 	const base = onTime
@@ -864,6 +870,20 @@ function createFireTask(
 					(scheduled && (!routine.enabled || routine.pending?.task !== Number(task.id)))
 				)
 					return endTask(runtime, context); // deleted, paused or replaced while it slept
+				if ((scheduled || input.mode === "catchup") && (await getRoutinesPaused(runtime))) {
+					await runtime.commit(async (tx) => {
+						const doc = await tx.doc(RoutineDoc, conversationId, input.routine, input.routine);
+						if (scheduled) {
+							if (doc.pending?.task === Number(runtime.taskId)) doc.pending = null;
+						} else if (input.mode === "catchup" && doc.catchUpTask === Number(runtime.taskId)) {
+							doc.catchUpTask = null;
+							doc.missed = { at: input.at };
+							if (doc.catchUpFor === input.at) delete doc.catchUpFor;
+						}
+						return { status: "terminal", outcome: { status: "completed", result: null } };
+					}, context);
+					return;
+				}
 				const now = runtime.now();
 				const zone = await getOwnerTimezone(runtime);
 				if (scheduled) {
@@ -1375,8 +1395,13 @@ export type OpResult = {
 	error?: true;
 	/** `test` only: refused because a test of this routine is already queued or running (not a missing routine). */
 	testRunning?: true;
+	/** Refused because all routines are globally paused by the owner. */
+	globallyPaused?: true;
 	cancel: number[];
 };
+
+/** Plain sentence when an action is refused because the owner paused all routines. */
+export const ALL_ROUTINES_PAUSED = "All routines are paused. Resume them first.";
 const fail = (message: string): OpResult => ({ text: message, error: true, cancel: [] });
 
 export type RoutineParams = {
@@ -1522,9 +1547,14 @@ function createOps(fire: FireTask) {
 		doc.enabled = true;
 		doc.createdAt = now;
 		doc.createdBy = createdBy;
-		await scheduleNext(fire, tx, conversationId, doc, zone, now, now);
+		const globallyPaused = Boolean(owner.routinesPaused);
+		if (!globallyPaused) {
+			await scheduleNext(fire, tx, conversationId, doc, zone, now, now);
+		}
 		return {
-			text: `created ${describeRoutine(doc, zone)}. Times are in the time zone ${zone}.`,
+			text: globallyPaused
+				? `created ${describeRoutine(doc, zone)}. Times are in the time zone ${zone}. All routines are currently paused, so it will start running once you resume them.`
+				: `created ${describeRoutine(doc, zone)}. Times are in the time zone ${zone}.`,
 			cancel: [],
 		};
 	}
@@ -1552,7 +1582,9 @@ function createOps(fire: FireTask) {
 		const { docs } = await draftsOf(tx, conversationId);
 		const doc = findDraft(docs, reference);
 		if (!doc) return noRoutine(reference);
-		const zone = (await tx.doc(OwnerDoc)).timezone || defaultTimeZone();
+		const owner = await tx.doc(OwnerDoc);
+		const zone = owner.timezone || defaultTimeZone();
+		const globallyPaused = Boolean(owner.routinesPaused);
 		let schedule: Schedule | undefined;
 		if (params.schedule !== undefined) {
 			// A finished one-shot never fires again, so a new time means a new routine (the same rule as `resume`).
@@ -1631,7 +1663,11 @@ function createOps(fire: FireTask) {
 			doc.schedule = schedule;
 			if (doc.enabled && params.enabled !== false) {
 				if (doc.pending) cancel.push(doc.pending.task);
-				await scheduleNext(fire, tx, conversationId, doc, zone, now, now);
+				if (globallyPaused) {
+					doc.pending = null;
+				} else {
+					await scheduleNext(fire, tx, conversationId, doc, zone, now, now);
+				}
 			}
 		}
 		if (params.enabled === false) {
@@ -1648,7 +1684,11 @@ function createOps(fire: FireTask) {
 			doc.pausedNote = "";
 			doc.consecutiveFailures = 0;
 			if (doc.pending) cancel.push(doc.pending.task);
-			await scheduleNext(fire, tx, conversationId, doc, zone, now, now);
+			if (globallyPaused) {
+				doc.pending = null;
+			} else {
+				await scheduleNext(fire, tx, conversationId, doc, zone, now, now);
+			}
 		}
 		return {
 			text: `updated ${describeRoutine(doc, zone)}${clearedPreauth ? "; cleared its Allowed without asking permissions because its prompt or skill changed" : ""}`,
@@ -1684,7 +1724,9 @@ function createOps(fire: FireTask) {
 		const doc = findDraft(docs, reference);
 		if (!doc) return noRoutine(reference);
 		if (doc.done || (doc.schedule.kind === "once" && doc.missed)) return fail(ONCE_DONE);
-		const zone = (await tx.doc(OwnerDoc)).timezone || defaultTimeZone();
+		const owner = await tx.doc(OwnerDoc);
+		const zone = owner.timezone || defaultTimeZone();
+		const globallyPaused = Boolean(owner.routinesPaused);
 		const cancel: number[] = [];
 		doc.enabled = true;
 		if (doc.catchUpTask) cancel.push(doc.catchUpTask);
@@ -1692,6 +1734,13 @@ function createOps(fire: FireTask) {
 		doc.pausedNote = "";
 		doc.consecutiveFailures = 0;
 		if (doc.pending) cancel.push(doc.pending.task);
+		if (globallyPaused) {
+			doc.pending = null;
+			return {
+				text: `resumed ${describeRoutine(doc, zone)} (all routines are currently paused, so it will start once you resume all routines)`,
+				cancel,
+			};
+		}
 		await scheduleNext(fire, tx, conversationId, doc, zone, now, now);
 		return { text: `resumed ${describeRoutine(doc, zone)}`, cancel };
 	}
@@ -1723,6 +1772,9 @@ function createOps(fire: FireTask) {
 		const { docs } = await draftsOf(tx, conversationId);
 		const doc = findDraft(docs, reference);
 		if (!doc) return noRoutine(reference);
+		if ((await tx.doc(OwnerDoc)).routinesPaused) {
+			return { ...fail(ALL_ROUTINES_PAUSED), globallyPaused: true };
+		}
 		// `testedBy` (the tool task id) is written in the same commit that creates the test task, so a rerun of the
 		// tool after a crash finds the marker and starts nothing: exactly one test run per tool call.
 		if (testedBy > 0 && doc.testedBy.includes(testedBy))
@@ -1768,6 +1820,7 @@ function createOps(fire: FireTask) {
 		if (!doc.missed) return false;
 		const at = doc.missed.at;
 		if (run) {
+			if ((await tx.doc(OwnerDoc)).routinesPaused) return false;
 			if (doc.catchUpFor === at) return false;
 			if (doc.catchUpTask) {
 				const active = await tx.task(doc.catchUpTask as never);
@@ -1826,6 +1879,10 @@ export type Routines = {
 	 * already is changes nothing.
 	 */
 	setOwnerTimezone(zone: string): Promise<string>;
+	/** Pause all routines across all bots without modifying individual `enabled` flags. */
+	pauseAllRoutines(reason?: string): Promise<RoutinesPausedState>;
+	/** Resume all routines that remain individually enabled across all bots. */
+	resumeAllRoutines(): Promise<number>;
 };
 
 export type RoutinesOptions = {
@@ -2156,6 +2213,7 @@ export function createRoutines(options: RoutinesOptions = {}): Routines {
 			const owner = await tx.doc(OwnerDoc);
 			if (owner.timezone === zone) return; // already set: nothing moves, no routine is rescheduled
 			owner.timezone = zone;
+			if (owner.routinesPaused) return;
 			const effective = zone || defaultTimeZone();
 			const now = clock();
 			for (const bot of bots) {
@@ -2169,6 +2227,74 @@ export function createRoutines(options: RoutinesOptions = {}): Routines {
 		}, ctx);
 		await cancel(stale);
 		return zone || defaultTimeZone();
+	}
+
+	async function pauseAllRoutines(reason?: string): Promise<RoutinesPausedState> {
+		if (!harness) throw new Error("routines are not attached to a harness");
+		const h = harness;
+		const bots = await listBots(h);
+		const stale: number[] = [];
+		const trimmedReason = reason?.trim() || undefined;
+		const state = await h.commit(async (tx) => {
+			stale.length = 0;
+			const owner = await tx.doc(OwnerDoc);
+			if (owner.routinesPaused) {
+				return {
+					at: owner.routinesPaused.at,
+					...(owner.routinesPaused.reason ? { reason: owner.routinesPaused.reason } : {}),
+				};
+			}
+			const next: RoutinesPausedState = {
+				at: clock(),
+				...(trimmedReason ? { reason: trimmedReason } : {}),
+			};
+			owner.routinesPaused = next;
+			for (const bot of bots) {
+				const { docs } = await draftsOf(tx, bot.conversationId);
+				for (const doc of docs) {
+					if (doc.pending) {
+						const task = await tx.task(doc.pending.task as never);
+						const checkpoint = (task?.state as { checkpoint?: FireState } | undefined)?.checkpoint;
+						// Leave already-admitted in-flight jobs to finish and record cleanly (record() skips rescheduling).
+						if (checkpoint?.phase !== "job") {
+							stale.push(doc.pending.task);
+							doc.pending = null;
+						}
+					}
+					if (doc.catchUpTask) {
+						const task = await tx.task(doc.catchUpTask as never);
+						const checkpoint = (task?.state as { checkpoint?: FireState } | undefined)?.checkpoint;
+						if (checkpoint?.phase !== "job") {
+							const catchUpAt = doc.catchUpFor ?? (task?.input as FireInput | undefined)?.at;
+							stale.push(doc.catchUpTask);
+							doc.catchUpTask = null;
+							if (typeof catchUpAt === "number") {
+								doc.missed = { at: catchUpAt };
+								if (doc.catchUpFor === catchUpAt) delete doc.catchUpFor;
+							}
+						}
+					}
+				}
+			}
+			return next;
+		}, ctx);
+		await cancel(stale);
+		return state;
+	}
+
+	async function resumeAllRoutines(): Promise<number> {
+		if (!harness) throw new Error("routines are not attached to a harness");
+		const h = harness;
+		const bots = await listBots(h);
+		return h.commit(async (tx) => {
+			const owner = await tx.doc(OwnerDoc);
+			if (!owner.routinesPaused) return 0;
+			delete owner.routinesPaused;
+			let revived = 0;
+			const now = clock();
+			for (const bot of bots) revived += await reviveRoutines(fire, tx, bot.conversationId, now);
+			return revived;
+		}, ctx);
 	}
 
 	return {
@@ -2195,5 +2321,7 @@ export function createRoutines(options: RoutinesOptions = {}): Routines {
 		ops,
 		cancel,
 		setOwnerTimezone,
+		pauseAllRoutines,
+		resumeAllRoutines,
 	};
 }

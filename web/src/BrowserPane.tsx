@@ -114,6 +114,7 @@ export function BrowserPane(props: {
 	const [commentText, setCommentText] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [notice, setNotice] = useState<string | null>(null);
 	const stageRef = useRef<HTMLDivElement>(null);
 	const imgRef = useRef<HTMLImageElement>(null);
 	const overlayRef = useRef<HTMLCanvasElement>(null);
@@ -693,7 +694,38 @@ export function BrowserPane(props: {
 	};
 
 	const { origin } = splitUrl(status?.url ?? "");
+	const forgetSiteCookies = async (host: string): Promise<void> => {
+		setBusy(true);
+		setError(null);
+		setNotice(null);
+		try {
+			const res = await postJson<{ ok: boolean; cleared: boolean; host: string }>(
+				`/api/bots/${encodeURIComponent(slug)}/browser/forget-site`,
+				{ host },
+			);
+			if (res) {
+				setNotice(
+					res.cleared
+						? tr("Cleared site data for {host}.", { host: res.host })
+						: tr("No saved site data found for {host}.", { host: res.host }),
+				);
+			}
+		} catch (err) {
+			setError(err instanceof Error ? err.message : tr("Couldn't clear site data."));
+		} finally {
+			setBusy(false);
+		}
+	};
+
 	const safeExternal = safeHttpUrl(status?.url ?? "");
+	const currentHost = (() => {
+		if (!safeExternal) return null;
+		try {
+			return new URL(safeExternal).hostname.toLowerCase() || null;
+		} catch {
+			return null;
+		}
+	})();
 	const isHttps = safeExternal?.startsWith("https://") ?? false;
 	const frameUrl = frame
 		? `/api/bots/${encodeURIComponent(slug)}/browser/frame/${frame.seq}`
@@ -847,6 +879,18 @@ export function BrowserPane(props: {
 					>
 						{status?.control ? tr("Release control") : tr("Take control")}
 					</button>
+					{status?.active && currentHost ? (
+						<button
+							type="button"
+							className="browser-icon-btn browser-desktop-only"
+							aria-label={tr("Clear site data for {host}", { host: currentHost })}
+							title={tr("Clear site data for {host}", { host: currentHost })}
+							disabled={busy}
+							onClick={() => void forgetSiteCookies(currentHost)}
+						>
+							<Icon name="trash" size={14} />
+						</button>
+					) : null}
 					{status?.active ? (
 						<button
 							type="button"
@@ -977,6 +1021,12 @@ export function BrowserPane(props: {
 							{tr(HANDOFF_LABELS[status.handoff.reason] ?? "Your turn")}
 						</span>
 						<p className="browser-handoff-msg">{status.handoff.message}</p>
+						<p className="quiet">
+							{tr(
+								"After you continue, {name} can read text left in open fields and use sign-in sessions saved for this bot.",
+								{ name: botName },
+							)}
+						</p>
 					</div>
 					<div className="browser-handoff-actions">
 						<button
@@ -987,6 +1037,16 @@ export function BrowserPane(props: {
 						>
 							{tr("Done — continue")}
 						</button>
+						{currentHost ? (
+							<button
+								type="button"
+								className="browser-handoff-cancel"
+								disabled={busy}
+								onClick={() => void forgetSiteCookies(currentHost)}
+							>
+								{tr("Clear site data for {host}", { host: currentHost })}
+							</button>
+						) : null}
 						<button
 							type="button"
 							className="browser-handoff-cancel"
@@ -996,6 +1056,15 @@ export function BrowserPane(props: {
 							{tr("Cancel")}
 						</button>
 					</div>
+				</div>
+			) : null}
+
+			{notice ? (
+				<div className="browser-notice" role="status">
+					<span>{notice}</span>
+					<button type="button" className="browser-icon-btn" onClick={() => setNotice(null)}>
+						<Icon name="x" size={14} />
+					</button>
 				</div>
 			) : null}
 
@@ -1242,6 +1311,21 @@ export function BrowserPane(props: {
 								<Icon name="external-link" size={14} />
 								<span>{tr("Open in new tab")}</span>
 							</a>
+						) : null}
+						{currentHost ? (
+							<button
+								type="button"
+								role="menuitem"
+								className="menu-item"
+								disabled={busy}
+								onClick={() => {
+									setMoreOpen(false);
+									void forgetSiteCookies(currentHost);
+								}}
+							>
+								<Icon name="trash" size={14} />
+								<span>{tr("Clear site data for {host}", { host: currentHost })}</span>
+							</button>
 						) : null}
 						{status?.active ? (
 							<button

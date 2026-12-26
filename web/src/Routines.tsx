@@ -36,10 +36,11 @@ export function RoutineRow(props: {
 	timezone?: string;
 	slug: string;
 	routine: RoutineInfo;
+	allPaused?: boolean;
 	onChanged: () => void;
 	onUnauthorized: () => void;
 }) {
-	const { slug, routine, onChanged, onUnauthorized, timezone } = props;
+	const { slug, routine, onChanged, onUnauthorized, timezone, allPaused } = props;
 	const [saving, setSaving] = useState(false);
 	const [testing, setTesting] = useState(false);
 	const [confirmDelete, setConfirmDelete] = useState(false);
@@ -169,7 +170,13 @@ export function RoutineRow(props: {
 			<p className="quiet">{routineState(routine)}</p>
 			{routine.pausedNote ? <p className="quiet">{pausedSentence(routine.pausedNote)}</p> : null}
 			<div className="card-actions">
-				<button type="button" className="ghost small" aria-busy={saving || testBusy} onClick={test}>
+				<button
+					type="button"
+					className="ghost small"
+					disabled={Boolean(allPaused)}
+					aria-busy={saving || testBusy}
+					onClick={test}
+				>
 					{testBusy ? tr("Testing…") : tr("Test")}
 				</button>
 				<button
@@ -240,7 +247,7 @@ export function RoutineRow(props: {
 						<button
 							type="button"
 							className="primary small"
-							disabled={saving}
+							disabled={saving || Boolean(allPaused)}
 							onClick={() => saveSetting(() => api.resolveMissedRoutine(slug, routine.id, true))}
 						>
 							{tr("Run now")}
@@ -400,8 +407,24 @@ export function RoutinesSection(props: {
 	const { slug, botName, onUnauthorized } = props;
 	const state = useLoad<RoutinesInfo>(() => api.routines(slug), onUnauthorized);
 	const data = state.data;
+	const [resumingAll, setResumingAll] = useState(false);
+	const [resumeError, setResumeError] = useState<string>();
 	const testingNow = data?.routines.some((routine) => routine.testing) === true;
 	const reload = state.reload;
+	const resumeAll = async (): Promise<void> => {
+		if (resumingAll) return;
+		setResumingAll(true);
+		setResumeError(undefined);
+		try {
+			await api.setRoutinesPause(false);
+			reload();
+		} catch (cause) {
+			if (cause instanceof UnauthorizedError) onUnauthorized();
+			else setResumeError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			setResumingAll(false);
+		}
+	};
 	// While a test is queued or running, look again every few seconds so the button frees itself.
 	useEffect(() => {
 		if (!testingNow) return;
@@ -416,6 +439,22 @@ export function RoutinesSection(props: {
 			{!data && !state.error ? <div className="skeleton line" /> : null}
 			{data ? (
 				<>
+					{data.allPaused ? (
+						<div className="routine-missed" role="status">
+							<p>{tr("All routines are paused.")}</p>
+							{resumeError ? <Alert message={resumeError} live /> : null}
+							<div className="card-actions">
+								<button
+									type="button"
+									className="primary small"
+									disabled={resumingAll}
+									onClick={() => void resumeAll()}
+								>
+									{resumingAll ? tr("Resuming…") : tr("Resume all")}
+								</button>
+							</div>
+						</div>
+					) : null}
 					{data.routines.length === 0 ? (
 						<p className="quiet">
 							{tr(
@@ -431,6 +470,7 @@ export function RoutinesSection(props: {
 									slug={slug}
 									routine={routine}
 									timezone={data.timezone}
+									allPaused={data.allPaused}
 									onChanged={state.reload}
 									onUnauthorized={onUnauthorized}
 								/>

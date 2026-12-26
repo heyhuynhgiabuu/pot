@@ -1247,6 +1247,12 @@ export const VI_MESSAGES: Record<string, string> = {
 	"Leave a comment": "Để lại ghi chú",
 	"Add Comment": "Thêm ghi chú",
 	"Done — continue": "Xong — tiếp tục",
+	"After you continue, {name} can read text left in open fields and use sign-in sessions saved for this bot.":
+		"Sau khi bạn tiếp tục, {name} có thể đọc nội dung còn để trong ô nhập liệu và dùng phiên đăng nhập đã lưu cho bot này.",
+	"Clear site data for {host}": "Xoá dữ liệu trang cho {host}",
+	"Cleared site data for {host}.": "Đã xoá dữ liệu trang cho {host}.",
+	"No saved site data found for {host}.": "Không có dữ liệu trang đã lưu cho {host}.",
+	"Couldn't clear site data.": "Không xoá được dữ liệu trang.",
 	"Verification needed": "Cần xác minh",
 	"Two-factor code needed": "Cần mã xác thực hai lớp",
 	"Sign in needed": "Cần đăng nhập",
@@ -1523,6 +1529,14 @@ export const VI_MESSAGES: Record<string, string> = {
 	"This routine and its schedule will be removed.":
 		"Tác vụ định kỳ này và lịch chạy của nó sẽ bị xoá.",
 	"Quiet hours": "Giờ yên tĩnh",
+	"Pause all routines": "Tạm dừng mọi tác vụ định kỳ",
+	"Stops every bot's scheduled routines without changing their individual switches. Resume anytime.":
+		"Dừng mọi tác vụ định kỳ của tất cả bot mà không thay đổi nút bật/tắt riêng của từng mục. Bạn có thể tiếp tục bất cứ lúc nào.",
+	"All routines paused.": "Đã tạm dừng mọi tác vụ định kỳ.",
+	"All routines resumed.": "Đã tiếp tục mọi tác vụ định kỳ.",
+	"All routines are paused.": "Tất cả tác vụ định kỳ đang tạm dừng.",
+	"Resume all": "Tiếp tục tất cả",
+	"Resuming…": "Đang tiếp tục…",
 	"Couldn't load quiet hours.": "Không tải được giờ yên tĩnh.",
 	End: "Kết thúc",
 	"Saved.": "Đã lưu.",

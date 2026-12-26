@@ -295,3 +295,48 @@ export async function browserHandoffApi(
 	const result = await bot.browser.resolveHandoff(slug, obj.decision);
 	return { status: 200, json: { ok: true, ...result } };
 }
+
+function parseSiteHost(raw: unknown): string {
+	if (typeof raw !== "string") throw new HttpError(400, '"host" must be a hostname');
+	const trimmed = raw.trim().toLowerCase();
+	if (trimmed === "" || trimmed.length > 253 || /[\s/?#:@\\]/u.test(trimmed)) {
+		throw new HttpError(400, "Enter a valid website host name.");
+	}
+	for (const ch of trimmed) {
+		const code = ch.codePointAt(0) ?? 0;
+		if (code <= 0x20 || code === 0x7f) {
+			throw new HttpError(400, "Enter a valid website host name.");
+		}
+	}
+	let parsed: URL;
+	try {
+		parsed = new URL(`https://${trimmed}`);
+	} catch {
+		throw new HttpError(400, "Enter a valid website host name.");
+	}
+	if (
+		parsed.hostname !== trimmed ||
+		parsed.pathname !== "/" ||
+		parsed.search !== "" ||
+		parsed.hash !== "" ||
+		parsed.port !== ""
+	) {
+		throw new HttpError(400, "Enter a valid website host name.");
+	}
+	return parsed.hostname;
+}
+
+/** `POST /api/bots/:slug/browser/forget-site { host }`: clear browser & web_fetch cookies for one site on one bot. */
+export async function browserForgetSiteApi(
+	bot: BotHarness,
+	slug: string,
+	body: unknown,
+): Promise<ApiResult> {
+	await resolveBot(bot, slug);
+	const obj = asObject(body);
+	const host = parseSiteHost(obj.host);
+	const clearedBrowser = await bot.browser.forgetBotWebsites(slug, [host]);
+	const hadJar = bot.cookies.signedIn(slug, host);
+	bot.cookies.forget(slug, host);
+	return { status: 200, json: { ok: true, cleared: clearedBrowser || hadJar, host } };
+}

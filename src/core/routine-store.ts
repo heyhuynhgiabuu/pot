@@ -133,6 +133,12 @@ export const DEFAULT_QUIET_HOURS: QuietHours = {
 	end: "07:00",
 };
 
+/** Global owner kill switch halting all scheduled/catch-up/poll routine runs without altering per-routine `enabled`. */
+export type RoutinesPausedState = {
+	at: number;
+	reason?: string;
+};
+
 type IndexValue = { ids: string[]; next: number };
 /** `defaultModel` (M2): the model new bots and the primary bot at start use; absent = none saved (env / first available). */
 type OwnerValue = {
@@ -140,6 +146,7 @@ type OwnerValue = {
 	location?: OwnerLocation;
 	defaultModel?: { provider: string; modelId: string };
 	quietHours?: QuietHours;
+	routinesPaused?: RoutinesPausedState;
 };
 type RunValue = { submissions: number[] };
 
@@ -217,6 +224,13 @@ export function exists(routine: Readonly<Routine> | undefined): routine is Reado
 /** The owner's time zone: the stored one, else (not stored yet) the server's. */
 export async function getOwnerTimezone(read: DocumentReader): Promise<string> {
 	return (await read.snapshot(OwnerDoc, ctx))?.timezone || defaultTimeZone();
+}
+
+/** Global routine pause state when the owner has paused all routines, or `undefined` when active. */
+export async function getRoutinesPaused(
+	read: DocumentReader,
+): Promise<RoutinesPausedState | undefined> {
+	return (await read.snapshot(OwnerDoc, ctx))?.routinesPaused;
 }
 
 /** The owner's configured approximate location (`{ city?, country? }`), or undefined when unset. */
