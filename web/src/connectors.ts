@@ -616,8 +616,8 @@ export function addReducer(state: AddState, action: AddAction): AddState {
 export type CheckStore = {
 	/** One server's state as it stands (undefined = never asked). */
 	read(server: string, account: string): ServerCheck | undefined;
-	/** Drop cached check state for `server` (e.g. on disconnect). */
-	clear(server: string): void;
+	/** Drop cached check state for `server` (or only `(server, account)` when `account` is passed). */
+	clear(server: string, account?: string): void;
 	/**
 	 * Ask a server for its tools. `force` starts a NEW attempt even while one is in flight — the save and the remove use it,
 	 * because a handshake begun before the key changed can only answer about the old one.
@@ -675,7 +675,14 @@ export function createConnectorChecks(
 
 	return {
 		read: (server, account) => states.get(checkKey(server, account)),
-		clear: (server) => {
+		clear: (server, account) => {
+			if (account !== undefined) {
+				const key = checkKey(server, account);
+				states.delete(key);
+				running.delete(key);
+				newest.delete(key);
+				return;
+			}
 			for (const key of [...states.keys()]) if (key.startsWith(`${server}@`)) states.delete(key);
 			for (const key of [...running]) if (key.startsWith(`${server}@`)) running.delete(key);
 			for (const key of [...newest.keys()]) if (key.startsWith(`${server}@`)) newest.delete(key);
@@ -894,6 +901,33 @@ export function countEnabledTools(
 		enabled: names.filter((name) => isToolEnabled(connector, name)).length,
 		total: names.length,
 	};
+}
+
+/** Whether a specific account of a catalog preset currently has a stored OAuth grant. */
+export function isPresetAccountConnected(
+	preset: Pick<ConnectorPresetInfo, "connected" | "accounts">,
+	account: string,
+): boolean {
+	if (preset.accounts !== undefined) return preset.accounts.includes(account);
+	return account === DEFAULT_ACCOUNT && preset.connected;
+}
+
+/**
+ * Switch a bot's existing connector for `server` to `account`, resetting its tool permissions to safe defaults
+ * (`read` on, `write` off) so write approvals never carry over across accounts.
+ */
+export function switchServerAccount(
+	current: readonly BotConnectorPatch[],
+	server: string,
+	account: string,
+	catalog: { read: readonly ConnectorToolInfo[]; write: readonly ConnectorToolInfo[] },
+): BotConnectorPatch[] {
+	const nextEntry: BotConnectorPatch = {
+		server,
+		...(account !== DEFAULT_ACCOUNT ? { account } : {}),
+		tools: defaultConnectorTools(catalog),
+	};
+	return [...current.filter((one) => one.server !== server), nextEntry];
 }
 
 /**

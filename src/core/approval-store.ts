@@ -87,6 +87,8 @@ export type Approval = {
 	origin: ApprovalOrigin;
 	kind: ApprovalKind;
 	host: string;
+	/** Connector account id for `tool` cards (absent on legacy cards -> `"default"`). */
+	account?: string;
 	/**
 	 * Uppercased HTTP method for `egress` (never GET or HEAD: a read is not gated); the MCP tool's own name for `tool`.
 	 */
@@ -278,6 +280,7 @@ export async function addAutoAllowedApproval(
 		bot: string;
 		origin: ApprovalOrigin;
 		host: string;
+		account?: string;
 		method: string;
 		pathPreview: string;
 		argsHash: string;

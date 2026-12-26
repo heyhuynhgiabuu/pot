@@ -315,6 +315,11 @@ export type ConnectorVault = {
 	): Promise<boolean>;
 	/** Forget the account's OAuth grant. Idempotent. */
 	removeOAuth(server: string, account: string): Promise<void>;
+	/**
+	 * Every account id of `server` that currently holds a valid OAuth grant in the vault, sorted with `"default"` first
+	 * then ASCII. Lets vault read errors throw (like `listSecrets`) so destructive callers fail closed.
+	 */
+	listOAuthAccounts(server: string): Promise<string[]>;
 	/** The owner's Google client (docs/google-design.md D6): `present`, `missing`, or `error` (fail closed). */
 	readGoogleClient(): Promise<GoogleClientRead>;
 	/** Store the owner's Google client (0600, atomically), replacing any previous one: the next sign-in uses it. */
@@ -457,6 +462,34 @@ export function createConnectorVault(file: string): ConnectorVault {
 			return serial(async () => {
 				await store.delete(key);
 			});
+		},
+		async listOAuthAccounts(server) {
+			if (!server || server.includes(":"))
+				throw new Error(
+					`connector server name cannot be empty or contain ":": ${JSON.stringify(server)}`,
+				);
+			const prefix = `connector-oauth:${server}:`;
+			const accounts: string[] = [];
+			for (const { providerId } of await store.list()) {
+				if (!providerId.startsWith(prefix)) continue;
+				const account = providerId.slice(prefix.length);
+				if (!isValidAccount(account)) continue;
+				const entry = await store.read(providerId);
+				if (entry?.type !== "api_key" || typeof entry.key !== "string") continue;
+				let grant: ConnectorOAuthGrant | undefined;
+				try {
+					grant = parseOAuthGrant(JSON.parse(entry.key));
+				} catch {
+					grant = undefined;
+				}
+				if (grant) accounts.push(account);
+			}
+			accounts.sort((a, b) => {
+				if (a === DEFAULT_ACCOUNT) return b === DEFAULT_ACCOUNT ? 0 : -1;
+				if (b === DEFAULT_ACCOUNT) return 1;
+				return a < b ? -1 : a > b ? 1 : 0;
+			});
+			return accounts;
 		},
 		async readOAuthClient(appId) {
 			const key = oauthClientVaultKey(appId);

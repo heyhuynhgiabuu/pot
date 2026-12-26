@@ -323,6 +323,7 @@ function pausingVault(inner: ConnectorVault): {
 				await park("removeOAuth");
 				return pending;
 			},
+			listOAuthAccounts: (server) => inner.listOAuthAccounts(server),
 			async readGoogleClient() {
 				const pending = inner.readGoogleClient();
 				await park("readGoogleClient");

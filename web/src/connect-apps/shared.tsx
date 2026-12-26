@@ -28,7 +28,7 @@ export type ConnectView =
 	| { at: "search" }
 	| { at: "detail"; server: string; account: string }
 	/** A catalog app's own page (docs/app-catalog-design.md §7). */
-	| { at: "app"; id: string }
+	| { at: "app"; id: string; account?: string }
 	/** The one Google client the four Google apps share (docs/google-design.md D3, §4, M10 Google slice C). */
 	| { at: "google" }
 	/** An App Pack detail page (key form, tools, approval, source files). */

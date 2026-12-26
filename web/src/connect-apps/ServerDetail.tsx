@@ -127,14 +127,15 @@ export function CredentialForm(props: {
 }
 
 /** The Accounts block: the default account, any other id added here, and the field that adds one more. */
-function Accounts(props: {
+export function Accounts(props: {
 	server: string;
 	accounts: readonly string[];
 	active: string;
 	onPick: (account: string) => void;
 	onAdd: (account: string) => void;
+	hint?: string;
 }) {
-	const { server, accounts, active, onPick, onAdd } = props;
+	const { server, accounts, active, onPick, onAdd, hint } = props;
 	const [adding, setAdding] = useState(false);
 	const [id, setId] = useState("");
 	const [problem, setProblem] = useState<string | undefined>();
@@ -208,7 +209,7 @@ function Accounts(props: {
 				</button>
 			)}
 			{problem ? <span className="field-error">{problem}</span> : null}
-			<p className="hint">Each account has its own key and its own tools.</p>
+			<p className="hint">{hint ?? "Each account has its own key and its own tools."}</p>
 		</div>
 	);
 }

@@ -13,26 +13,32 @@ import { displayName } from "../avatar.ts";
 import { Switch } from "../BotConnectors.tsx";
 import { ServerIcon } from "../ConnectedIcons.tsx";
 import {
+	accountLabel,
 	type ConnectorCatalog,
 	checkKey,
+	connectorAccount,
 	DEFAULT_ACCOUNT,
 	disconnectQuestion,
 	failureText,
 	formatToolCount,
+	isPresetAccountConnected,
 	type PresetAttempt,
 	type PresetView,
 	presetNote,
 	presetProblem,
 	presetView,
 	type ServerCheck,
+	switchServerAccount,
 	toConnectorPatches,
 	toggleServerConnector,
 	toolGroups,
 } from "../connectors.ts";
+import { tr } from "../i18n.ts";
 import { setAppToolGroupMode, setAppToolMode } from "../permission-modes.ts";
 import { navBots } from "../settings.ts";
 import { ToolPermissionsGroups } from "../ToolPermissions.tsx";
 import { humanizeToolName } from "../tool-labels.ts";
+import { Accounts } from "./ServerDetail.tsx";
 import { type HeadingRef, InfoRow, InformationCard } from "./shared.tsx";
 import { useFocusAfterCommit } from "./useFocusAfterCommit.ts";
 
@@ -67,6 +73,12 @@ export function AppDetail(
 	props: {
 		preset: ConnectorPresetInfo;
 		view: PresetView;
+		/** Active OAuth account id being viewed/configured (default `"default"`). */
+		account?: string;
+		/** Known account ids for this app (connected accounts + any newly added in this session). */
+		accounts?: readonly string[];
+		onPickAccount?: (account: string) => void;
+		onAddAccount?: (account: string) => void;
 		/** Already-loaded tool catalog, when available (omitted when not loaded yet). */
 		catalog?: ConnectorCatalog;
 		/** Live tool catalog load state while `catalog` is absent on a connected app. */
@@ -99,6 +111,10 @@ export function AppDetail(
 	const {
 		preset,
 		view,
+		account = DEFAULT_ACCOUNT,
+		accounts,
+		onPickAccount,
+		onAddAccount,
 		catalog,
 		toolsState,
 		toolsError,
@@ -148,7 +164,14 @@ export function AppDetail(
 		closeQuestion();
 	};
 	const confirmingNow = view.action === "Disconnect" && confirming;
-	const isConnected = preset.connected && preset.state !== "unavailable";
+	const accountConnected =
+		isPresetAccountConnected(preset, account) && preset.state !== "unavailable";
+	const accountList =
+		accounts && accounts.length > 0
+			? accounts.includes(account)
+				? accounts
+				: [...accounts, account]
+			: [account];
 	const reads = preset.readTools ?? [];
 	const orderedBots = openBot === undefined && bots ? navBots(bots) : [];
 	const defaultBot = orderedBots.find((one) => one.primary) ?? orderedBots[0];
@@ -162,7 +185,9 @@ export function AppDetail(
 	const shownConnectors =
 		activeBot && optimistic?.slug === activeBot.slug ? optimistic.connectors : currentConnectors;
 	const entry = shownConnectors.find((one) => one.server === serverName);
-	const appEnabled = entry !== undefined;
+	const entryAccount = entry !== undefined ? connectorAccount(entry) : undefined;
+	const onOtherAccount = entryAccount !== undefined && entryAccount !== account;
+	const appEnabled = entry !== undefined && !onOtherAccount;
 	const activeBotName = activeBot ? displayName(activeBot) : "";
 	const groups = catalog
 		? toolGroups(catalog).filter((group) => group.id === "read" || preset.allowWrite)
@@ -301,11 +326,24 @@ export function AppDetail(
 					</div>
 				</div>
 			) : null}
-			<section className="connect-card" aria-labelledby={`app-accounts-${preset.id}`}>
-				<h4 id={`app-accounts-${preset.id}`}>Accounts</h4>
-				<p className="quiet">Default</p>
-			</section>
-			{isConnected ? (
+			{onPickAccount && onAddAccount ? (
+				<Accounts
+					server={serverName}
+					accounts={accountList}
+					active={account}
+					onPick={onPickAccount}
+					onAdd={onAddAccount}
+					hint={tr(
+						"Sign in separate accounts (e.g. personal, work) and assign each bot the one it should use.",
+					)}
+				/>
+			) : (
+				<section className="connect-card" aria-labelledby={`app-accounts-${preset.id}`}>
+					<h4 id={`app-accounts-${preset.id}`}>Accounts</h4>
+					<p className="quiet">{account === DEFAULT_ACCOUNT ? "Default" : accountLabel(account)}</p>
+				</section>
+			)}
+			{accountConnected ? (
 				<section className="connect-card" aria-labelledby={`app-tool-permissions-${preset.id}`}>
 					<h4 id={`app-tool-permissions-${preset.id}`}>Tool permissions</h4>
 					{openBot === undefined && orderedBots.length > 0 ? (
@@ -334,6 +372,35 @@ export function AppDetail(
 						) : (
 							<p className="quiet">Create a bot to choose its tools.</p>
 						)
+					) : onOtherAccount ? (
+						<>
+							<p className="quiet">
+								{tr("{bot} currently uses {account}.", {
+									bot: activeBotName,
+									account: accountLabel(entryAccount),
+								})}
+							</p>
+							{permError ? <Alert message={permError} live /> : null}
+							<div className="card-actions">
+								<button
+									type="button"
+									className="primary small"
+									disabled={saving || catalog === undefined}
+									onClick={() => {
+										if (catalog === undefined) return;
+										void runPermChange((list) =>
+											switchServerAccount(list, serverName, account, catalog),
+										);
+									}}
+								>
+									{tr("Switch {bot} to {account}", {
+										bot: activeBotName,
+										account: accountLabel(account),
+									})}
+								</button>
+							</div>
+							<p className="hint">{tr("Write tools reset to off.")}</p>
+						</>
 					) : (
 						<>
 							<div className="bot-tool-row app-use-row">
@@ -349,13 +416,7 @@ export function AppDetail(
 									}
 									onToggle={() =>
 										void runPermChange((list) =>
-											toggleServerConnector(
-												list,
-												serverName,
-												!appEnabled,
-												catalog,
-												DEFAULT_ACCOUNT,
-											),
+											toggleServerConnector(list, serverName, !appEnabled, catalog, account),
 										)
 									}
 								/>
@@ -444,12 +505,14 @@ export function AppDetail(
 	);
 }
 
-/** The app page's header view: live `needs-credential` on `app-<id>@default` promotes to Reconnect like a bot `reconnect` status. */
+/** The app page's header view: live `needs-credential` on `app-<id>@<account>` promotes to Reconnect like a bot `reconnect` status. */
 export function appPresetView(
 	preset: ConnectorPresetInfo,
 	context: {
 		statuses: Record<string, readonly ConnectorStatusInfo[]>;
 		checks?: Record<string, ServerCheck>;
+		/** The account being viewed (default `"default"`). */
+		account?: string;
 		/** The attempt's outcome, and pi-bot's own sentence when the server had one ("Set up Google first"). */
 		attempt?: PresetAttempt;
 		loopback?: boolean;
@@ -462,15 +525,22 @@ export function appPresetView(
 		googleError?: string;
 	},
 ): PresetView {
-	const check = context.checks?.[checkKey(`app-${preset.id}`, DEFAULT_ACCOUNT)];
+	const account = context.account ?? DEFAULT_ACCOUNT;
+	const accountConnected = isPresetAccountConnected(preset, account);
+	const check = context.checks?.[checkKey(`app-${preset.id}`, account)];
 	const problem =
-		check?.state === "needs-credential" ? "reconnect" : presetProblem(context.statuses, preset.id);
+		check?.state === "needs-credential"
+			? "reconnect"
+			: presetProblem(context.statuses, preset.id, account);
 	if (context.googleError !== undefined) return { text: context.googleError, tone: "unavailable" };
-	return presetView(preset, {
-		problem,
-		outcome: context.attempt?.outcome,
-		needsGoogleSetup: context.needsGoogleSetup,
-		...(context.attempt?.message === undefined ? {} : { message: context.attempt.message }),
-		...(context.loopback === undefined ? {} : { loopback: context.loopback }),
-	});
+	return presetView(
+		{ ...preset, connected: accountConnected },
+		{
+			problem,
+			outcome: context.attempt?.outcome,
+			needsGoogleSetup: context.needsGoogleSetup,
+			...(context.attempt?.message === undefined ? {} : { message: context.attempt.message }),
+			...(context.loopback === undefined ? {} : { loopback: context.loopback }),
+		},
+	);
 }

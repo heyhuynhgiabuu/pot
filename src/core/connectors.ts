@@ -844,7 +844,7 @@ export function redactResult(
 /** The connector a tool name belongs to, with the owner's setting for that tool. */
 type CallTarget =
 	| { kind: "block"; text: string }
-	| { kind: "call"; server: string; tool: string; mode: ConnectorToolMode };
+	| { kind: "call"; server: string; account: string; tool: string; mode: ConnectorToolMode };
 
 /** How strict a per-tool setting is: a tie between two entries that produce one name resolves to the strictest. */
 // Highest wins: allow keeps unsafe replay, review auto-reviews by rule, write always asks, off removes access altogether.
@@ -869,12 +869,17 @@ const REVIEW_BURST_LIMIT = 3;
  * for the same call would otherwise let the call through the gate without a card.
  */
 export function callTarget(record: BotRecord, name: string): CallTarget {
-	let found: { server: string; tool: string; mode: ConnectorToolMode } | undefined;
+	let found: { server: string; account: string; tool: string; mode: ConnectorToolMode } | undefined;
 	for (const connector of record.connectors ?? [])
 		for (const [tool, mode] of Object.entries(connector.tools))
 			if (connectorToolName(connector.server, tool) === name)
 				if (found === undefined || MODE_RANK[mode] > MODE_RANK[found.mode])
-					found = { server: connector.server, tool, mode };
+					found = {
+						server: connector.server,
+						account: connectorAccount(connector),
+						tool,
+						mode,
+					};
 	if (found) return { kind: "call", ...found };
 	return { kind: "block", text: connectorUnknownText(name) };
 }
@@ -1731,8 +1736,22 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			if (target.kind === "block") return blocking(target.text);
 			const sigKey = `approval:tool:${Number(api.taskId)}:${call.id}`;
 			const sig = await api.readSignal(ApprovalDecisionSignal, sigKey, context);
+			const accountChangedText = () =>
+				`The account for ${target.server} changed since this approval was requested. Nothing was sent; retry if you want to request approval for the current account.`;
 			if (sig?.kind === "value") {
-				if (sig.value.decision === "allowed") return undefined;
+				if (sig.value.decision === "allowed") {
+					const cards = await listApprovals(api, api.conversationId);
+					const matchedCard =
+						cards.find((card) => card.id === sig.value.cardId) ??
+						cards.findLast(
+							(card) =>
+								card.kind === "tool" && card.task === Number(api.taskId) && card.callId === call.id,
+						);
+					if (matchedCard && (matchedCard.account ?? DEFAULT_ACCOUNT) !== target.account) {
+						return blocking(accountChangedText());
+					}
+					return undefined;
+				}
 				return blocking(
 					connectorDecisionBlockText(
 						{ server: target.server, tool: target.tool },
@@ -1752,8 +1771,12 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 					card.kind === "tool" && card.task === Number(api.taskId) && card.callId === call.id,
 			);
 			if (ownCard) {
-				if (ownCard.status === "allowed") return undefined;
-				if (ownCard.status === "pending") {
+				const sameAccount = (ownCard.account ?? DEFAULT_ACCOUNT) === target.account;
+				if (ownCard.status === "allowed") {
+					if (!sameAccount) return blocking(accountChangedText());
+					return undefined;
+				}
+				if (ownCard.status === "pending" && sameAccount) {
 					if (ownCard.expiresAt > 0 && ownCard.expiresAt <= clock()) {
 						await options.approvals.expireDue(record.slug, api.conversationId);
 						return blocking(
@@ -1768,9 +1791,10 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 					};
 				}
 				if (
-					ownCard.status === "denied" ||
-					ownCard.status === "cancelled" ||
-					ownCard.status === "expired"
+					sameAccount &&
+					(ownCard.status === "denied" ||
+						ownCard.status === "cancelled" ||
+						ownCard.status === "expired")
 				) {
 					return blocking(
 						connectorDecisionBlockText(
@@ -1811,7 +1835,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			// The one-shot grant an Allow wrote: consumed here, so the same call again asks again.
 			const granted = takeConnectorGrant(
 				dir,
-				{ server: target.server, tool: target.tool, argsHash: hash },
+				{ server: target.server, account: target.account, tool: target.tool, argsHash: hash },
 				clock(),
 			);
 			if (granted) return undefined;
@@ -1899,6 +1923,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 							task: Number(api.taskId),
 							callId: call.id,
 							server: target.server,
+							account: target.account,
 							tool: target.tool,
 							argsText: cardArgsText,
 							argsHash: hash,
@@ -1941,6 +1966,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				task: Number(api.taskId),
 				callId: call.id,
 				server: target.server,
+				account: target.account,
 				tool: target.tool,
 				argsText: cardArgsText,
 				argsHash: hash,

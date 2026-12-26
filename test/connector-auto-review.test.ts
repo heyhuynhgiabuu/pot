@@ -636,7 +636,7 @@ test("callReadTool refuses review, review keeps replay unsafe, and MODE_RANK ord
 				},
 				"mcp__notes__lookup",
 			),
-			{ kind: "call", server: "notes", tool: "lookup", mode: "review" },
+			{ kind: "call", server: "notes", account: "default", tool: "lookup", mode: "review" },
 		);
 		assert.deepEqual(
 			callTarget(
@@ -654,7 +654,7 @@ test("callReadTool refuses review, review keeps replay unsafe, and MODE_RANK ord
 				},
 				"mcp__notes__lookup",
 			),
-			{ kind: "call", server: "notes", tool: "lookup", mode: "write" },
+			{ kind: "call", server: "notes", account: "default", tool: "lookup", mode: "write" },
 		);
 	} finally {
 		await bot.close();

@@ -1379,6 +1379,7 @@ export async function setBotConnectors(
 				// A plain copy: the doc's array is a live draft that cannot be read once this commit settles.
 				const before = (entry.connectors ?? []).map((connector) => ({
 					server: connector.server,
+					...(connector.account === undefined ? {} : { account: connector.account }),
 					tools: { ...connector.tools },
 				}));
 				const plan = connectorChangePlans(slug, before, next);

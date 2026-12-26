@@ -53,7 +53,8 @@ export type GoogleSetupOptions = {
 	/** The Google apps of the catalog; slice B passes its four, a test passes its own `static-oauth` preset. */
 	presets: readonly ConnectorPreset[];
 	/** The sign-in state: the saved client and each app's last sign-in/refresh (`connector-oauth.ts`). */
-	oauth: Pick<ConnectorOAuth, "googleClientState" | "lastWorked">;
+	oauth: Pick<ConnectorOAuth, "googleClientState" | "lastWorked"> &
+		Partial<Pick<ConnectorOAuth, "listAccounts">>;
 };
 
 /**
@@ -95,13 +96,32 @@ async function appStep(
 	const base = { id: "app" as const, title: preset.label, app };
 	if (client === "error") return { ...base, ok: false, fix: VAULT_UNREADABLE };
 	if (client === "missing") return { ...base, ok: false, fix: GOOGLE_CLIENT_MISSING_TEXT };
-	const worked = await oauth.lastWorked(app, DEFAULT_ACCOUNT);
-	if (worked.state === "worked") return { ...base, ok: true, workedAt: worked.at };
+	let accounts: string[];
+	try {
+		accounts = oauth.listAccounts ? await oauth.listAccounts(app) : [DEFAULT_ACCOUNT];
+	} catch {
+		return { ...base, ok: false, fix: VAULT_UNREADABLE };
+	}
+	const checked = accounts.length > 0 ? accounts : [DEFAULT_ACCOUNT];
+	let bestWorked: { found: true; at: number | null } | undefined;
+	let firstFailure: string | undefined;
+	for (const account of checked) {
+		const worked = await oauth.lastWorked(app, account);
+		if (worked.state === "failed") {
+			if (worked.reason === "setup") return { ...base, ok: false, fix: worked.message };
+			if (firstFailure === undefined) firstFailure = worked.message;
+		} else if (worked.state === "worked") {
+			if (bestWorked === undefined) bestWorked = { found: true, at: worked.at };
+			else if (worked.at !== null && (bestWorked.at === null || worked.at > bestWorked.at))
+				bestWorked = { found: true, at: worked.at };
+		}
+	}
+	if (bestWorked) return { ...base, ok: true, workedAt: bestWorked.at };
 	// A refusal's sentence is the §5 row (pi-bot's own words, never Google's text); a sign-in nobody tried yet is that.
 	return {
 		...base,
 		ok: false,
-		fix: worked.state === "failed" ? worked.message : `Sign in to ${preset.label} in Connect apps.`,
+		fix: firstFailure ?? `Sign in to ${preset.label} in Connect apps.`,
 	};
 }
 

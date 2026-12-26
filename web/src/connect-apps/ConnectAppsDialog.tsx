@@ -12,6 +12,7 @@ import {
 	connectedIcons,
 	connectPreset,
 	DEFAULT_ACCOUNT,
+	isPresetAccountConnected,
 	listPhase,
 	type PresetAttempt,
 	type PresetView,
@@ -68,7 +69,7 @@ export function ConnectAppsDialog(props: {
 	 */
 	bot?: ConnectCardBot;
 	/** Where an app sign-in came back from (oauth-callback.ts): the dialog opens on that app's page. */
-	returned?: { presetId: string; outcome: string };
+	returned?: { presetId: string; outcome: string; account?: string };
 	/**
 	 * The bot whose chat was open as the dialog opened (App.tsx remembers its slug): an app page's per-tool switches are
 	 * this bot's (slice 5b). Absent when no bot was open: DetailView is read-only, while AppDetail offers a bot picker.
@@ -102,15 +103,26 @@ export function ConnectAppsDialog(props: {
 	// opened in Manage must return to Manage, and the next back to the list (a mistake the Chrome check caught).
 	const [history, setHistory] = useState<ConnectView[]>(() =>
 		returned
-			? [{ at: "list" }, { at: "app", id: returned.presetId }]
+			? [
+					{ at: "list" },
+					{
+						at: "app",
+						id: returned.presetId,
+						...(returned.account ? { account: returned.account } : {}),
+					},
+				]
 			: initialServer
 				? [{ at: "list" }, { at: "detail", server: initialServer, account: DEFAULT_ACCOUNT }]
 				: [{ at: "list" }],
 	);
-	/** What the person last learned about each app (a cancelled or timed-out return, an address that cannot sign in). */
+	/** What the person last learned about each `(app, account)` (a cancelled or timed-out return, an address that cannot sign in). */
 	const [attempts, setAttempts] = useState<Record<string, PresetAttempt>>(() =>
 		returned && (returned.outcome === "cancelled" || returned.outcome === "expired")
-			? { [returned.presetId]: { outcome: returned.outcome } }
+			? {
+					[checkKey(returned.presetId, returned.account ?? DEFAULT_ACCOUNT)]: {
+						outcome: returned.outcome,
+					},
+				}
 			: {},
 	);
 	const loopback = isClientLoopback(
@@ -294,18 +306,27 @@ export function ConnectAppsDialog(props: {
 		returnFocused.current = true;
 		focusAfterCommit(() => heading.current);
 	}, [returned, app, focusAfterCommit]);
+	const activeAppAccount =
+		at === "app" && app !== undefined
+			? ((view.at === "app" ? view.account : undefined) ??
+				openBot?.connectors?.find((one) => one.server === `app-${app.id}`)?.account ??
+				app.accounts?.[0] ??
+				DEFAULT_ACCOUNT)
+			: DEFAULT_ACCOUNT;
+	const appAccountConnected =
+		at === "app" && app !== undefined
+			? isPresetAccountConnected(app, activeAppAccount) && app.state !== "unavailable"
+			: false;
 	const appServer =
-		at === "app" && app !== undefined && app.connected && app.state !== "unavailable"
-			? `app-${app.id}`
-			: undefined;
+		at === "app" && app !== undefined && appAccountConnected ? `app-${app.id}` : undefined;
 	const appCheck =
-		appServer !== undefined ? connector.checks[checkKey(appServer, DEFAULT_ACCOUNT)] : undefined;
+		appServer !== undefined ? connector.checks[checkKey(appServer, activeAppAccount)] : undefined;
 	useEffect(() => {
 		if (appServer === undefined) return;
-		const current = connector.readCheck(appServer, DEFAULT_ACCOUNT);
+		const current = connector.readCheck(appServer, activeAppAccount);
 		if (current?.state === "connected" || current?.state === "checking") return;
-		void connector.check(appServer, DEFAULT_ACCOUNT, current !== undefined);
-	}, [appServer, connector.readCheck, connector.check]);
+		void connector.check(appServer, activeAppAccount, current !== undefined);
+	}, [appServer, activeAppAccount, connector.readCheck, connector.check]);
 
 	/** The app's name in the top bar once its own title has scrolled out of sight (Grok Bot does the same). */
 	const sheet = useRef<HTMLDialogElement | null>(null);
@@ -400,7 +421,7 @@ export function ConnectAppsDialog(props: {
 		}
 	};
 
-	const appView = (preset: ConnectorPresetInfo): PresetView => {
+	const appView = (preset: ConnectorPresetInfo, account: string): PresetView => {
 		const googleApp = isGoogleApp(preset.id);
 		const clientMissing = googleApp && google.client?.state === "missing";
 		const googleError =
@@ -410,7 +431,8 @@ export function ConnectAppsDialog(props: {
 		return appPresetView(preset, {
 			statuses: connector.statuses,
 			checks: connector.checks,
-			attempt: attempts[preset.id],
+			account,
+			attempt: attempts[checkKey(preset.id, account)],
 			loopback,
 			// No client saved (D2, §5): a GOOGLE app's page says "Set up Google first" and its button opens the setup page.
 			// Todoist, Notion and Linear never use that client, so their pages are untouched. Vault error shows the check sentence.
@@ -418,11 +440,20 @@ export function ConnectAppsDialog(props: {
 			...(googleError === undefined ? {} : { googleError }),
 		});
 	};
-	const setOutcome = (id: string, attempt: PresetAttempt | undefined): void =>
+	const setOutcome = (id: string, account: string, attempt: PresetAttempt | undefined): void =>
 		setAttempts((current) => {
-			const { [id]: _gone, ...rest } = current;
-			return attempt === undefined ? rest : { ...rest, [id]: attempt };
+			const next = { ...current };
+			const key = checkKey(id, account);
+			if (attempt === undefined) delete next[key];
+			else next[key] = attempt;
+			return next;
 		});
+	const listAttempts = Object.fromEntries(
+		Object.entries(attempts).map(([key, value]) => {
+			const sep = key.lastIndexOf("@");
+			return [sep >= 0 ? key.slice(0, sep) : key, value] as const;
+		}),
+	);
 
 	/** What a Google app's page shows beyond the catalog (§4–§5, §9); undefined for Todoist, Notion and Linear. */
 	const googleFor = (preset: ConnectorPresetInfo): AppGoogle | undefined => {
@@ -540,7 +571,7 @@ export function ConnectAppsDialog(props: {
 					servers={servers}
 					presets={connector.presets}
 					statuses={connector.statuses}
-					outcomes={presetOutcomes(attempts)}
+					outcomes={presetOutcomes(listAttempts)}
 					googleClientMissing={google.client?.state === "missing"}
 					loopback={loopback}
 					onOpenApp={(id) => forward({ at: "app", id })}
@@ -594,9 +625,18 @@ export function ConnectAppsDialog(props: {
 				/>
 			) : app ? (
 				<AppDetail
-					key={app.id}
+					key={`${app.id}@${activeAppAccount}`}
 					preset={app}
-					view={appView(app)}
+					view={appView(app, activeAppAccount)}
+					account={activeAppAccount}
+					accounts={connector.accounts[`app-${app.id}`] ?? [DEFAULT_ACCOUNT]}
+					onPickAccount={(account) => {
+						setHistory((current) => [...current.slice(0, -1), { at: "app", id: app.id, account }]);
+					}}
+					onAddAccount={(account) => {
+						connector.addPresetAccount(app.id, account);
+						setHistory((current) => [...current.slice(0, -1), { at: "app", id: app.id, account }]);
+					}}
 					catalog={appCheck?.state === "connected" ? appCheck.catalog : undefined}
 					toolsState={
 						appServer === undefined
@@ -638,7 +678,7 @@ export function ConnectAppsDialog(props: {
 						// remembered for that return (once, this tab, until this attempt ends) so the app's page offers ITS
 						// switches; nothing is switched on by the return itself.
 						const attempt = await connectPreset(app.id, {
-							start: (id) => api.startConnectorOAuth(id),
+							start: (id) => api.startConnectorOAuth(id, activeAppAccount),
 							navigate: (url) => window.location.assign(url),
 							onRedirect: (go) =>
 								rememberLaunch(browserImportStorage(), {
@@ -647,18 +687,20 @@ export function ConnectAppsDialog(props: {
 									expiresAt: go.expiresAt ?? Date.now() + OAUTH_LAUNCH_TTL_MS,
 								}),
 						});
-						setOutcome(app.id, attempt);
+						setOutcome(app.id, activeAppAccount, attempt);
 						return attempt === undefined;
 					}}
 					onDisconnect={async () => {
-						await api.disconnectConnectorOAuth(app.id);
-						connector.clearCheck(`app-${app.id}`);
-						setOutcome(app.id, undefined);
+						await api.disconnectConnectorOAuth(app.id, activeAppAccount);
+						connector.clearCheck(`app-${app.id}`, activeAppAccount);
+						setOutcome(app.id, activeAppAccount, undefined);
 						await connector.reload();
 					}}
 					onUnauthorized={onUnauthorized}
 					onOpenSecureAccess={
-						attempts[app.id]?.outcome === "unavailable-here" ? onOpenSecureAccess : undefined
+						attempts[checkKey(app.id, activeAppAccount)]?.outcome === "unavailable-here"
+							? onOpenSecureAccess
+							: undefined
 					}
 					google={googleFor(app)}
 				/>
