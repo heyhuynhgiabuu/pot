@@ -329,6 +329,7 @@ export function AppDetail(
 			{onPickAccount && onAddAccount ? (
 				<Accounts
 					server={serverName}
+					headingId={`app-accounts-${preset.id}`}
 					accounts={accountList}
 					active={account}
 					onPick={onPickAccount}

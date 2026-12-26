@@ -134,8 +134,10 @@ export function Accounts(props: {
 	onPick: (account: string) => void;
 	onAdd: (account: string) => void;
 	hint?: string;
+	headingId?: string;
 }) {
-	const { server, accounts, active, onPick, onAdd, hint } = props;
+	const { server, accounts, active, onPick, onAdd, hint, headingId } = props;
+	const titleId = headingId ?? `accounts-${server}`;
 	const [adding, setAdding] = useState(false);
 	const [id, setId] = useState("");
 	const [problem, setProblem] = useState<string | undefined>();
@@ -161,9 +163,9 @@ export function Accounts(props: {
 		cancel();
 	};
 	return (
-		<div className="connect-card">
-			<h4 id={`accounts-${server}`}>Accounts</h4>
-			<ul className="account-list" aria-labelledby={`accounts-${server}`}>
+		<section className="connect-card" aria-labelledby={titleId}>
+			<h4 id={titleId}>Accounts</h4>
+			<ul className="account-list" aria-labelledby={titleId}>
 				{accounts.map((account) => (
 					<li key={account}>
 						<button
@@ -210,7 +212,7 @@ export function Accounts(props: {
 			)}
 			{problem ? <span className="field-error">{problem}</span> : null}
 			<p className="hint">{hint ?? "Each account has its own key and its own tools."}</p>
-		</div>
+		</section>
 	);
 }
 
