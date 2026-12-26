@@ -72,13 +72,19 @@ async function main(): Promise<number> {
 	const client = await oauth.googleClientState();
 	if (client.state === "present")
 		console.log(`     client ${client.clientId}, secret ends ${client.secretLast4}`);
-	// Each app's last outcome, so a dead sign-in is named rather than guessed. The text is pi-bot's own sentence.
+	// Each app's last outcome across all signed-in accounts, so a dead sign-in is named rather than guessed.
 	for (const preset of presets) {
-		const worked = await oauth.lastWorked(`app-${preset.id}`, DEFAULT_ACCOUNT);
-		if (worked.state === "never") continue;
-		console.log(
-			`     ${preset.label}: ${worked.state === "worked" ? "last sign-in or refresh worked" : worked.message}`,
-		);
+		const app = `app-${preset.id}`;
+		const listed = await oauth.listAccounts(app).catch(() => [] as string[]);
+		const accounts = listed.length > 0 ? listed : [DEFAULT_ACCOUNT];
+		for (const account of accounts) {
+			const worked = await oauth.lastWorked(app, account);
+			if (worked.state === "never") continue;
+			const tag = account === DEFAULT_ACCOUNT ? preset.label : `${preset.label} (${account})`;
+			console.log(
+				`     ${tag}: ${worked.state === "worked" ? "last sign-in or refresh worked" : worked.message}`,
+			);
+		}
 	}
 	console.log(
 		check.ok

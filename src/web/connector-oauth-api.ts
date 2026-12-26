@@ -15,7 +15,7 @@
 //  - An attempt is bound to the session that started it: another session's `finish` hears "expired".
 //  - Text is fixed. Whatever the provider sent (`error_description`, a code, a body) is never echoed, logged or stored.
 import type { IncomingMessage } from "node:http";
-import { DEFAULT_ACCOUNT } from "../core/connector-vault.ts";
+import { DEFAULT_ACCOUNT, isValidAccount } from "../core/connector-vault.ts";
 import { checkGoogleAddress } from "../core/google-address.ts";
 import type { BotHarness } from "../core/harness.ts";
 import {
@@ -44,7 +44,7 @@ export type ConnectorOAuthApi = {
 	disconnect(presetId: string, account: string): Promise<ApiResult>;
 };
 
-type Pending = { presetId: ConnectorAppId; session: string };
+type Pending = { presetId: ConnectorAppId; account: string; session: string };
 
 /** Build the handlers over `bot`'s connectors. The state → session binding lives here, in memory, like the attempts. */
 export function createConnectorOAuthApi(
@@ -61,8 +61,9 @@ export function createConnectorOAuthApi(
 
 	return {
 		async start(req, body) {
-			onlyFields(body, ["presetId"]);
+			onlyFields(body, ["presetId", "account"]);
 			const presetId = presetIdOf(body.presetId);
+			const account = accountField(body.account);
 			const preset = presetOf(presetId);
 			const origin = secureOrigin(req);
 			// Taken by a server of the install or the owner's (then the app is unavailable, §2 "Collisions"); the app's own
@@ -89,12 +90,14 @@ export function createConnectorOAuthApi(
 			const started = await bot.connectors.oauth.start(
 				presetId,
 				`${origin}${OAUTH_CALLBACK_PREFIX}${presetId}`,
+				account,
 			);
 			if (started.kind === "failed")
 				return { status: 200, json: { kind: "failed", reason: started.reason } };
-			// One pending attempt per app (core replaces its own the same way), so the map never outgrows the catalog.
-			for (const [state, entry] of pending) if (entry.presetId === presetId) pending.delete(state);
-			pending.set(started.state, { presetId, session: sessionOf(req) });
+			// One pending attempt per (app, account) so signing in a second account never clobbers an in-flight one.
+			for (const [state, entry] of pending)
+				if (entry.presetId === presetId && entry.account === account) pending.delete(state);
+			pending.set(started.state, { presetId, account, session: sessionOf(req) });
 			return {
 				status: 200,
 				json: {
@@ -127,7 +130,13 @@ export function createConnectorOAuthApi(
 				const cancelled = await bot.connectors.oauth.cancel(presetId, state as string);
 				return {
 					status: 200,
-					json: cancelled.kind === "cancelled" ? { kind: "cancelled" } : { kind: "expired" },
+					json:
+						cancelled.kind === "cancelled"
+							? {
+									kind: "cancelled",
+									...(bound.account === DEFAULT_ACCOUNT ? {} : { account: bound.account }),
+								}
+							: { kind: "expired" },
 				};
 			}
 			const done = await bot.connectors.oauth.finish(
@@ -151,17 +160,29 @@ export function createConnectorOAuthApi(
 									...(done.message === undefined ? {} : { message: done.message }),
 								},
 				};
-			// A bot that already uses this app was waiting for a grant: rebuild it now that one exists.
+			const connectedAccount = done.account ?? DEFAULT_ACCOUNT;
+			// A bot that already uses this app account was waiting for a grant: rebuild it now that one exists.
 			await bot.connectors.exclusive(() =>
-				bot.connectors.refresh(presetServerName(presetId), DEFAULT_ACCOUNT),
+				bot.connectors.refresh(presetServerName(presetId), connectedAccount),
 			);
-			return { status: 200, json: { kind: "connected" } };
+			return {
+				status: 200,
+				json: {
+					kind: "connected",
+					...(connectedAccount === DEFAULT_ACCOUNT ? {} : { account: connectedAccount }),
+				},
+			};
 		},
 
 		async disconnect(presetId, account) {
 			const id = presetIdOf(presetId, 404);
-			if (account !== DEFAULT_ACCOUNT) throw new HttpError(404, "unknown account");
-			for (const [state, entry] of pending) if (entry.presetId === id) pending.delete(state);
+			if (!isValidAccount(account))
+				throw new HttpError(
+					400,
+					'the account must be 1 to 64 letters, digits, ".", "_" or "-", starting with a letter or digit',
+				);
+			for (const [state, entry] of pending)
+				if (entry.presetId === id && entry.account === account) pending.delete(state);
 			// The grant goes through the vault, and bots that used it are rebuilt: they report "sign in again".
 			await bot.connectors.exclusive(async () => {
 				await bot.connectors.oauth.disconnect(id, account);
@@ -193,6 +214,17 @@ function presetOf(id: ConnectorAppId): ConnectorPreset {
 	const preset = CONNECTOR_PRESETS.find((candidate) => candidate.id === id);
 	if (!preset) throw new Error(`the catalog has no app ${JSON.stringify(id)}`);
 	return preset;
+}
+
+/** An optional account id in a request body: absent = `"default"`, invalid = 400. */
+function accountField(value: unknown): string {
+	if (value === undefined) return DEFAULT_ACCOUNT;
+	if (typeof value !== "string" || !isValidAccount(value))
+		throw new HttpError(
+			400,
+			'the account must be 1 to 64 letters, digits, ".", "_" or "-", starting with a letter or digit',
+		);
+	return value;
 }
 
 /** A body string of 1 to 4096 characters, `undefined` when absent; anything else is a 400 whose text names only the field. */

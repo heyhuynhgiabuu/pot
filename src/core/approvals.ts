@@ -316,6 +316,8 @@ export type ToolApprovalRequest = {
 	callId: string;
 	/** The MCP server's name: `Approval.host` on the card. */
 	server: string;
+	/** The connector account id this call targets (absent -> `"default"`). */
+	account?: string;
 	/** The MCP tool's own name: `Approval.method` on the card. */
 	tool: string;
 	/** The arguments as plain text: `Approval.pathPreview`, what the user reads on the card. */
@@ -335,6 +337,7 @@ export type AutoAllowedToolRequest = {
 	task: number;
 	callId: string;
 	server: string;
+	account?: string;
 	tool: string;
 	argsText: string;
 	argsHash: string;
@@ -1395,6 +1398,7 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 			approval.kind === kind &&
 			approval.bot === request.bot.slug &&
 			approval.host === request.server &&
+			(kind !== "tool" || (approval.account ?? "default") === (request.account ?? "default")) &&
 			approval.method === request.tool &&
 			approval.argsHash === request.argsHash;
 		const duplicate = existing.findLast(
@@ -1441,6 +1445,7 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 				...(roomRef ?? {}),
 				kind,
 				host: request.server,
+				...(request.account ? { account: request.account } : {}),
 				method: request.tool,
 				pathPreview: request.argsText,
 				argsHash: request.argsHash,
@@ -1500,6 +1505,7 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 					bot: request.bot.slug,
 					origin: "chat",
 					host: request.server,
+					...(request.account ? { account: request.account } : {}),
 					method: request.tool,
 					pathPreview: request.argsText,
 					argsHash: request.argsHash,
@@ -2211,6 +2217,7 @@ export function createApprovals(options: ApprovalsOptions): Approvals {
 				id,
 				conversation: Number(conversationId),
 				server: after.host,
+				...(after.account ? { account: after.account } : {}),
 				tool: after.method,
 				argsHash: after.argsHash,
 				expiresAt,

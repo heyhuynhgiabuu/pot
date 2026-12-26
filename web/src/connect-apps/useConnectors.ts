@@ -79,9 +79,16 @@ export function useConnectors(
 		(server: string, account: string) => store.current?.read(server, account),
 		[],
 	);
-	const clearCheck = useCallback((server: string) => {
-		store.current?.clear(server);
-		setChecks((current) => withoutServerKeys(current, server));
+	const clearCheck = useCallback((server: string, account?: string) => {
+		store.current?.clear(server, account);
+		setChecks((current) => {
+			if (account === undefined) return withoutServerKeys(current, server);
+			const key = checkKey(server, account);
+			if (!(key in current)) return current;
+			const next = { ...current };
+			delete next[key];
+			return next;
+		});
 	}, []);
 
 	// Built once too: the list's own bookkeeping (only the newest of overlapping requests may write), apart from React.
@@ -102,6 +109,11 @@ export function useConnectors(
 							answer.statuses,
 							current[server.name] ?? [],
 						);
+					for (const preset of answer.presets) {
+						const serverName = `app-${preset.id}`;
+						const seed = [...(preset.accounts ?? []), ...(current[serverName] ?? [])];
+						next[serverName] = listedAccounts(serverName, answer.statuses, seed);
+					}
 					return next;
 				});
 			},
@@ -130,6 +142,15 @@ export function useConnectors(
 			[server]: withAccount(current[server] ?? [], account),
 		}));
 		void check(server, account);
+	};
+
+	/** Another account of a catalog OAuth app: tracked in UI state without probing tools until signed in. */
+	const addPresetAccount = (presetId: string, account: string): void => {
+		const server = `app-${presetId}`;
+		setAccounts((current) => ({
+			...current,
+			[server]: withAccount(current[server] ?? [DEFAULT_ACCOUNT], account),
+		}));
 	};
 
 	/** Forget everything kept for one server: its row, its states, its accounts and the keys this dialog stored. */
@@ -219,6 +240,7 @@ export function useConnectors(
 		readCheck,
 		clearCheck,
 		addAccount,
+		addPresetAccount,
 		saveSecret: writes.saveSecret,
 		removeSecret: writes.removeSecret,
 		addServer,

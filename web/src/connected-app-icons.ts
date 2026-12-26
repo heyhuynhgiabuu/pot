@@ -6,10 +6,14 @@ import type { ConnectorPresetInfo, ConnectorServerInfo, ConnectorStatusInfo } fr
 export function presetProblem(
 	statuses: Record<string, readonly ConnectorStatusInfo[]>,
 	presetId: string,
+	account?: string,
 ): "reconnect" | "unavailable" | undefined {
 	const mine = Object.values(statuses)
 		.flat()
-		.filter((one) => one.server === `app-${presetId}`);
+		.filter(
+			(one) =>
+				one.server === `app-${presetId}` && (account === undefined || one.account === account),
+		);
 	if (mine.some((one) => one.state === "reconnect")) return "reconnect";
 	return mine.some((one) => one.state === "unavailable") ? "unavailable" : undefined;
 }

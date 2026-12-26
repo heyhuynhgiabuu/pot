@@ -284,9 +284,12 @@ test("disconnect deletes the grant through the vault, the catalog says so, and a
 		assert.deepEqual((await finish(r, { state: pendingState, code: "good-code" })).json, {
 			kind: "expired",
 		});
+		const workGone = await r.h.request("DELETE", "/api/connectors/oauth/accounts/todoist/work");
+		assert.equal(workGone.status, 200);
+		assert.deepEqual(workGone.json, { presetId: "todoist", account: "work", disconnected: true });
 		assert.equal(
-			(await r.h.request("DELETE", "/api/connectors/oauth/accounts/todoist/work")).status,
-			404,
+			(await r.h.request("DELETE", "/api/connectors/oauth/accounts/todoist/-bad")).status,
+			400,
 		);
 		assert.equal(
 			(await r.h.request("DELETE", "/api/connectors/oauth/accounts/nope/default")).status,

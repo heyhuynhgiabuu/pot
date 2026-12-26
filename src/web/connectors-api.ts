@@ -147,13 +147,17 @@ export async function connectorServersApi(bot: BotHarness): Promise<ApiResult> {
 			// The catalog is built from the NAMES of the other servers: the apps' own entries (`app-<id>`, flagged `preset`) do
 			// not take their own name, and no URL comes out.
 			presets: await Promise.all(
-				presetCatalogDto(servers.map((known) => known.name)).map(async (preset) => ({
-					...preset,
-					// A grant is in the vault (PR C): only the fact, never a token. A vault that cannot be read says "no".
-					connected:
-						(await bot.connectors.vault.readOAuth(presetServerName(preset.id), DEFAULT_ACCOUNT))
-							.state === "present",
-				})),
+				presetCatalogDto(servers.map((known) => known.name)).map(async (preset) => {
+					// Connected OAuth accounts in the vault: only the ids, never a token. An unreadable vault reads as none.
+					const accounts = await bot.connectors.vault
+						.listOAuthAccounts(presetServerName(preset.id))
+						.catch(() => [] as string[]);
+					return {
+						...preset,
+						connected: accounts.length > 0,
+						accounts,
+					};
+				}),
 			),
 		},
 	};

@@ -79,6 +79,7 @@ import {
 	ConnectorSecretError,
 	type ConnectorVault,
 	DEFAULT_ACCOUNT,
+	isValidAccount,
 	parseGoogleClient,
 } from "./connector-vault.ts";
 import { GOOGLE_AUTHORIZE_PARAMS, googleAuthorizationServerMetadata } from "./google-oauth.ts";
@@ -131,7 +132,7 @@ export type OAuthStartResult =
  * sent. The web's return page answers on `kind` alone.
  */
 export type OAuthFinishResult =
-	| { kind: "connected" }
+	| { kind: "connected"; account?: string }
 	| { kind: "expired" }
 	| { kind: "failed"; reason: OAuthFailureReason; google?: GoogleFailure; message?: string };
 
@@ -180,8 +181,8 @@ export type ConnectorOAuthOptions = {
 
 /** The OAuth side of the connectors of one install. */
 export type ConnectorOAuth = {
-	/** Begin a sign-in for `presetId` at `redirectUrl`: the authorize URL and the `state` that keys the attempt. */
-	start(presetId: ConnectorAppId, redirectUrl: string): Promise<OAuthStartResult>;
+	/** Begin a sign-in for `presetId` (`account`, default `"default"`) at `redirectUrl`: the authorize URL and the `state` that keys the attempt. */
+	start(presetId: ConnectorAppId, redirectUrl: string, account?: string): Promise<OAuthStartResult>;
 	/** End the sign-in `state` with the provider's `code` (and `iss`): on success the grant is in the vault. Single use. */
 	finish(
 		presetId: ConnectorAppId,
@@ -196,6 +197,8 @@ export type ConnectorOAuth = {
 	cancel(presetId: ConnectorAppId, state: string): Promise<OAuthCancelResult>;
 	/** Forget the pending attempt and delete the grant of `presetId`'s account. */
 	disconnect(presetId: ConnectorAppId, account?: string): Promise<void>;
+	/** Every known account of `server` (stored OAuth grants union in-memory failure/status keys), sorted `"default"` first then ASCII. */
+	listAccounts(server: string): Promise<string[]>;
 	/** The `AuthProvider` of one connection: reads the grant per request, refreshes inside the skew and after a 401. */
 	authProvider(server: string, account: string): AuthProvider;
 	/** The account's access token as a redaction secret (`redactWith`), or why there is none. */
@@ -227,9 +230,10 @@ export type ConnectorOAuth = {
 	settled(): Promise<void>;
 };
 
-/** What every attempt carries: the app it is for, where it returns to, and when it stops being usable. */
+/** What every attempt carries: the app and account it is for, where it returns to, and when it stops being usable. */
 type AttemptBase = {
 	preset: ConnectorPreset;
+	account: string;
 	redirectUrl: string;
 	expiresAt: number;
 };
@@ -294,6 +298,28 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 		return made;
 	};
 	const keyOf = (server: string, account: string) => `${server}@${account}`;
+	const validAccount = (account: string): string => {
+		if (!isValidAccount(account))
+			throw new ConnectorSecretError(
+				'the account must be 1 to 64 letters, digits, ".", "_" or "-", starting with a letter or digit',
+			);
+		return account;
+	};
+	const trackedAccountsOf = (server: string): Set<string> => {
+		const prefix = `${server}@`;
+		const found = new Set<string>();
+		const scan = (keys: Iterable<string>) => {
+			for (const key of keys) if (key.startsWith(prefix)) found.add(key.slice(prefix.length));
+		};
+		scan(epochs.keys());
+		scan(refreshing.keys());
+		scan(reconnect);
+		scan(setup.keys());
+		scan(outcomes.keys());
+		for (const attempt of attempts.values())
+			if (presetServerName(attempt.preset.id) === server) found.add(attempt.account);
+		return found;
+	};
 	const staticPresets = () => presets.filter((preset) => preset.auth.kind === "static-oauth");
 
 	type Snapshot = { epoch: number; clientGeneration?: number };
@@ -302,8 +328,12 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 		epochs.set(key, epochOf(key) + 1);
 	};
 	const bumpStaticEpochs = (): void => {
-		for (const preset of staticPresets())
-			bumpEpoch(keyOf(presetServerName(preset.id), DEFAULT_ACCOUNT));
+		for (const preset of staticPresets()) {
+			const server = presetServerName(preset.id);
+			const accounts = trackedAccountsOf(server);
+			accounts.add(DEFAULT_ACCOUNT);
+			for (const account of accounts) bumpEpoch(keyOf(server, account));
+		}
 	};
 	const capture = (key: string, isStatic: boolean): Snapshot => ({
 		epoch: epochOf(key),
@@ -315,10 +345,16 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 		(snapshot.clientGeneration === undefined ||
 			(clientGeneration === snapshot.clientGeneration && clientChangesInFlight === 0));
 
-	/** Drop expired attempts and any attempt of `presetId`: one pending attempt per app, so at most one per catalog entry. */
-	function sweep(presetId?: ConnectorAppId): void {
+	/** Drop expired attempts and any attempt of `(presetId, account)`: at most one pending attempt per app account. */
+	function sweep(presetId?: ConnectorAppId, account?: string): void {
 		for (const [state, attempt] of attempts)
-			if (attempt.expiresAt <= now() || attempt.preset.id === presetId) attempts.delete(state);
+			if (
+				attempt.expiresAt <= now() ||
+				(presetId !== undefined &&
+					attempt.preset.id === presetId &&
+					(account === undefined || attempt.account === account))
+			)
+				attempts.delete(state);
 	}
 
 	/** The owner's Google client in pi-mcp's shape, or the reason a `static-oauth` step cannot go on. */
@@ -337,18 +373,24 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 		return { ok: false, reason: "provider", message: "the connector vault could not be read" };
 	}
 
-	async function start(presetId: ConnectorAppId, redirectUrl: string): Promise<OAuthStartResult> {
+	async function start(
+		presetId: ConnectorAppId,
+		redirectUrl: string,
+		rawAccount = DEFAULT_ACCOUNT,
+	): Promise<OAuthStartResult> {
+		const account = validAccount(rawAccount);
 		const preset = presetOf(presetId, presets);
-		sweep(presetId);
-		const key = keyOf(presetServerName(presetId), DEFAULT_ACCOUNT);
+		sweep(presetId, account);
+		const key = keyOf(presetServerName(presetId), account);
 		const snapshot = capture(key, preset.auth.kind === "static-oauth");
-		if (preset.auth.kind === "static-oauth") return startStatic(preset, redirectUrl, key, snapshot);
+		if (preset.auth.kind === "static-oauth")
+			return startStatic(preset, account, redirectUrl, key, snapshot);
 		const serverUrl = String(new URL(preset.url));
 		const store = new MemoryOAuthStateStore();
 		// The DCR client of an earlier sign-in is reused only for the redirect URI it was registered for: `authorizeMcp`
 		// would otherwise send its `client_id` with a `redirect_uri` it does not know. Another redirect registers anew in
 		// the attempt; the old grant stays until a finish replaces it.
-		const stored = await vault.readOAuth(presetServerName(presetId), DEFAULT_ACCOUNT);
+		const stored = await vault.readOAuth(presetServerName(presetId), account);
 		store.save({
 			serverUrl,
 			...(stored.state === "present" && stored.grant.redirectUri === redirectUrl
@@ -370,7 +412,7 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 			if (!authorizeUrl) return { kind: "failed", reason: "provider" };
 			if (!isCurrent(key, snapshot)) return { kind: "failed", reason: "provider" };
 			const expiresAt = now() + OAUTH_ATTEMPT_TTL_MS;
-			attempts.set(state, { kind: "registered", preset, redirectUrl, store, expiresAt });
+			attempts.set(state, { kind: "registered", preset, account, redirectUrl, store, expiresAt });
 			return { kind: "redirect", authorizeUrl: authorizeUrl.href, state, expiresAt };
 		} catch (error) {
 			return { kind: "failed", reason: reasonOf(error) };
@@ -384,6 +426,7 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 	 */
 	async function startStatic(
 		preset: ConnectorPreset,
+		account: string,
 		redirectUrl: string,
 		key: string,
 		snapshot: Snapshot,
@@ -409,6 +452,7 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 			attempts.set(state, {
 				kind: "static",
 				preset,
+				account,
 				redirectUrl,
 				codeVerifier,
 				clientId: client.client.client_id,
@@ -431,7 +475,8 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 		attempts.delete(state);
 		if (!attempt || attempt.preset.id !== presetId || attempt.expiresAt <= now())
 			return { kind: "expired" };
-		const key = keyOf(presetServerName(presetId), DEFAULT_ACCOUNT);
+		const account = attempt.account;
+		const key = keyOf(presetServerName(presetId), account);
 		const snapshot = capture(key, attempt.kind === "static");
 		if (attempt.kind === "static") return finishStatic(attempt, code, iss, key, snapshot);
 		const { preset, redirectUrl, store } = attempt;
@@ -461,8 +506,10 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 			scope: done.tokens.scope ?? preset.scope,
 			redirectUri: redirectUrl,
 		};
-		const saved = await saveGrant(preset, DEFAULT_ACCOUNT, grant, snapshot);
-		return saved ? { kind: "connected" } : { kind: "expired" };
+		const saved = await saveGrant(preset, account, grant, snapshot);
+		return saved
+			? { kind: "connected", ...(account === DEFAULT_ACCOUNT ? {} : { account }) }
+			: { kind: "expired" };
 	}
 
 	/**
@@ -477,7 +524,7 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 		key: string,
 		snapshot: Snapshot,
 	): Promise<OAuthFinishResult> {
-		const { preset, redirectUrl, codeVerifier } = attempt;
+		const { preset, account, redirectUrl, codeVerifier } = attempt;
 		const issuer = staticIssuerOf(preset);
 		const metadata = metadataOf(issuer);
 		if (!metadata) return { kind: "failed", reason: "provider" };
@@ -500,15 +547,15 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 			const failed = failedStatic(error, "exchange");
 			if (failed.google?.kind === "setup" && isCurrent(key, snapshot)) {
 				const server = presetServerName(preset.id);
-				noteFailure(server, DEFAULT_ACCOUNT, "setup", failed.google.message);
-				needSetup(server, DEFAULT_ACCOUNT, failed.google.message);
+				noteFailure(server, account, "setup", failed.google.message);
+				needSetup(server, account, failed.google.message);
 			}
 			return failed;
 		}
 		const granted = withScope(tokens, preset.scope);
 		const saved = await saveGrant(
 			preset,
-			DEFAULT_ACCOUNT,
+			account,
 			{
 				tokens: granted,
 				tokensExpireAt: expiryOf(granted, now()),
@@ -526,7 +573,7 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 				message: held.state === "present" ? GOOGLE_SIGN_IN_AGAIN_TEXT : GOOGLE_CLIENT_MISSING_TEXT,
 			};
 		}
-		return { kind: "connected" };
+		return { kind: "connected", ...(account === DEFAULT_ACCOUNT ? {} : { account }) };
 	}
 
 	/** A cancelled sign-in: burn the attempt, exchange nothing, and say what §5 says about it. */
@@ -544,9 +591,10 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 			: { kind: "cancelled" };
 	}
 
-	async function disconnect(presetId: ConnectorAppId, account = DEFAULT_ACCOUNT): Promise<void> {
+	async function disconnect(presetId: ConnectorAppId, rawAccount = DEFAULT_ACCOUNT): Promise<void> {
+		const account = validAccount(rawAccount);
 		for (const [state, attempt] of attempts)
-			if (attempt.preset.id === presetId) attempts.delete(state);
+			if (attempt.preset.id === presetId && attempt.account === account) attempts.delete(state);
 		const key = keyOf(presetServerName(presetId), account);
 		disconnectsInFlight.set(key, (disconnectsInFlight.get(key) ?? 0) + 1);
 		bumpEpoch(key);
@@ -636,10 +684,14 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 	 */
 	function forgetSetupRefusals(): void {
 		for (const preset of staticPresets()) {
-			const key = keyOf(presetServerName(preset.id), DEFAULT_ACCOUNT);
-			setup.delete(key);
-			const outcome = outcomes.get(key);
-			if (outcome?.state === "failed" && outcome.reason === "setup") outcomes.delete(key);
+			const prefix = `${presetServerName(preset.id)}@`;
+			for (const key of [...setup.keys()]) {
+				if (key.startsWith(prefix)) setup.delete(key);
+			}
+			for (const [key, outcome] of [...outcomes.entries()]) {
+				if (key.startsWith(prefix) && outcome.state === "failed" && outcome.reason === "setup")
+					outcomes.delete(key);
+			}
 		}
 	}
 
@@ -883,6 +935,20 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 		finish,
 		cancel,
 		disconnect,
+		async listAccounts(server) {
+			const stored = await vault.listOAuthAccounts(server);
+			const all = new Set<string>(stored);
+			const prefix = `${server}@`;
+			for (const key of outcomes.keys())
+				if (key.startsWith(prefix)) all.add(key.slice(prefix.length));
+			for (const key of setup.keys()) if (key.startsWith(prefix)) all.add(key.slice(prefix.length));
+			for (const key of reconnect) if (key.startsWith(prefix)) all.add(key.slice(prefix.length));
+			return [...all].sort((a, b) => {
+				if (a === DEFAULT_ACCOUNT) return b === DEFAULT_ACCOUNT ? 0 : -1;
+				if (b === DEFAULT_ACCOUNT) return 1;
+				return a < b ? -1 : a > b ? 1 : 0;
+			});
+		},
 		authProvider,
 		secret: secretOf,
 		async redactionSecrets(server, account) {
@@ -969,11 +1035,15 @@ export function createConnectorOAuth(options: ConnectorOAuthOptions): ConnectorO
 		},
 	};
 
-	/** Disconnect every `static-oauth` app: their refresh tokens die with the client that issued them (D6, §5). */
+	/** Disconnect every account of every `static-oauth` app: their refresh tokens die with the client that issued them (D6, §5). */
 	async function disconnectStaticApps(): Promise<ConnectorAppId[]> {
 		const done: ConnectorAppId[] = [];
 		for (const preset of staticPresets()) {
-			await disconnect(preset.id);
+			const server = presetServerName(preset.id);
+			const accounts = new Set<string>(await vault.listOAuthAccounts(server));
+			for (const account of trackedAccountsOf(server)) accounts.add(account);
+			accounts.add(DEFAULT_ACCOUNT);
+			for (const account of accounts) await disconnect(preset.id, account);
 			done.push(preset.id);
 		}
 		return done;

@@ -17,7 +17,6 @@
 //  - No answer carries the secret or a token: `clientId` and `secretLast4` are all the owner's own client is ever shown as
 //    (D6), and the check answers with step names and pi-bot's own sentences.
 import type { IncomingMessage } from "node:http";
-import { DEFAULT_ACCOUNT } from "../core/connector-vault.ts";
 import { checkGoogleAddress } from "../core/google-address.ts";
 import { checkGoogleSetup, type GoogleSetupCheck } from "../core/google-setup.ts";
 import type { BotHarness } from "../core/harness.ts";
@@ -101,8 +100,7 @@ export function createGoogleClientApi(bot: BotHarness): GoogleClientApi {
 	 * holds this and the client change in ONE `connectors.exclusive` turn, so no other change can land between the two.
 	 */
 	async function refreshApps(): Promise<void> {
-		for (const preset of staticPresets())
-			await bot.connectors.refresh(presetServerName(preset.id), DEFAULT_ACCOUNT);
+		for (const preset of staticPresets()) await bot.connectors.refresh(presetServerName(preset.id));
 	}
 
 	/** The client as every answer shows it, plus which apps a change disconnected. */

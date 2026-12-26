@@ -289,6 +289,8 @@ export type ConnectorPresetInfo = {
 	reason?: string;
 	/** A grant for the app is stored on this install (the fact only, never what it holds). */
 	connected: boolean;
+	/** Connected OAuth account ids stored on this install (default first, then ASCII). */
+	accounts?: string[];
 };
 
 /** `POST /api/connectors/oauth/start`: where to send the tab, or why it cannot be done from here. */
@@ -1274,11 +1276,20 @@ export const api = {
 			`/api/connectors/credentials/${encodeURIComponent(server)}/${encodeURIComponent(account)}`,
 		),
 	/** Begin signing in to a catalog app: the answer says where to send this tab. */
-	startConnectorOAuth: (presetId: string): Promise<ConnectorOAuthStart> =>
-		call("POST", "/api/connectors/oauth/start", { presetId }),
-	/** Forget an app's sign-in (the bots' own choices are kept). */
-	disconnectConnectorOAuth: (presetId: string): Promise<{ disconnected: true }> =>
-		call("DELETE", `/api/connectors/oauth/accounts/${encodeURIComponent(presetId)}/default`),
+	startConnectorOAuth: (presetId: string, account?: string): Promise<ConnectorOAuthStart> =>
+		call("POST", "/api/connectors/oauth/start", {
+			presetId,
+			...(account !== undefined && account !== "default" ? { account } : {}),
+		}),
+	/** Forget an app account's sign-in (the bots' own choices are kept). */
+	disconnectConnectorOAuth: (
+		presetId: string,
+		account = "default",
+	): Promise<{ disconnected: true }> =>
+		call(
+			"DELETE",
+			`/api/connectors/oauth/accounts/${encodeURIComponent(presetId)}/${encodeURIComponent(account)}`,
+		),
 	availableModels: (): Promise<{ groups: ModelGroup[] }> =>
 		call("GET", "/api/settings/models/available"),
 	listCustomProviders: (): Promise<{ providers: CustomProviderView[] }> =>

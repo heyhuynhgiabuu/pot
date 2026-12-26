@@ -6,7 +6,7 @@ import { bootLocale } from "./i18n.ts";
 import { bootImport, browserImportNav, browserImportStorage } from "./import-link.ts";
 import {
 	callbackPresetId,
-	finishOAuthCallback,
+	finishOAuthCallbackDetail,
 	OAUTH_CALLBACK_TEXT,
 	type OAuthCallbackNav,
 	rememberReturn,
@@ -36,11 +36,12 @@ if (callbackPresetId(callbackNav.pathname) !== undefined) {
 	const root = document.getElementById("root");
 	void Promise.all([
 		bootLocale(loadViMessages).catch(() => undefined),
-		finishOAuthCallback(callbackNav),
-	]).then(([, outcome]) => {
+		finishOAuthCallbackDetail(callbackNav),
+	]).then(([, detail]) => {
 		// Connected, cancelled and timed out go back to the app, which opens that app's page and says which (§7).
 		const presetId = callbackPresetId(callbackNav.pathname) as string;
-		if (rememberReturn(browserImportStorage(), presetId, outcome)) {
+		const outcome = detail?.outcome;
+		if (rememberReturn(browserImportStorage(), presetId, outcome, detail?.account)) {
 			window.location.replace("/");
 			return;
 		}

@@ -1845,4 +1845,9 @@ export const VI_MESSAGES: Record<string, string> = {
 	Enter: "Enter",
 	Tab: "Tab",
 	Backspace: "Backspace",
+	"Sign in separate accounts (e.g. personal, work) and assign each bot the one it should use.":
+		"Đăng nhập từng tài khoản riêng (vd: personal, work) và chọn tài khoản phù hợp cho mỗi trợ lý.",
+	"{bot} currently uses {account}.": "{bot} hiện đang dùng tài khoản {account}.",
+	"Switch {bot} to {account}": "Chuyển {bot} sang {account}",
+	"Write tools reset to off.": "Các công cụ ghi sẽ được đặt lại về tắt.",
 };

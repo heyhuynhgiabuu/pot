@@ -26,6 +26,7 @@ import {
 	createBotCatalogLoader,
 	DEFAULT_ACCOUNT,
 	failureText,
+	isPresetAccountConnected,
 	keyRefused,
 	setBotToolAndCommit,
 	setBotToolGroupAndCommit,
@@ -295,15 +296,16 @@ export function BotConnectorsSection(props: {
 					}
 					for (const preset of answer.presets) {
 						const serverName = `app-${preset.id}`;
+						const account =
+							botConnectorsRef.current?.find((c) => c.server === serverName)?.account ??
+							preset.accounts?.[0] ??
+							DEFAULT_ACCOUNT;
 						if (
 							preset.state === "unavailable" ||
-							!preset.connected ||
+							!isPresetAccountConnected(preset, account) ||
 							answer.servers.some((one) => one.name === serverName)
 						)
 							continue;
-						const account =
-							botConnectorsRef.current?.find((c) => c.server === serverName)?.account ??
-							DEFAULT_ACCOUNT;
 						void catalogLoaderRef.current?.load(serverName, account);
 					}
 				}
@@ -393,7 +395,9 @@ export function BotConnectorsSection(props: {
 				<div className="bot-connectors-list">
 					{targets.map(({ server, label, preset }) => {
 						const entry = current.find((one) => one.server === server.name);
-						const account = entry?.account ?? DEFAULT_ACCOUNT;
+						const account = entry?.account ?? preset?.accounts?.[0] ?? DEFAULT_ACCOUNT;
+						const displayLabel =
+							entry && account !== DEFAULT_ACCOUNT ? `${label} · ${account}` : label;
 						const key = checkKey(server.name, account);
 						const catalog = catalogs[key];
 						const catalogError = catalogErrors[key];
@@ -401,7 +405,7 @@ export function BotConnectorsSection(props: {
 							<BotServerBlock
 								key={server.name}
 								server={server}
-								label={label}
+								label={displayLabel}
 								preset={preset}
 								botName={botName}
 								entry={entry}

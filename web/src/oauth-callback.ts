@@ -44,12 +44,12 @@ export function callbackPresetId(pathname: string): string | undefined {
 }
 
 /**
- * Finish the sign-in this page was opened for. The query is read once and stripped FIRST; a request that fails for any
- * reason ends as a fixed sentence. Returns undefined when this is not a callback page.
+ * Finish the sign-in this page was opened for, returning both the fixed outcome and the server-confirmed account id (when
+ * present). The query is read once and stripped FIRST; returns undefined when this is not a callback page.
  */
-export async function finishOAuthCallback(
+export async function finishOAuthCallbackDetail(
 	nav: OAuthCallbackNav,
-): Promise<OAuthCallbackOutcome | undefined> {
+): Promise<{ outcome: OAuthCallbackOutcome; account?: string } | undefined> {
 	const presetId = callbackPresetId(nav.pathname);
 	if (presetId === undefined) return undefined;
 	const query = new URLSearchParams(nav.search);
@@ -58,7 +58,7 @@ export async function finishOAuthCallback(
 	const code = query.get("code");
 	const error = query.get("error");
 	// `error_description` is deliberately never read.
-	if (!state || (code === null) === (error === null)) return "failed";
+	if (!state || (code === null) === (error === null)) return { outcome: "failed" };
 	const iss = query.get("iss");
 	const body = JSON.stringify({
 		presetId,
@@ -68,14 +68,30 @@ export async function finishOAuthCallback(
 	});
 	try {
 		const reply = await nav.post(FINISH_URL, body);
-		if (reply.status === 401) return "signedOut";
-		if (reply.status === 403) return "unavailable";
-		if (reply.status !== 200) return "failed";
-		const { kind } = (await reply.json()) as { kind?: unknown };
-		return kind === "connected" || kind === "cancelled" || kind === "expired" ? kind : "failed";
+		if (reply.status === 401) return { outcome: "signedOut" };
+		if (reply.status === 403) return { outcome: "unavailable" };
+		if (reply.status !== 200) return { outcome: "failed" };
+		const parsed = (await reply.json()) as { kind?: unknown; account?: unknown };
+		const outcome: OAuthCallbackOutcome =
+			parsed.kind === "connected" || parsed.kind === "cancelled" || parsed.kind === "expired"
+				? parsed.kind
+				: "failed";
+		const account =
+			typeof parsed.account === "string" && parsed.account !== "" ? parsed.account : undefined;
+		return { outcome, ...(account ? { account } : {}) };
 	} catch {
-		return "failed";
+		return { outcome: "failed" };
 	}
+}
+
+/**
+ * Finish the sign-in this page was opened for. The query is read once and stripped FIRST; a request that fails for any
+ * reason ends as a fixed sentence. Returns undefined when this is not a callback page.
+ */
+export async function finishOAuthCallback(
+	nav: OAuthCallbackNav,
+): Promise<OAuthCallbackOutcome | undefined> {
+	return (await finishOAuthCallbackDetail(nav))?.outcome;
 }
 
 /** Where the shell leaves what happened, for the app page that opens after it (this tab's sessionStorage; nothing secret). */
@@ -89,10 +105,15 @@ export function rememberReturn(
 	storage: OAuthReturnStorage | undefined,
 	presetId: string,
 	outcome: OAuthCallbackOutcome | undefined,
+	account?: string,
 ): boolean {
 	if (outcome !== "connected" && outcome !== "cancelled" && outcome !== "expired") return false;
 	try {
-		storage?.setItem(OAUTH_RETURN_KEY, JSON.stringify({ presetId, outcome }));
+		const payload =
+			account !== undefined && account !== "" && account !== "default"
+				? { presetId, outcome, account }
+				: { presetId, outcome };
+		storage?.setItem(OAUTH_RETURN_KEY, JSON.stringify(payload));
 		return storage !== undefined;
 	} catch {
 		return false;
@@ -102,13 +123,20 @@ export function rememberReturn(
 /** What the shell left, or undefined. Read without removing (a re-render must not lose it); `clearReturn` removes it. */
 export function peekReturn(
 	storage: OAuthReturnStorage | undefined,
-): { presetId: string; outcome: string } | undefined {
+): { presetId: string; outcome: string; account?: string } | undefined {
 	try {
 		const raw = storage?.getItem(OAUTH_RETURN_KEY);
-		const value = raw ? (JSON.parse(raw) as { presetId?: unknown; outcome?: unknown }) : undefined;
-		return typeof value?.presetId === "string" && typeof value.outcome === "string"
-			? { presetId: value.presetId, outcome: value.outcome }
+		const value = raw
+			? (JSON.parse(raw) as { presetId?: unknown; outcome?: unknown; account?: unknown })
 			: undefined;
+		if (typeof value?.presetId !== "string" || typeof value.outcome !== "string") return undefined;
+		const account =
+			typeof value.account === "string" && value.account !== "" ? value.account : undefined;
+		return {
+			presetId: value.presetId,
+			outcome: value.outcome,
+			...(account ? { account } : {}),
+		};
 	} catch {
 		return undefined;
 	}

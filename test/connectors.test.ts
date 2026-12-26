@@ -914,7 +914,13 @@ test("callTarget answers with the STRICTEST mode when several entries produce on
 		],
 	} as never;
 	const target = callTarget(record, connectorToolName("notes", "lookup"));
-	assert.deepEqual(target, { kind: "call", server: "notes", tool: "lookup", mode: "write" });
+	assert.deepEqual(target, {
+		kind: "call",
+		server: "notes",
+		account: "default",
+		tool: "lookup",
+		mode: "write",
+	});
 	const offRecord = {
 		slug: "alpha",
 		connectors: [
@@ -929,6 +935,7 @@ test("callTarget answers with the STRICTEST mode when several entries produce on
 	assert.deepEqual(callTarget(offRecord, connectorToolName("notes", "lookup")), {
 		kind: "call",
 		server: "notes",
+		account: "default",
 		tool: "lookup",
 		mode: "off",
 	});
@@ -996,6 +1003,7 @@ test("a tool the record does not name is refused by the gate, not by the script"
 	assert.deepEqual(callTarget(record, connectorToolName("notes", "lookup")), {
 		kind: "call",
 		server: "notes",
+		account: "default",
 		tool: "lookup",
 		mode: "read",
 	});

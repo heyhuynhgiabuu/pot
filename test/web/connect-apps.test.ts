@@ -1701,7 +1701,7 @@ test("focus (source; the project's dialogs are tested this way, not in a browser
 	// The screens are a stack, so a detail opened in Manage returns to Manage and not to the list.
 	assert.match(
 		dialog,
-		/useState<ConnectView\[\]>\(\(\) =>\s*returned\s*\?\s*\[\{ at: "list" \}, \{ at: "app", id: returned\.presetId \}\]\s*:\s*initialServer\s*\?\s*\[\{ at: "list" \}, \{ at: "detail", server: initialServer, account: DEFAULT_ACCOUNT \}\]\s*:\s*\[\{ at: "list" \}\],?\s*\)/,
+		/useState<ConnectView\[\]>\(\(\) =>\s*returned\s*\?\s*\[\s*\{ at: "list" \},\s*\{\s*at: "app",\s*id: returned\.presetId,[\s\S]*?\},\s*\]\s*:\s*initialServer\s*\?\s*\[\{ at: "list" \}, \{ at: "detail", server: initialServer, account: DEFAULT_ACCOUNT \}\]\s*:\s*\[\{ at: "list" \}\],?\s*\)/,
 	);
 	assert.match(dialog, /current\.length > 1 \? current\.slice\(0, -1\) : current/);
 	// The last app removed: the row that opened the detail is gone, so the focus falls back to the first row left, then Close.
@@ -3323,7 +3323,7 @@ test("the app page asks plainly before it disconnects, then calls DELETE and rel
 	);
 	assert.match(
 		dialog,
-		/await api\.disconnectConnectorOAuth\(app\.id\);[\s\S]*?await connector\.reload\(\);/,
+		/await api\.disconnectConnectorOAuth\(app\.id, activeAppAccount\);[\s\S]*?await connector\.reload\(\);/,
 	);
 	assert.match(dialog, /navigate: \(url\) => window\.location\.assign\(url\)/);
 	assert.equal(disconnectQuestion(NOTION).startsWith("Disconnect Notion?"), true);
@@ -5215,11 +5215,11 @@ test("ConnectAppsDialog live tool fetch (source): fetches app-<id> only when con
 	);
 	assert.match(
 		source,
-		/at === "app" && app !== undefined && app\.connected && app\.state !== "unavailable"\s*\?\s*`app-\$\{app\.id\}`\s*:\s*undefined/,
+		/isPresetAccountConnected\(app, activeAppAccount\) && app\.state !== "unavailable"[\s\S]*?at === "app" && app !== undefined && appAccountConnected \? `app-\$\{app\.id\}` : undefined/,
 	);
 	assert.match(
 		source,
-		/if \(appServer === undefined\) return;[\s\S]*connector\.check\(appServer, DEFAULT_ACCOUNT/,
+		/if \(appServer === undefined\) return;[\s\S]*connector\.check\(appServer, activeAppAccount/,
 	);
 });
 

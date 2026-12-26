@@ -28,8 +28,10 @@ async function withCredentialState(
 	if (summary.authKind === "none") return { ...summary, hasCredential: true };
 	const serverName = presetServerName(summary.id);
 	if (summary.authKind === "mcp-oauth" || summary.authKind === "static-oauth") {
-		const grant = await bot.connectors.vault.readOAuth(serverName, DEFAULT_ACCOUNT);
-		return { ...summary, hasCredential: grant.state === "present" };
+		const accounts = await bot.connectors.vault
+			.listOAuthAccounts(serverName)
+			.catch(() => [] as string[]);
+		return { ...summary, hasCredential: accounts.length > 0 };
 	}
 	const secret = await bot.connectors.vault.read(serverName, DEFAULT_ACCOUNT);
 	return { ...summary, hasCredential: secret.state === "present" };

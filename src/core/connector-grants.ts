@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { egressDirFor, isCardGrant, validConversation } from "../sandbox/egress.ts";
+import { DEFAULT_ACCOUNT } from "./connector-vault.ts";
 
 /** How long an Allow lets exactly one matching tool call through. */
 export const CONNECTOR_GRANT_TTL_MS = 30 * 60_000;
@@ -24,6 +25,8 @@ export type ConnectorGrant = {
 	id: string;
 	/** The MCP server's name (what the record and the card name). */
 	server: string;
+	/** The connector account id this grant was approved for (absent on legacy grants -> `"default"`). */
+	account?: string;
 	/** The MCP tool's own name, as the server lists it. */
 	tool: string;
 	/** `argsHash` of the arguments the user saw on the card. */
@@ -80,6 +83,7 @@ export function readConnectorGrants(dir: string): ConnectorGrant[] {
 			(grant): grant is ConnectorGrant =>
 				typeof grant?.id === "string" &&
 				typeof grant?.server === "string" &&
+				(grant.account === undefined || typeof grant.account === "string") &&
 				typeof grant?.tool === "string" &&
 				typeof grant?.argsHash === "string" &&
 				typeof grant?.expiresAt === "number" &&
@@ -117,14 +121,18 @@ export function removeConnectorGrantsOf(
  */
 export function takeConnectorGrant(
 	dir: string,
-	call: { server: string; tool: string; argsHash: string },
+	call: { server: string; account?: string; tool: string; argsHash: string },
 	now: number,
 ): ConnectorGrant | undefined {
 	const grants = readConnectorGrants(dir);
 	const live = grants.filter((grant) => grant.expiresAt > now);
+	const callAccount = call.account ?? DEFAULT_ACCOUNT;
 	const at = live.findIndex(
 		(grant) =>
-			grant.server === call.server && grant.tool === call.tool && grant.argsHash === call.argsHash,
+			grant.server === call.server &&
+			(grant.account ?? DEFAULT_ACCOUNT) === callAccount &&
+			grant.tool === call.tool &&
+			grant.argsHash === call.argsHash,
 	);
 	if (at < 0) {
 		if (live.length !== grants.length) writeConnectorGrants(dir, live); // prune only
