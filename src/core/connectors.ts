@@ -163,6 +163,11 @@ import {
 	normalizeConnectorToolSchema,
 } from "./connectors-store.ts";
 import { JobMetaDoc } from "./job-store.ts";
+import {
+	argsOutboundSensitive,
+	detectOutboundSensitive,
+	redactOutboundArgs,
+} from "./outbound-pii.ts";
 import { readPermissions } from "./permissions-store.ts";
 import { RoutineRunDoc } from "./routine-store.ts";
 import { hasRuleClaim, RULE_JUDGE_ARGS_MAX, type RuleJudge } from "./rule-judge.ts";
@@ -1792,7 +1797,10 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				skippable &&
 				(permissions.askRules.length > 0 || (!baselineRun && permissions.allowRules.length > 0));
 			const rawSecretKind = argsLookLikeSecret(call.arguments);
-			if (baselineRun && !relevant && rawSecretKind === undefined) return undefined;
+			const rawOutboundHit =
+				rawSecretKind === undefined ? argsOutboundSensitive(call.arguments) : undefined;
+			if (baselineRun && !relevant && rawSecretKind === undefined && rawOutboundHit === undefined)
+				return undefined;
 			// Both the hash and the text walk the arguments: a structure nested too deeply to walk is refused, because a card
 			// the user cannot read is not an approval (fail closed, review MINOR 3).
 			const shown = describeArguments(call.arguments);
@@ -1807,24 +1815,47 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				clock(),
 			);
 			if (granted) return undefined;
-			// Always redact secret-looking arguments before persisting any approval card or auto-allow record
-			// (for every mode, not only `review`). `hash` stays on the raw arguments so `takeConnectorGrant` matches on retry.
+			// Always redact secret-looking or outbound sensitive arguments before persisting any approval card or auto-allow
+			// record (for every mode, not only `review`). `hash` stays on the raw arguments so `takeConnectorGrant` matches on retry.
 			let cardArgsText = argsText;
 			const secretKind = rawSecretKind ?? looksLikeSecret(argsText);
+			const outboundHit =
+				secretKind === undefined
+					? (rawOutboundHit ?? detectOutboundSensitive(argsText))
+					: undefined;
 			if (secretKind !== undefined) {
 				try {
-					const redacted = redactSecretArgs(call.arguments);
+					const redacted = redactOutboundArgs(redactSecretArgs(call.arguments));
 					const preview = argsPreview(redacted);
 					cardArgsText =
-						argsLookLikeSecret(redacted) === undefined && looksLikeSecret(preview) === undefined
+						argsLookLikeSecret(redacted) === undefined &&
+						looksLikeSecret(preview) === undefined &&
+						argsOutboundSensitive(redacted) === undefined &&
+						detectOutboundSensitive(preview) === undefined
 							? preview
 							: `[redacted: arguments look like ${secretKind}]`;
 				} catch {
 					cardArgsText = `[redacted: arguments look like ${secretKind}]`;
 				}
+			} else if (outboundHit !== undefined) {
+				try {
+					const redacted = redactOutboundArgs(call.arguments);
+					const preview = argsPreview(redacted);
+					cardArgsText =
+						argsOutboundSensitive(redacted) === undefined &&
+						detectOutboundSensitive(preview) === undefined
+							? preview
+							: `[redacted: arguments look like ${outboundHit.category}]`;
+				} catch {
+					cardArgsText = `[redacted: arguments look like ${outboundHit.category}]`;
+				}
 			}
 			const reason: Approval["reason"] =
-				secretKind !== undefined ? { kind: "secret", detail: secretKind } : undefined;
+				secretKind !== undefined
+					? { kind: "secret", detail: secretKind }
+					: outboundHit !== undefined
+						? { kind: outboundHit.kind, detail: outboundHit.category }
+						: undefined;
 			let rule: Approval["rule"];
 			if (target.mode === "review") {
 				let argsJson: string | undefined;
@@ -1840,7 +1871,8 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 					if (permissions.allowRules.length === 0) return { kind: "card" as const };
 					if (argsJson === undefined || argsJson.length > RULE_JUDGE_ARGS_MAX)
 						return { kind: "card" as const };
-					if (secretKind !== undefined) return { kind: "card" as const };
+					if (secretKind !== undefined || outboundHit !== undefined)
+						return { kind: "card" as const };
 					if (isReviewBurstCapped(burstKey, clock())) return { kind: "card" as const };
 					if (
 						hasRuleClaim(
@@ -1887,7 +1919,7 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 				});
 				if (decision.kind === "allow") return undefined;
 				if (decision.rule) rule = decision.rule;
-			} else if (relevant && secretKind === undefined) {
+			} else if (relevant && secretKind === undefined && outboundHit === undefined) {
 				const verdict = options.judge
 					? await options.judge(api, {
 							tool: target.tool,
@@ -2310,6 +2342,11 @@ export function createConnectors(options: ConnectorsOptions): Connectors {
 			}
 			if (argsLookLikeSecret(args) !== undefined) {
 				throw new ConnectorPollApprovalError("the request looks like it includes a secret");
+			}
+			if (argsOutboundSensitive(args) !== undefined) {
+				throw new ConnectorPollApprovalError(
+					"the request looks like it shares sensitive personal or payment details",
+				);
 			}
 			if (permissions.askRules.length > 0) {
 				const verdict = options.judge

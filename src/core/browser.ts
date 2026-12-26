@@ -3,6 +3,7 @@
 // multi-tab management, generation-checked interactive `act` with mutating-action Permission Cards, server-side Vault
 // `fill_login`, workspace-contained `upload`, persistent `0600` sessions, durable human `handoff`, and live screencast
 // + Take control API for the Live Browser Side Pane.
+import { createHash } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Extension, Harness, ToolExecutionApi } from "@earendil-works/pi-durable";
@@ -36,9 +37,10 @@ import {
 } from "./browser-cdp.ts";
 import { type BrowserSessionStore, createBrowserSessionStore } from "./browser-sessions.ts";
 import { LibraryError, resolveContainedWorkspaceFile } from "./library.ts";
+import { detectOutboundSensitive } from "./outbound-pii.ts";
 import { hostMatchesWebsites } from "./registrable-domain.ts";
 import { routinePreauths } from "./routine-preauth.ts";
-import { urlLooksSensitive } from "./secret-guard.ts";
+import { looksLikeSecret, urlLooksSensitive } from "./secret-guard.ts";
 import { hasVaultGrant, vaultBotKey, vaultGrantsFile } from "./vault-grants.ts";
 import type { VaultItems, VaultLogin } from "./vault-items.ts";
 import {
@@ -140,7 +142,7 @@ const BROWSER_TOOL_DESC =
 
 // Case-insensitive mutating verb/phrase matcher (English + Vietnamese everyday actions).
 const MUTATING_LABEL_RE =
-	/(?:^|[\s/(\-_])(?:buy|pay|purchase|checkout|check out|place order|order|send|submit|delete|remove|confirm|publish|post|transfer|approve|save|create|update|book|reserve|unsubscribe|sign out|log out|đặt hàng|thanh toán|mua|gửi|xóa|xác nhận|đăng|lưu)(?:$|[\s/)\-_!.])/iu;
+	/(?:^|[\s/(\-_])(?:buy|pay|purchase|checkout|check out|place order|order|send|submit|delete|remove|confirm|publish|post|transfer|wire|refund|cancel order|cancel subscription|close account|delete account|grant access|revoke|invite|share|export|reset password|change password|disable 2fa|authorize|place bid|donate|approve|save|create|update|book|reserve|unsubscribe|sign out|log out|đặt hàng|thanh toán|mua|gửi|xóa|xác nhận|đăng|lưu|chuyển tiền|hoàn tiền|hủy đơn|hủy gói|xóa tài khoản|cấp quyền|thu hồi|mời|chia sẻ|xuất|đặt lại mật khẩu|đổi mật khẩu|tắt 2fa|ủy quyền)(?:$|[\s/)\-_!.])/iu;
 
 const textResult = (value: string, isError = false) => ({
 	output: [{ type: "text" as const, text: value }],
@@ -697,9 +699,95 @@ export function createBrowser(options: BrowserOptions): Browser {
 							break;
 					}
 
-					// Mutating-action approval gate and cross-origin link/navigation guard for click and press.
+					// Sensitive-input guard for `type`: refuse password fields outright and gate secret/PII/money typing with a card.
 					let approvedActTargetHost: string | undefined;
 					const access = await readProvenanceContext();
+					if (args.kind === "type" && refEntry && args.text !== undefined) {
+						const meta = await engine
+							.inspectElement(botKey, refEntry.backendDOMNodeId)
+							.catch(() => undefined);
+						if (meta?.type?.toLowerCase() === "password") {
+							return textResult(
+								"refused: never type passwords directly into a password field. Use fill_login with a Vault login or handoff to the user.",
+								true,
+							);
+						}
+						const targetLabel = cleanTagText(
+							meta?.label || refEntry.name || refEntry.role || meta?.tag || "input",
+						);
+						const secretKind =
+							looksLikeSecret(args.text) ??
+							(targetLabel ? looksLikeSecret(`${targetLabel}: ${args.text}`) : undefined);
+						const outboundHit =
+							secretKind === undefined
+								? detectOutboundSensitive(args.text, targetLabel || undefined)
+								: undefined;
+						if (secretKind !== undefined || outboundHit !== undefined) {
+							const category = secretKind ?? outboundHit?.category ?? "sensitive data";
+							if (access.routine) {
+								return textResult(
+									`refused in routine turn: typing ${category} into a page requires owner approval in chat`,
+									true,
+								);
+							}
+							if (!bot || !options.approvals) {
+								return textResult(
+									"refused: typing sensitive data requires user approval, which is unavailable in this context",
+									true,
+								);
+							}
+							let pageOrigin = active.url;
+							let pageHost = active.url;
+							let safePageDisplay = active.url;
+							try {
+								const u = new URL(active.url);
+								pageOrigin = u.origin;
+								pageHost = u.host;
+								if (urlLooksSensitive(active.url, u) !== undefined) {
+									safePageDisplay = `${u.origin}${u.pathname}`;
+								}
+							} catch {
+								// Fallback to raw url string if non-http.
+							}
+							const textHash = createHash("sha256").update(args.text).digest("hex");
+							const grantKey = `browser:type:${pageOrigin}|${targetLabel}|${textHash}`;
+							const preview = `Type [${category}] into ${JSON.stringify(targetLabel || "input")} — ${safePageDisplay}`;
+							const grant = takeWebGrant(webGrantDir(options.dataDir, bot.slug), grantKey, clock());
+							if (!grant) {
+								const hostLower = pageHost.trim().toLowerCase();
+								const breaker = await checkDenialBreaker(api, api.conversationId, [
+									`web:${hostLower}:act`,
+									`web:${hostLower}`,
+								]);
+								if (breaker.tripped) {
+									return textResult(denialBreakerBlockText(breaker.label, breaker.count), true);
+								}
+								const outcome = await options.approvals.raiseWeb({
+									bot,
+									conversationId: api.conversationId,
+									task: Number(api.taskId),
+									callId: api.callId,
+									host: pageHost,
+									url: preview,
+									method: "ACT",
+									grantKey,
+									reason: { kind: "browser-sensitive-input", detail: category },
+								});
+								if (outcome.kind === "capped") {
+									return textResult(
+										`Approval needed, but ${outcome.pendingCards} web approval cards are already pending. Wait for the user to decide.`,
+										true,
+									);
+								}
+								return textResult(
+									`Approval needed: typing ${category} into ${JSON.stringify(targetLabel || "input")} on ${safePageDisplay} requires user approval. An approval card has been raised.`,
+									true,
+								);
+							}
+						}
+					}
+
+					// Mutating-action approval gate and cross-origin link/navigation guard for click and press.
 					if ((args.kind === "click" && refEntry) || args.kind === "press") {
 						const meta = refEntry
 							? await engine
@@ -763,6 +851,10 @@ export function createBrowser(options: BrowserOptions): Browser {
 									url: preview,
 									method: "ACT",
 									grantKey,
+									reason: {
+										kind: "browser-mutating",
+										detail: check.reason ?? "a sensitive page action",
+									},
 								});
 								if (outcome.kind === "capped") {
 									return textResult(
