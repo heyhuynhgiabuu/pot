@@ -35,6 +35,7 @@ import { LazyBoundary, type LazyReset, lazyScreen } from "./LazyBoundary.tsx";
 import {
 	attachmentForLightbox,
 	closeLightbox,
+	lightboxForChat,
 	lightboxName,
 	lightboxPlaceholder,
 	lightboxSnapshot,
@@ -620,9 +621,12 @@ export function Chat(props: {
 			setDroppedFiles((prev) => ({ files, n: (prev?.n ?? 0) + 1 }));
 		}
 	};
-	// The app's one lightbox (slice 9): it lives in module state, the chat only shows it and gives the composer its open
-	// image. A group chat mounts none: its messages carry no file chips, so nothing there opens one.
-	const lightboxState = useSyncExternalStore(subscribeLightbox, lightboxSnapshot, lightboxSnapshot);
+	// The app's one lightbox (slice 9): it lives in module state and outlives a bot switch, so this chat takes only its
+	// own, for the overlay, the composer and Send alike. A group chat mounts none: its messages carry no file chips.
+	const lightboxState = lightboxForChat(
+		useSyncExternalStore(subscribeLightbox, lightboxSnapshot, lightboxSnapshot),
+		slug,
+	);
 	// What the composer needs: the words for its field, and the way to get the open image into `uploads/` for the send.
 	const lightbox = lightboxPlaceholder(lightboxState, slug);
 	const lightboxForComposer =
@@ -1307,7 +1311,7 @@ export function Chat(props: {
 					answering={answering}
 					onAnswering={setAnswering}
 					lightbox={lightboxForComposer}
-					onLightboxSent={closeLightbox}
+					onLightboxSent={lightboxState && closeLightbox}
 					incomingFile={props.incomingFile}
 					incomingFiles={droppedFiles}
 					restoredAttachments={restoredAttachments}
