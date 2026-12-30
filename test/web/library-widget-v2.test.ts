@@ -29,7 +29,7 @@ import {
 	buildWidgetMessage,
 	WidgetSaveRateLimiter,
 } from "../../web/src/library-widget.ts";
-import { type Harnessed, withServer } from "./helpers.ts";
+import { type Harnessed, putTogether, withServer } from "./helpers.ts";
 
 type Raw = { status: number; headers: IncomingHttpHeaders; body: Buffer };
 
@@ -420,6 +420,50 @@ test("GET/PUT /library/widget/data enforces SHA-256 ETag, create/update conflict
 			body: JSON.stringify({ data: compactArray }),
 		});
 		assert.equal(compactRes.status, 201);
+	});
+});
+
+test("PUT /library/widget/data: concurrent updates from one ETag have one winner and keep only its bytes", async () => {
+	await withBot(async (h) => {
+		writeWorkspaceFile(h, "widgets/counter.html", "<!doctype html><p>c</p>");
+		const sidecar = path.join(h.bot.workspaceFor("scribe"), "widgets/counter.json");
+		const put = (headers: Record<string, string>, data: unknown) =>
+			fetchRaw(h, "PUT", dataUrl("widgets/counter.html"), {
+				headers,
+				body: JSON.stringify({ data }),
+			});
+		const created = await put({ "If-None-Match": "*" }, { v: "original" });
+		assert.equal(created.status, 201);
+		const etag = String(created.headers.etag);
+
+		const values = Array.from({ length: 12 }, (_, i) => ({
+			v: String.fromCharCode(97 + i).repeat((i + 1) * 1000),
+		}));
+		const results = await putTogether(
+			h,
+			values.map((data) => ({
+				path: dataUrl("widgets/counter.html"),
+				headers: { "If-Match": etag },
+				body: { data },
+			})),
+		);
+		const statuses = results.map((r) => r.status);
+		assert.deepEqual(
+			statuses.toSorted(),
+			[200, ...Array<number>(values.length - 1).fill(409)],
+			`statuses: ${statuses.join(",")}`,
+		);
+		const winner = statuses.indexOf(200);
+		assert.equal(readFileSync(sidecar, "utf8"), `${JSON.stringify(values[winner])}\n`);
+		const winnerEtag = String(results[winner]?.headers.etag);
+		for (const lost of results.filter((r) => r.status === 409)) {
+			assert.equal(lost.json.etag, winnerEtag);
+		}
+		const current = await fetchRaw(h, "GET", dataUrl("widgets/counter.html"));
+		assert.equal(current.headers.etag, winnerEtag);
+
+		assert.equal((await put({ "If-Match": winnerEtag }, { v: "after" })).status, 200);
+		assert.equal(readFileSync(sidecar, "utf8"), '{"v":"after"}\n');
 	});
 });
 

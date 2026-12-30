@@ -1,6 +1,7 @@
 // Tests for PR 2: interactive Markdown editing (`PUT /api/bots/:slug/library/file`) and `<document-comments>` formatting.
 import assert from "node:assert/strict";
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -20,7 +21,7 @@ import {
 	buildDocumentCommentsMessage,
 	MAX_DOC_COMMENT_MESSAGE_CHARS,
 } from "../../web/src/library-doc.ts";
-import { type Harnessed, withServer } from "./helpers.ts";
+import { type Harnessed, putTogether, withServer } from "./helpers.ts";
 
 type Raw = { status: number; headers: IncomingHttpHeaders; body: Buffer };
 
@@ -147,6 +148,84 @@ test("PUT /library/file: enforces If-Match concurrency (400 missing, 409 stale o
 		});
 		assert.equal(forced.status, 200);
 		assert.equal(readFileSync(full, "utf8"), "user-edit");
+	});
+});
+
+// Each content has its own letter and length, so a mix of two saves cannot equal any of them.
+const RACE_CONTENTS = Array.from({ length: 12 }, (_, i) =>
+	String.fromCharCode(97 + i).repeat((i + 1) * 1000),
+);
+
+async function raceOneEtag(h: Harnessed, names: readonly string[]): Promise<void> {
+	const full = path.join(h.bot.workspaceFor("scribe"), names[0] as string);
+	const etag = String((await fetchRaw(h, "GET", fileUrl(names[0] as string))).headers.etag);
+	const results = await putTogether(
+		h,
+		RACE_CONTENTS.map((content, i) => ({
+			path: fileUrl(names[i % names.length] as string),
+			headers: { "If-Match": etag },
+			body: { content },
+		})),
+	);
+	const statuses = results.map((r) => r.status);
+	assert.deepEqual(
+		statuses.toSorted(),
+		[200, ...Array<number>(RACE_CONTENTS.length - 1).fill(409)],
+		`statuses: ${statuses.join(",")}`,
+	);
+	const winner = statuses.indexOf(200);
+	assert.equal(readFileSync(full, "utf8"), RACE_CONTENTS[winner]);
+	const saved = results[winner]?.json as { etag: string };
+	const current = await fetchRaw(h, "GET", fileUrl(names[0] as string));
+	assert.equal(current.headers.etag, saved.etag);
+
+	const next = await fetchRaw(h, "PUT", fileUrl(names[0] as string), {
+		headers: { "If-Match": saved.etag },
+		body: JSON.stringify({ content: "after the conflicts" }),
+	});
+	assert.equal(next.status, 200);
+	assert.equal(readFileSync(full, "utf8"), "after the conflicts");
+}
+
+test("PUT /library/file: concurrent saves from one ETag have one winner and keep only its bytes", async () => {
+	await withBot(async (h) => {
+		writeWorkspaceFile(h, "note.md", "original");
+		await raceOneEtag(h, ["note.md"]);
+	});
+});
+
+test("PUT /library/file: two spellings of one file on a case-insensitive volume share the save order", async (t) => {
+	await withBot(async (h) => {
+		const full = writeWorkspaceFile(h, "Docs/Notes.md", "original");
+		if (!existsSync(path.join(path.dirname(full), "notes.md"))) {
+			t.skip("case-sensitive volume: the spellings are different files");
+			return;
+		}
+		await raceOneEtag(h, ["Docs/Notes.md", "docs/notes.md"]);
+	});
+});
+
+test("PUT /library/file: concurrent force saves never mix their bytes", async () => {
+	await withBot(async (h) => {
+		const full = writeWorkspaceFile(h, "note.md", "original");
+		// Longest first: a shorter write landing after it leaves the longer tail behind.
+		const saves = RACE_CONTENTS.toReversed().map((content) => ({
+			path: fileUrl("note.md"),
+			body: { content, force: true },
+		}));
+		// One round can happen to end on an unmixed file even without any ordering; eight in a row do not.
+		for (let round = 0; round < 8; round++) {
+			const results = await putTogether(h, saves);
+			assert.deepEqual(
+				results.map((r) => r.status),
+				Array<number>(saves.length).fill(200),
+			);
+			const bytes = readFileSync(full, "utf8");
+			assert.ok(
+				RACE_CONTENTS.includes(bytes),
+				`mixed bytes: ${bytes.length} long, letters ${[...new Set(bytes)].join("")}`,
+			);
+		}
 	});
 });
 

@@ -656,36 +656,55 @@ export async function writeLibraryMarkdownFile(
 	} catch (error) {
 		throw error instanceof LibraryError ? error : notFound();
 	}
-	const { handle, opened } = await openVerifiedWorkspaceFd(
-		realRoot,
-		segments,
-		LIBRARY_DOC_MAX_BYTES,
-		notFound,
-		"Markdown file is too big to edit here (over 512 KiB)",
-		constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-	);
+	return withSaveLock(path.join(realRoot, ...segments), async () => {
+		const { handle, opened } = await openVerifiedWorkspaceFd(
+			realRoot,
+			segments,
+			LIBRARY_DOC_MAX_BYTES,
+			notFound,
+			"Markdown file is too big to edit here (over 512 KiB)",
+			constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+		);
+		try {
+			const currentEtag = libraryEtag(opened.size, opened.mtimeMs);
+			if (options.force !== true && !matchesIfMatch(options.ifMatch, currentEtag)) {
+				throw new LibraryError("conflict", "file changed on disk since you opened it");
+			}
+			await handle.truncate(0);
+			let written = 0;
+			while (written < buf.length) {
+				const { bytesWritten } = await handle.write(buf, written, buf.length - written, written);
+				if (bytesWritten === 0) throw new Error("short write while saving Markdown file");
+				written += bytesWritten;
+			}
+			const after = await handle.stat();
+			const mtimeMs = Math.floor(after.mtimeMs);
+			return {
+				path: relative,
+				size: after.size,
+				mtime: mtimeMs,
+				etag: libraryEtag(after.size, mtimeMs),
+			};
+		} finally {
+			await handle.close();
+		}
+	});
+}
+
+const saveQueues = new Map<string, Promise<unknown>>();
+
+// The owner's saves of one file run one at a time, or two can pass the same If-Match and interleave their writes. The
+// key is libuv's `realpath`, which returns the on-disk spelling: `Notes.md` and `notes.md` are one file on macOS.
+async function withSaveLock<T>(target: string, save: () => Promise<T>): Promise<T> {
+	// A missing target keys by the path as given; the save itself reports it.
+	const key = await realpath(target).catch(() => target);
+	const run = (saveQueues.get(key) ?? Promise.resolve()).then(save);
+	const tail = run.catch(() => undefined);
+	saveQueues.set(key, tail);
 	try {
-		const currentEtag = libraryEtag(opened.size, opened.mtimeMs);
-		if (options.force !== true && !matchesIfMatch(options.ifMatch, currentEtag)) {
-			throw new LibraryError("conflict", "file changed on disk since you opened it");
-		}
-		await handle.truncate(0);
-		let written = 0;
-		while (written < buf.length) {
-			const { bytesWritten } = await handle.write(buf, written, buf.length - written, written);
-			if (bytesWritten === 0) throw new Error("short write while saving Markdown file");
-			written += bytesWritten;
-		}
-		const after = await handle.stat();
-		const mtimeMs = Math.floor(after.mtimeMs);
-		return {
-			path: relative,
-			size: after.size,
-			mtime: mtimeMs,
-			etag: libraryEtag(after.size, mtimeMs),
-		};
+		return await run;
 	} finally {
-		await handle.close();
+		if (saveQueues.get(key) === tail) saveQueues.delete(key);
 	}
 }
 
@@ -1102,46 +1121,48 @@ export async function writeWidgetSidecarFile(
 		}
 		throw error instanceof LibraryError ? error : notFound();
 	}
-	// O_RDWR is required so we verify existing bytes' SHA-256 ETag on the same descriptor before overwriting.
-	const { handle } = await openVerifiedWorkspaceFd(
-		realRoot,
-		sidecarSegments,
-		LIBRARY_WIDGET_MAX_BYTES,
-		notFound,
-		WIDGET_DATA_TOO_LARGE,
-		constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-	);
-	try {
-		const existingBytes = await readFdBounded(handle, LIBRARY_WIDGET_MAX_BYTES);
-		const currentEtag = widgetDataEtag(existingBytes);
-		if (!matchesIfMatch(options.ifMatch, currentEtag)) {
-			let current: WidgetDataReadResult | undefined;
-			try {
-				current = {
-					exists: true,
-					data: parseWidgetJsonBytes(existingBytes),
-					etag: currentEtag,
-				};
-			} catch {
-				current = undefined;
+	return withSaveLock(target, async () => {
+		// O_RDWR is required so we verify existing bytes' SHA-256 ETag on the same descriptor before overwriting.
+		const { handle } = await openVerifiedWorkspaceFd(
+			realRoot,
+			sidecarSegments,
+			LIBRARY_WIDGET_MAX_BYTES,
+			notFound,
+			WIDGET_DATA_TOO_LARGE,
+			constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+		);
+		try {
+			const existingBytes = await readFdBounded(handle, LIBRARY_WIDGET_MAX_BYTES);
+			const currentEtag = widgetDataEtag(existingBytes);
+			if (!matchesIfMatch(options.ifMatch, currentEtag)) {
+				let current: WidgetDataReadResult | undefined;
+				try {
+					current = {
+						exists: true,
+						data: parseWidgetJsonBytes(existingBytes),
+						etag: currentEtag,
+					};
+				} catch {
+					current = undefined;
+				}
+				throw new WidgetDataConflictError("widget data file changed on disk", current);
 			}
-			throw new WidgetDataConflictError("widget data file changed on disk", current);
+			let written = 0;
+			while (written < buf.length) {
+				const { bytesWritten } = await handle.write(buf, written, buf.length - written, written);
+				if (bytesWritten === 0) throw new Error("short write while saving widget data file");
+				written += bytesWritten;
+			}
+			// Truncate strictly after writing all bytes so a failed write never destroys the prior file contents.
+			await handle.truncate(buf.length);
+			return {
+				path: sidecarRel,
+				data: JSON.parse(serialized),
+				etag: widgetDataEtag(buf),
+				created: false,
+			};
+		} finally {
+			await handle.close();
 		}
-		let written = 0;
-		while (written < buf.length) {
-			const { bytesWritten } = await handle.write(buf, written, buf.length - written, written);
-			if (bytesWritten === 0) throw new Error("short write while saving widget data file");
-			written += bytesWritten;
-		}
-		// Truncate strictly after writing all bytes so a failed write never destroys the prior file contents.
-		await handle.truncate(buf.length);
-		return {
-			path: sidecarRel,
-			data: JSON.parse(serialized),
-			etag: widgetDataEtag(buf),
-			created: false,
-		};
-	} finally {
-		await handle.close();
-	}
+	});
 }
