@@ -183,7 +183,7 @@ struct PotCoreTests {
 		#expect(state.handle(.pageSignedOut) == [.requestSignInLink(serverURL: url)])
 		#expect(state.phase == .signingIn)
 		#expect(state.handle(.signInLinkReady(signIn)) == [.loadURL(signIn)])
-		#expect(state.handle(.navigationFinished) == [])
+		#expect(state.handle(.navigationFinished(isNonUIDocument: false)) == [])
 		#expect(state.phase == .loading)
 		#expect(state.handle(.bridgeReady) == [.clearCover])
 		#expect(state.phase == .ready)
@@ -234,6 +234,46 @@ struct PotCoreTests {
 		#expect(state.handle(.pageCrashed) == [])
 		#expect(state.handle(.bridgeReady) == [])
 		#expect(state.phase == .stopping)
+	}
+
+	@Test("A finished non-UI document lifts the cover only from loading and keeps retry budgets")
+	func windowStateRevealsNonUIDocuments() {
+		let url = URL(string: "http://127.0.0.1:8787")!
+		let pdf = URL(string: "http://127.0.0.1:8787/api/bots/scout/library/file?path=a.pdf")!
+		let signIn = URL(string: "http://127.0.0.1:8787/signin?token=abc")!
+
+		var state = WindowState(phase: .connecting)
+		#expect(state.handle(.connectTarget(mode: .local, origin: url, initialURL: pdf)) == [.loadURL(pdf)])
+		#expect(state.handle(.navigationFinished(isNonUIDocument: true)) == [.clearCover])
+		#expect(state.phase == .ready)
+
+		// The reload after a document window crashes is the HTML root, which waits for bridgeReady again.
+		#expect(state.handle(.pageCrashed) == [.reloadRoot(serverURL: url)])
+		#expect(state.handle(.navigationFinished(isNonUIDocument: false)) == [])
+		#expect(state.phase == .loading)
+
+		let covered: [WindowPhase] = [.stopped, .starting, .stopping, .connecting, .signingIn, .failed("x")]
+		for phase in covered + [.awaitingSignIn, .ready] {
+			var other = WindowState(phase: phase, serverURL: url)
+			#expect(other.handle(.navigationFinished(isNonUIDocument: true)) == [])
+			#expect(other.phase == phase)
+		}
+		var noServer = WindowState(phase: .loading)
+		#expect(noServer.handle(.navigationFinished(isNonUIDocument: true)) == [])
+		#expect(noServer.phase == .loading)
+
+		var crashed = WindowState(phase: .loading, serverURL: url)
+		#expect(crashed.handle(.pageCrashed) == [.reloadRoot(serverURL: url)])
+		#expect(crashed.handle(.navigationFinished(isNonUIDocument: true)) == [.clearCover])
+		#expect(crashed.handle(.pageCrashed) == [])
+		#expect(crashed.phase == .failed("The Pot page crashed repeatedly. Click Retry to reload."))
+
+		var signedOut = WindowState(phase: .loading, serverURL: url)
+		#expect(signedOut.handle(.pageSignedOut) == [.requestSignInLink(serverURL: url)])
+		#expect(signedOut.handle(.signInLinkReady(signIn)) == [.loadURL(signIn)])
+		#expect(signedOut.handle(.navigationFinished(isNonUIDocument: true)) == [.clearCover])
+		#expect(signedOut.handle(.pageSignedOut) == [])
+		#expect(signedOut.phase != .signingIn)
 	}
 
 	@Test("HostBridgeWire enforces closed v1 schema and target allowlist")

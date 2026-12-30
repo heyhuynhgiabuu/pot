@@ -217,6 +217,78 @@ struct PotKitTests {
 		)
 	}
 
+	@Test("PageNavigation.isNonUIDocument accepts only allowed 2xx non-HTML documents from Pot's origin")
+	func pageNavigationNonUIDocumentMatrix() {
+		let origin = "http://127.0.0.1:8787"
+		let file = URL(string: "http://127.0.0.1:8787/api/bots/scout/library/file?path=a.pdf")!
+		func classify(
+			decision: NavigationResponseDecision = .allow,
+			statusCode: Int? = 200,
+			url: URL? = file,
+			mimeType: String? = "application/pdf",
+			allowedOrigin: String? = origin
+		) -> Bool {
+			PageNavigation.isNonUIDocument(
+				decision: decision,
+				statusCode: statusCode,
+				url: url,
+				mimeType: mimeType,
+				allowedOrigin: allowedOrigin
+			)
+		}
+
+		for mimeType in ["application/pdf", "text/plain", "image/png"] {
+			#expect(classify(mimeType: mimeType))
+		}
+		#expect(classify(statusCode: 206))
+
+		for mimeType in ["text/html", "TEXT/HTML", "application/xhtml+xml", "", nil] {
+			#expect(!classify(mimeType: mimeType))
+		}
+		for statusCode in [199, 300, 401, 404, 500, nil] {
+			#expect(!classify(statusCode: statusCode))
+		}
+		for decision: NavigationResponseDecision in [.download, .cancelAndNotifySignedOut, .allowAndNotifySignedOut] {
+			#expect(!classify(decision: decision))
+		}
+		#expect(!classify(url: URL(string: "https://evil.example/a.pdf")!))
+		#expect(!classify(url: nil))
+		#expect(!classify(allowedOrigin: nil))
+	}
+
+	@Test("PageNavigation reports the current main-frame document and forgets it on the next navigation")
+	@MainActor
+	func pageNavigationRemembersMainFrameDocument() {
+		let navigation = PageNavigation()
+		navigation.allowedOrigin = "http://127.0.0.1:8787"
+		var finished: [Bool] = []
+		navigation.onFinished = { finished.append($0) }
+		func respond(_ path: String, mimeType: String, isMainFrame: Bool) {
+			navigation.recordResponse(
+				decision: .allow,
+				statusCode: 200,
+				url: URL(string: "http://127.0.0.1:8787\(path)")!,
+				mimeType: mimeType,
+				isMainFrame: isMainFrame
+			)
+		}
+
+		navigation.navigationStarted()
+		respond("/a.pdf", mimeType: "application/pdf", isMainFrame: true)
+		respond("/frame", mimeType: "text/html", isMainFrame: false)
+		navigation.navigationFinished()
+
+		navigation.navigationStarted()
+		navigation.navigationFinished()
+
+		navigation.navigationStarted()
+		respond("/", mimeType: "text/html", isMainFrame: true)
+		respond("/a.txt", mimeType: "text/plain", isMainFrame: false)
+		navigation.navigationFinished()
+
+		#expect(finished == [true, false, false])
+	}
+
 	@Test("GlobalHotKeyController handles start, preset switch order, conflicts, disable, trigger, and idempotent stop")
 	@MainActor
 	func globalHotKeyControllerLifecycle() {

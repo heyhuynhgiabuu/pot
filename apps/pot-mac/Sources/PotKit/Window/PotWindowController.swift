@@ -269,9 +269,9 @@ public final class PotWindowController: NSWindowController, NSWindowDelegate {
 			guard let self else { return }
 			self.applyEffects(self.state.handle(.pageSignedOut))
 		}
-		navigation.onFinished = { [weak self] in
+		navigation.onFinished = { [weak self] isNonUIDocument in
 			guard let self else { return }
-			self.applyEffects(self.state.handle(.navigationFinished))
+			self.applyEffects(self.state.handle(.navigationFinished(isNonUIDocument: isNonUIDocument)))
 		}
 		navigation.onFailed = { [weak self] message in
 			guard let self, self.state.phase != .stopped, self.state.phase != .stopping, self.state.phase != .ready else { return }
