@@ -1,4 +1,5 @@
-// Native cover overlay shown until the Pot web UI finishes painting and signals `ready` over `host-bridge`.
+// Native cover overlay shown until the Pot web UI finishes painting and signals `ready` over `host-bridge`
+// (PDF, text and other non-UI documents: until their navigation finishes).
 import AppKit
 import PotCore
 

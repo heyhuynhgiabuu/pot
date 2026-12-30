@@ -30,7 +30,7 @@ public enum WindowEvent: Sendable, Equatable {
 	case startFailed(String)
 	case signInLinkReady(URL)
 	case signInFailed(String)
-	case navigationFinished
+	case navigationFinished(isNonUIDocument: Bool)
 	case bridgeReady
 	case pageSignedOut
 	case pageCrashed
@@ -159,12 +159,12 @@ public struct WindowState: Sendable, Equatable {
 			phase = .failed(message)
 			return []
 
-		case .navigationFinished:
-			if phase == .signingIn || phase == .loading {
-				// Stay covered until bridgeReady (or showAnyway fallback) so there is no white/theme flash.
-				return []
-			}
-			return []
+		case .navigationFinished(let isNonUIDocument):
+			// The web UI stays covered until bridgeReady so there is no white/theme flash; other documents never send it.
+			// Not a bridgeReady: the retry budgets only refill once the web UI itself has run.
+			guard isNonUIDocument, phase == .loading, serverURL != nil else { return [] }
+			phase = .ready
+			return [.clearCover]
 
 		case .bridgeReady:
 			guard serverURL != nil else { return [] }

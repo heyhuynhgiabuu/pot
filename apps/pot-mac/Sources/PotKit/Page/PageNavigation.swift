@@ -1,5 +1,6 @@
 // WKNavigationDelegate keeping navigation pinned to Pot's origin, routing external links to the system browser,
-// and detecting HTTP 401 responses on `/` so the window triggers automatic one-time sign-in.
+// detecting HTTP 401 responses on `/` so the window triggers automatic one-time sign-in, and telling the window when a
+// finished main-frame document is not the web UI (PDF, text, image).
 import AppKit
 import Foundation
 import PotCore
@@ -19,9 +20,10 @@ public final class PageNavigation: NSObject, WKNavigationDelegate {
 	public var autoSignInEnabled: Bool = true
 	public weak var downloadDelegate: (any WKDownloadDelegate)?
 	public var onSignedOut: (() -> Void)?
-	public var onFinished: (() -> Void)?
+	public var onFinished: ((_ isNonUIDocument: Bool) -> Void)?
 	public var onFailed: ((String) -> Void)?
 	public var onCrashed: (() -> Void)?
+	private var showingNonUIDocument = false
 
 	/// Evaluate how to handle a navigation response without touching WebKit objects.
 	nonisolated public static func responsePolicy(
@@ -50,6 +52,54 @@ public final class PageNavigation: NSObject, WKNavigationDelegate {
 			}
 		}
 		return .allow
+	}
+
+	/// True for a document from Pot's origin that is not HTML, so no web UI will ever signal `ready` for it.
+	nonisolated public static func isNonUIDocument(
+		decision: NavigationResponseDecision,
+		statusCode: Int?,
+		url: URL?,
+		mimeType: String?,
+		allowedOrigin: String?
+	) -> Bool {
+		guard decision == .allow,
+			let statusCode, (200..<300).contains(statusCode),
+			let url,
+			let allowedOrigin,
+			PotServerInfo.canonicalOrigin(of: url) == allowedOrigin,
+			let mimeType = mimeType?.lowercased(), !mimeType.isEmpty
+		else {
+			return false
+		}
+		return mimeType != "text/html" && mimeType != "application/xhtml+xml"
+	}
+
+	/// Forget the previous main-frame document when a new main-frame navigation starts.
+	public func navigationStarted() {
+		showingNonUIDocument = false
+	}
+
+	/// Remember what a main-frame response is about to show; subframe responses are ignored.
+	public func recordResponse(
+		decision: NavigationResponseDecision,
+		statusCode: Int?,
+		url: URL?,
+		mimeType: String?,
+		isMainFrame: Bool
+	) {
+		guard isMainFrame else { return }
+		showingNonUIDocument = Self.isNonUIDocument(
+			decision: decision,
+			statusCode: statusCode,
+			url: url,
+			mimeType: mimeType,
+			allowedOrigin: allowedOrigin
+		)
+	}
+
+	/// Report the finished main-frame navigation together with its document kind.
+	public func navigationFinished() {
+		onFinished?(showingNonUIDocument)
 	}
 
 	private func isSameOrigin(_ url: URL) -> Bool {
@@ -103,6 +153,13 @@ public final class PageNavigation: NSObject, WKNavigationDelegate {
 			allowedOrigin: allowedOrigin,
 			autoSignInEnabled: autoSignInEnabled
 		)
+		recordResponse(
+			decision: decision,
+			statusCode: http?.statusCode,
+			url: http?.url,
+			mimeType: navigationResponse.response.mimeType,
+			isMainFrame: navigationResponse.isForMainFrame
+		)
 		switch decision {
 		case .allow:
 			decisionHandler(.allow)
@@ -117,8 +174,12 @@ public final class PageNavigation: NSObject, WKNavigationDelegate {
 		}
 	}
 
+	public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+		navigationStarted()
+	}
+
 	public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-		onFinished?()
+		navigationFinished()
 	}
 
 	public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
