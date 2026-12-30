@@ -14,7 +14,9 @@ import {
 	addSavedImage,
 	attachmentForLightbox,
 	closeLightbox,
+	type LightboxState,
 	lightboxFor,
+	lightboxForChat,
 	lightboxPlaceholder,
 	lightboxSnapshot,
 	openFileOrLightbox,
@@ -712,6 +714,14 @@ test("SSR: an image attachment is an inline button opening the lightbox; a non-i
 
 // ───────────────────────────── the composer while the lightbox is open ─────────────────────────────
 
+test("lightboxForChat: a chat sees only its own bot's lightbox", () => {
+	const shot: LightboxState = { slug: "scout", files: ["a.png"], index: 0 };
+	assert.equal(lightboxForChat(shot, "scout"), shot, "the same object: the overlay's state");
+	assert.equal(lightboxForChat(shot, "pi"), undefined);
+	assert.equal(lightboxForChat(shot, undefined), undefined);
+	assert.equal(lightboxForChat(undefined, "scout"), undefined);
+});
+
 test("lightboxPlaceholder: 'Message about \"<display name>\"' for the open image of THIS chat; nothing when closed, for another bot, or in a group", () => {
 	clean(() => {
 		const shot = { slug: "scout", files: ["uploads/20261118-093015-ab12-shot.png"], index: 0 };
@@ -815,11 +825,15 @@ test("wiring (composer): the open image rides along on Send; the guard, the quot
 test("wiring (Chat): the composer gets the lightbox, the send closes it, and a group chat has none of it", () => {
 	const chat = source("Chat.tsx");
 	assert.match(chat, /lightboxName,\s*lightboxPlaceholder,\s*lightboxSnapshot,/);
+	assert.match(chat, /const lightboxState = lightboxForChat\(/);
 	// The composer's props: the words for the field, and the open image by its own path (the server takes any
 	// contained workspace file — no copy into uploads/).
 	assert.match(chat, /name: lightboxName\(lightboxState\)/);
 	assert.match(chat, /attach: \(\) => Promise\.resolve\(attachmentForLightbox\(lightboxState\)\)/);
-	assert.match(chat, /lightbox=\{lightboxForComposer\}\s*onLightboxSent=\{closeLightbox\}/);
+	assert.match(
+		chat,
+		/lightbox=\{lightboxForComposer\}\s*onLightboxSent=\{lightboxState && closeLightbox\}/,
+	);
 	// A group chat's column has no lightbox and no chips: nothing there can open one.
 	const roomChat = source("RoomChat.tsx");
 	assert.doesNotMatch(roomChat, /Lightbox|lightbox/, "a group chat never mounts one");

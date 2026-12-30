@@ -30,8 +30,19 @@ export function lightboxPlaceholder(
 	state: LightboxState | undefined,
 	slug: string | undefined,
 ): string | undefined {
-	if (state === undefined || slug === undefined || state.slug !== slug) return undefined;
-	return `Message about "${lightboxName(state)}"`;
+	const own = lightboxForChat(state, slug);
+	return own === undefined ? undefined : `Message about "${lightboxName(own)}"`;
+}
+
+/**
+ * `state` when it is the lightbox of `slug`'s chat, else undefined. The store is the app's, so another bot's lightbox
+ * stays open in it, off screen, until its own chat is back.
+ */
+export function lightboxForChat(
+	state: LightboxState | undefined,
+	slug: string | undefined,
+): LightboxState | undefined {
+	return state?.slug === slug ? state : undefined;
 }
 
 /**
