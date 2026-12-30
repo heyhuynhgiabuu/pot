@@ -6,6 +6,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import type { Extension } from "@earendil-works/pi-durable";
 import type { Notifier } from "../../src/core/notify-policy.ts";
@@ -109,6 +110,51 @@ export function httpRequest(
 		});
 		req.end(body);
 	});
+}
+
+/**
+ * Signed-in JSON PUTs whose handlers resume together: each holds back its last body byte until the server has the rest
+ * of all of them, so a race between saves reproduces every run instead of depending on arrival order.
+ */
+export async function putTogether(
+	h: Harnessed,
+	requests: readonly { path: string; headers?: Record<string, string>; body: unknown }[],
+): Promise<Reply[]> {
+	const pending = requests.map((request) => {
+		const bytes = Buffer.from(JSON.stringify(request.body));
+		const req = http.request(`${h.web.url}${request.path}`, {
+			method: "PUT",
+			headers: {
+				Cookie: h.cookie,
+				Origin: h.web.url,
+				"Content-Type": "application/json",
+				"Content-Length": String(bytes.length),
+				...request.headers,
+			},
+		});
+		const reply = new Promise<Reply>((resolve, reject) => {
+			req.on("error", reject);
+			req.on("response", (res) => {
+				const chunks: Buffer[] = [];
+				res.on("data", (chunk) => chunks.push(chunk));
+				res.on("end", () => {
+					const text = Buffer.concat(chunks).toString("utf8");
+					resolve({
+						status: res.statusCode ?? 0,
+						headers: res.headers,
+						text,
+						json: JSON.parse(text),
+					});
+				});
+			});
+		});
+		const sent = new Promise<void>((resolve) => req.write(bytes.subarray(0, -1), () => resolve()));
+		return { req, reply, sent, last: bytes.subarray(-1) };
+	});
+	await Promise.all(pending.map((p) => p.sent));
+	await delay(100);
+	for (const p of pending) p.req.end(p.last);
+	return Promise.all(pending.map((p) => p.reply));
 }
 
 /** An SSE reader over node:http that parses frames and comments. */
